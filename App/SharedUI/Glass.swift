@@ -15,6 +15,16 @@ extension View {
         #endif
     }
 
+    /// 弹出面板：iOS 26 使用系统液态玻璃面板，低版本用毛玻璃
+    @ViewBuilder
+    func glassSheetBackground() -> some View {
+        if #available(iOS 26.0, *) {
+            self
+        } else {
+            self.presentationBackground(.ultraThinMaterial)
+        }
+    }
+
     @ViewBuilder
     func glassProminentButtonStyle() -> some View {
         #if compiler(>=6.2)

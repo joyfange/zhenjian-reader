@@ -3,28 +3,65 @@ import UIKit
 import SwiftData
 import UniformTypeIdentifiers
 
+/// 书架分类
+enum ShelfFilter: String, CaseIterable, Identifiable {
+    case reading, unread, finished, all
+
+    var id: String { rawValue }
+    var name: String {
+        switch self {
+        case .reading: return "正在读"
+        case .unread: return "未读"
+        case .finished: return "已读完"
+        case .all: return "全部"
+        }
+    }
+
+    func contains(_ book: Book) -> Bool {
+        switch self {
+        case .reading: return book.lastReadAt != nil && book.progress < 0.995
+        case .unread: return book.lastReadAt == nil
+        case .finished: return book.lastReadAt != nil && book.progress >= 0.995
+        case .all: return true
+        }
+    }
+}
+
 struct BookshelfView: View {
     @Environment(\.modelContext) private var context
+    @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var settings: ReaderSettings
     @Query private var books: [Book]
-    @AppStorage("shelf.gridMode") private var gridMode = true
-    @State private var importing = false
+    @AppStorage("shelf.gridMode") private var gridMode = false
+    @AppStorage("shelf.filter") private var filterRaw = ShelfFilter.all.rawValue
     @State private var openBook: Book?
     @State private var errorMessage: String?
     @State private var searchText = ""
     @State private var isImporting = false
 
+    private var filter: ShelfFilter { ShelfFilter(rawValue: filterRaw) ?? .all }
+
+    private var sortedBooks: [Book] {
+        books.sorted { ($0.lastReadAt ?? $0.addedAt) > ($1.lastReadAt ?? $1.addedAt) }
+    }
+
     private var shownBooks: [Book] {
-        let sorted = books.sorted { ($0.lastReadAt ?? $0.addedAt) > ($1.lastReadAt ?? $1.addedAt) }
-        guard !searchText.isEmpty else { return sorted }
-        return sorted.filter {
+        let filtered = sortedBooks.filter { filter.contains($0) }
+        guard !searchText.isEmpty else { return filtered }
+        return filtered.filter {
             $0.title.localizedCaseInsensitiveContains(searchText) || $0.author.localizedCaseInsensitiveContains(searchText)
         }
     }
 
+    private var recentBook: Book? {
+        books.filter { $0.lastReadAt != nil }.max { ($0.lastReadAt ?? .distantPast) < ($1.lastReadAt ?? .distantPast) }
+    }
+
     static var importTypes: [UTType] {
         var types: [UTType] = [.plainText, .text, .epub]
-        if let txt = UTType(filenameExtension: "txt") { types.append(txt) }
+        for ext in ["txt", "epub"] {
+            if let type = UTType(filenameExtension: ext), !types.contains(type) { types.append(type) }
+        }
         return types
     }
 
@@ -37,13 +74,11 @@ struct BookshelfView: View {
                     } description: {
                         Text("从「文件」导入 TXT 或 EPUB，开始阅读")
                     } actions: {
-                        Button("导入书籍") { importing = true }
+                        Button("导入书籍") { presentImporter() }
                             .glassProminentButtonStyle()
                     }
-                } else if gridMode {
-                    gridView
                 } else {
-                    listView
+                    shelf
                 }
             }
             .navigationTitle("书架")
@@ -55,28 +90,22 @@ struct BookshelfView: View {
                         .glassPanel(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 }
             }
-            .searchable(text: $searchText, prompt: "搜索书架")
+            .searchable(text: $searchText, prompt: "搜索书名或作者")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
-                        gridMode.toggle()
+                        withAnimation(.easeInOut(duration: 0.2)) { gridMode.toggle() }
                     } label: {
                         Image(systemName: gridMode ? "list.bullet" : "square.grid.2x2")
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        importing = true
+                        presentImporter()
                     } label: {
                         Image(systemName: "plus")
                     }
                 }
-            }
-        }
-        .fileImporter(isPresented: $importing, allowedContentTypes: Self.importTypes, allowsMultipleSelection: true) { result in
-            switch result {
-            case .success(let urls): importFiles(urls)
-            case .failure(let error): showError(error.localizedDescription)
             }
         }
         .fullScreenCover(item: $openBook) { book in
@@ -92,52 +121,111 @@ struct BookshelfView: View {
         }
     }
 
-    private var gridView: some View {
+    private var shelf: some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 140), spacing: 18, alignment: .top)],
-                      alignment: .leading, spacing: 22) {
-                ForEach(shownBooks) { book in
-                    Button {
-                        open(book)
-                    } label: {
-                        BookGridCell(book: book)
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu {
-                        Button(role: .destructive) {
-                            delete(book)
-                        } label: {
-                            Label("删除", systemImage: "trash")
-                        }
-                    }
+            VStack(alignment: .leading, spacing: 16) {
+                if searchText.isEmpty, let recent = recentBook {
+                    ContinueReadingCard(book: recent) { open(recent) }
+                }
+                filterBar
+                if shownBooks.isEmpty {
+                    Text(searchText.isEmpty ? "这个分类里还没有书" : "没有找到相关的书")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 40)
+                } else if gridMode {
+                    gridView
+                } else {
+                    listView
                 }
             }
-            .padding(20)
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 24)
         }
     }
 
-    private var listView: some View {
-        List {
+    private var filterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            GlassGroup(spacing: 8) {
+                HStack(spacing: 8) {
+                    ForEach(ShelfFilter.allCases) { item in
+                        let count = books.filter { item.contains($0) }.count
+                        let selected = item == filter
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) { filterRaw = item.rawValue }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text(item.name).font(.subheadline.weight(selected ? .semibold : .regular))
+                                Text("\(count)").font(.caption.monospacedDigit()).opacity(0.6)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 9)
+                            .foregroundStyle(selected ? Color(uiColor: .systemBackground) : Color.primary)
+                            .background {
+                                if selected { Capsule().fill(Color.primary) }
+                            }
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .glassPanel(in: Capsule(), interactive: true)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
+    private var gridView: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 140), spacing: 16, alignment: .top)],
+                  alignment: .leading, spacing: 20) {
             ForEach(shownBooks) { book in
                 Button {
                     open(book)
                 } label: {
-                    BookListRow(book: book)
+                    BookGridCell(book: book)
                 }
                 .buttonStyle(.plain)
-            }
-            .onDelete { offsets in
-                let targets = offsets.map { shownBooks[$0] }
-                for book in targets { delete(book) }
+                .contextMenu { deleteButton(book) }
             }
         }
-        .listStyle(.plain)
+        .padding(.top, 4)
+    }
+
+    private var listView: some View {
+        LazyVStack(spacing: 12) {
+            ForEach(shownBooks) { book in
+                Button {
+                    open(book)
+                } label: {
+                    BookListCard(book: book)
+                }
+                .buttonStyle(.plain)
+                .contextMenu { deleteButton(book) }
+            }
+        }
+    }
+
+    private func deleteButton(_ book: Book) -> some View {
+        Button(role: .destructive) {
+            delete(book)
+        } label: {
+            Label("删除", systemImage: "trash")
+        }
+    }
+
+    private func presentImporter() {
+        DocumentPicker.shared.present(types: Self.importTypes, allowsMultiple: true) { urls in
+            importFiles(urls)
+        }
     }
 
     private func open(_ book: Book) {
         guard openBook == nil else { return }
         let cover = BookStorage.coverURL(relativePath: book.coverPath).flatMap { ReaderImageCache.image(at: $0.path) }
-        BookOpener.open(bookID: book.id, coverImage: cover, paperColor: settings.theme.background) {
+        let paper = settings.effectivePalette(systemDark: colorScheme == .dark).backgroundColor
+        BookOpener.open(bookID: book.id, coverImage: cover, paperColor: paper) {
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) { openBook = book }
@@ -180,6 +268,7 @@ struct BookshelfView: View {
 
     private func delete(_ book: Book) {
         BookTransitionCenter.shared.forget(book.id)
+        ShelfInfoCache.forget(book.id)
         BookStorage.delete(id: book.id)
         context.delete(book)
         try? context.save()
@@ -209,31 +298,120 @@ struct BookGridCell: View {
     }
 }
 
-struct BookListRow: View {
+/// 列表卡片（参照 legado）：封面、书名与格式标签、作者与未读章数、读到哪里、最新章节
+struct BookListCard: View {
     let book: Book
+
+    private var unreadCount: Int {
+        let read = book.lastReadAt == nil ? 0 : book.chapterIndex + 1
+        return max(book.chapterCount - read, 0)
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
+                .frame(width: 66, height: 92)
+                .bookTransitionSource(book.id)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text(book.title)
+                        .font(.headline)
+                        .lineLimit(1)
+                    FormatTag(format: book.format)
+                }
+                Text("\(book.author.isEmpty ? "作者未知" : book.author) · \(unreadCount) 章未读")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Text(book.lastReadAt == nil || book.currentChapterTitle.isEmpty ? "尚未开始阅读" : "读至 \(book.currentChapterTitle)")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if let last = ShelfInfoCache.lastChapterTitle(for: book) {
+                    Text(last)
+                        .font(.subheadline)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .glassPanel(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+}
+
+/// 书架顶部的「继续阅读」卡片
+struct ContinueReadingCard: View {
+    let book: Book
+    let action: () -> Void
 
     var body: some View {
         HStack(spacing: 14) {
             BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
-                .frame(width: 50, height: 70)
-                .bookTransitionSource(book.id)
-            VStack(alignment: .leading, spacing: 4) {
+                .frame(width: 52, height: 72)
+            VStack(alignment: .leading, spacing: 6) {
                 Text(book.title).font(.headline).lineLimit(1)
-                if !book.author.isEmpty {
-                    Text(book.author).font(.caption).foregroundStyle(.secondary)
-                }
-                Text(book.currentChapterTitle.isEmpty ? "共 \(book.chapterCount) 章" : book.currentChapterTitle)
-                    .font(.caption)
+                Text(book.currentChapterTitle.isEmpty ? "第 \(book.chapterIndex + 1) 章" : book.currentChapterTitle)
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                HStack(spacing: 8) {
+                    ProgressView(value: min(max(book.progress, 0), 1))
+                        .tint(.primary)
+                    Text(String(format: "%.0f%%", book.progress * 100))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
             }
-            Spacer()
-            Text(book.progressLabel)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button(action: action) {
+                HStack(spacing: 4) {
+                    Text("继续")
+                    Image(systemName: "arrow.right")
+                }
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 4)
+            }
+            .glassProminentButtonStyle()
         }
-        .padding(.vertical, 4)
-        .contentShape(Rectangle())
+        .padding(14)
+        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .onTapGesture(perform: action)
+        .glassPanel(in: RoundedRectangle(cornerRadius: 22, style: .continuous), interactive: true)
+    }
+}
+
+private struct FormatTag: View {
+    let format: String
+
+    var body: some View {
+        let isEPUB = format == "epub"
+        Text(isEPUB ? "EPUB" : "TXT")
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .foregroundStyle(isEPUB ? Color.blue : Color.green)
+            .background((isEPUB ? Color.blue : Color.green).opacity(0.14), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+    }
+}
+
+/// 列表里显示的最新章节名（读目录文件一次后缓存）
+@MainActor
+enum ShelfInfoCache {
+    private static var lastChapter: [UUID: String] = [:]
+
+    static func lastChapterTitle(for book: Book) -> String? {
+        if let cached = lastChapter[book.id] { return cached.isEmpty ? nil : cached }
+        let title = BookStorage.loadChapters(for: book.id).last?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        lastChapter[book.id] = title
+        return title.isEmpty ? nil : title
+    }
+
+    static func forget(_ id: UUID) {
+        lastChapter.removeValue(forKey: id)
     }
 }
 

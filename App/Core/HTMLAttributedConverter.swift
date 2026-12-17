@@ -299,12 +299,20 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
     private func compute(tag: String, attrs: [String: String], parent: ComputedStyle) -> ComputedStyle {
         var result = parent.inherited()
         var declarations = userAgentDeclarations(tag)
-        for (key, value) in sheet.declarations(for: path) { declarations[key] = value }
-        if let align = attrs["align"] { declarations["text-align"] = align }
+        var authored = sheet.declarations(for: path)
+        if let align = attrs["align"] { authored["text-align"] = align }
         if let inline = attrs["style"] {
             var inlineDeclarations = CSSStyleSheet.parseDeclarations(inline)
             CSSStyleSheet.resolveURLs(in: &inlineDeclarations, base: fileURL.deletingLastPathComponent())
-            for (key, value) in inlineDeclarations { declarations[key] = value }
+            for (key, value) in inlineDeclarations { authored[key] = value }
+        }
+        if style.publisherStyles {
+            for (key, value) in authored { declarations[key] = value }
+        } else {
+            // 关闭「使用书内样式」：只保留隐藏、图片宽度与整页背景，其余按阅读设置
+            for key in ["display", "width", "background-image"] {
+                if let value = authored[key] { declarations[key] = value }
+            }
         }
 
         if let value = declarations["font-size"], let size = fontSize(value, parent: parent.fontSize) {
@@ -451,7 +459,7 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
 
     /// 书里的颜色适配阅读主题：黑白灰跟随主题文字色，彩色保留（夜间调亮）
     private func displayColor(_ color: UIColor?) -> UIColor {
-        let text = style.theme.text
+        let text = style.palette.textColor
         guard let color else { return text }
         var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
         guard color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha) else { return text }
@@ -459,7 +467,7 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
             if brightness < 0.3 || brightness > 0.85 { return text }
             return text.withAlphaComponent(0.72)
         }
-        if style.theme.isDark {
+        if style.palette.isDark {
             return UIColor(hue: hue, saturation: saturation * 0.75, brightness: max(brightness, 0.8), alpha: 1)
         }
         return color
@@ -474,7 +482,7 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         if tag == "li" || tag == "pre" || tag == "td" || tag == "th" { return 0 }
         if let align = computed.align, align == .center || align == .right { return 0 }
         if let indent = computed.indentEm { return min(max(Int(indent.rounded()), 0), 4) }
-        return (tag == "p" || tag == "div") ? 2 : 0
+        return (tag == "p" || tag == "div") ? max(0, min(style.indent, 4)) : 0
     }
 
     private var currentBlock: Frame? {
@@ -485,7 +493,7 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         if let name = computed.fontName, let custom = UIFont(name: name, size: computed.fontSize) {
             return custom
         }
-        var font = style.font(size: Double(computed.fontSize), weight: computed.bold ? .semibold : .regular)
+        var font = style.font(size: Double(computed.fontSize), weight: computed.bold ? .semibold : style.bodyWeight)
         if computed.italic,
            let descriptor = font.fontDescriptor.withSymbolicTraits(font.fontDescriptor.symbolicTraits.union(.traitItalic)) {
             font = UIFont(descriptor: descriptor, size: computed.fontSize)
@@ -500,7 +508,7 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = CGFloat(style.lineSpacing) * (blockStyle.fontSize / baseSize)
         paragraph.lineBreakMode = .byWordWrapping
-        paragraph.alignment = blockStyle.align ?? (isHeading ? .center : .justified)
+        paragraph.alignment = blockStyle.align ?? (isHeading ? .center : (style.justified ? .justified : .natural))
         let cap = baseSize * 3
         let defaultBefore: CGFloat = isHeading ? baseSize * 0.6 : 0
         let defaultAfter: CGFloat = isHeading ? baseSize * 1.0 : CGFloat(style.paragraphSpacing)
@@ -519,6 +527,9 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
                                                  color: displayColor(computed.color))
         if computed.underline {
             attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+        }
+        if style.letterSpacing > 0 {
+            attrs[.kern] = style.kern
         }
         return attrs
     }

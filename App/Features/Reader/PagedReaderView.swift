@@ -1,130 +1,541 @@
 import SwiftUI
 import UIKit
 
-/// 基于 UIPageViewController 的翻页容器：仿真（卷页）与平移两种效果
+/// 阅读页的翻页容器：按设置选择覆盖、平移、仿真、滚动或无动画
 struct PagedReaderView: UIViewControllerRepresentable {
     @ObservedObject var vm: ReaderViewModel
     let style: PageTurnStyle
-    let theme: ReaderTheme
 
-    func makeCoordinator() -> Coordinator { Coordinator(vm: vm) }
-
-    func makeUIViewController(context: Context) -> UIPageViewController {
-        let controller: UIPageViewController
+    func makeUIViewController(context: Context) -> ReaderPagerController {
+        let controller: ReaderPagerController
         switch style {
-        case .curl:
-            controller = UIPageViewController(
-                transitionStyle: .pageCurl,
-                navigationOrientation: .horizontal,
-                options: [.spineLocation: NSNumber(value: UIPageViewController.SpineLocation.min.rawValue)])
-            controller.isDoubleSided = false
-        case .slide:
-            controller = UIPageViewController(transitionStyle: .scroll, navigationOrientation: .horizontal, options: nil)
+        case .curl: controller = PageViewPager(vm: vm, curl: true)
+        case .slide: controller = PageViewPager(vm: vm, curl: false)
+        case .cover: controller = CoverPager(vm: vm, animated: true)
+        case .none: controller = CoverPager(vm: vm, animated: false)
+        case .scroll: controller = ScrollPager(vm: vm)
         }
-        controller.dataSource = context.coordinator
-        controller.delegate = context.coordinator
-        controller.view.backgroundColor = theme.background
-
-        for recognizer in controller.gestureRecognizers where recognizer is UITapGestureRecognizer {
-            recognizer.isEnabled = false
-        }
-        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
-        controller.view.addGestureRecognizer(tap)
-
-        context.coordinator.pageController = controller
-        context.coordinator.lastToken = vm.reloadToken
-        controller.setViewControllers([context.coordinator.makePage(vm.position)], direction: .forward, animated: false)
+        controller.lastToken = vm.reloadToken
         return controller
     }
 
-    func updateUIViewController(_ controller: UIPageViewController, context: Context) {
-        context.coordinator.vm = vm
-        controller.view.backgroundColor = theme.background
-        if context.coordinator.lastToken != vm.reloadToken {
-            context.coordinator.lastToken = vm.reloadToken
-            controller.setViewControllers([context.coordinator.makePage(vm.position)], direction: .forward, animated: false)
-        }
-    }
-
-    @MainActor
-    final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
-        var vm: ReaderViewModel
-        weak var pageController: UIPageViewController?
-        var lastToken = -1
-        private var isTurning = false
-
-        init(vm: ReaderViewModel) { self.vm = vm }
-
-        func makePage(_ position: PagePosition) -> PageContentViewController {
-            PageContentViewController(content: vm.content(for: position), geometry: vm.geometry, theme: vm.style.theme)
-        }
-
-        func pageViewController(_ pageViewController: UIPageViewController,
-                                viewControllerBefore viewController: UIViewController) -> UIViewController? {
-            guard let page = viewController as? PageContentViewController,
-                  let target = vm.position(before: page.content.position) else { return nil }
-            return makePage(target)
-        }
-
-        func pageViewController(_ pageViewController: UIPageViewController,
-                                viewControllerAfter viewController: UIViewController) -> UIViewController? {
-            guard let page = viewController as? PageContentViewController,
-                  let target = vm.position(after: page.content.position) else { return nil }
-            return makePage(target)
-        }
-
-        func pageViewController(_ pageViewController: UIPageViewController, didFinishAnimating finished: Bool,
-                                previousViewControllers: [UIViewController], transitionCompleted completed: Bool) {
-            guard completed, let page = pageViewController.viewControllers?.first as? PageContentViewController else { return }
-            vm.didShow(page.content.position)
-        }
-
-        @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
-            guard let view = recognizer.view else { return }
-            if vm.showMenu {
-                vm.showMenu = false
-                return
-            }
-            let x = recognizer.location(in: view).x
-            let width = view.bounds.width
-            if x < width * 0.3 {
-                turn(forward: false)
-            } else if x > width * 0.7 {
-                turn(forward: true)
-            } else {
-                vm.showMenu = true
-            }
-        }
-
-        func turn(forward: Bool) {
-            guard !isTurning, let controller = pageController,
-                  let current = controller.viewControllers?.first as? PageContentViewController else { return }
-            let next = forward ? vm.position(after: current.content.position) : vm.position(before: current.content.position)
-            guard let target = next else { return }
-            isTurning = true
-            controller.setViewControllers([makePage(target)], direction: forward ? .forward : .reverse, animated: true) { [weak self] _ in
-                DispatchQueue.main.async {
-                    self?.isTurning = false
-                    self?.vm.didShow(target)
-                }
-            }
+    func updateUIViewController(_ controller: ReaderPagerController, context: Context) {
+        if controller.lastToken != vm.reloadToken {
+            controller.lastToken = vm.reloadToken
+            controller.reload()
         }
     }
 }
 
-/// 单页：顶部章节名、CoreText 正文、底部时间电量与页码
-final class PageContentViewController: UIViewController {
-    let content: PageContent
-    let geometry: PageGeometry
-    let theme: ReaderTheme
+// MARK: - 基类
 
-    init(content: PageContent, geometry: PageGeometry, theme: ReaderTheme) {
-        self.content = content
-        self.geometry = geometry
-        self.theme = theme
+/// 各种翻页方式共用：点击分区（左 30% 上一页、右 30% 下一页、中间菜单）、生成单页
+class ReaderPagerController: UIViewController {
+    let vm: ReaderViewModel
+    var lastToken = -1
+
+    init(vm: ReaderViewModel) {
+        self.vm = vm
         super.init(nibName: nil, bundle: nil)
     }
 
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = vm.style.palette.backgroundColor
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        view.addGestureRecognizer(tap)
+    }
+
+    /// 排版或位置变了：回到 vm.position
+    func reload() {
+        view.backgroundColor = vm.style.palette.backgroundColor
+    }
+
+    func turn(forward: Bool) {}
+
+    func makePage(_ position: PagePosition) -> PageContentViewController {
+        PageContentViewController(content: vm.content(for: position), geometry: vm.geometry, palette: vm.style.palette)
+    }
+
+    @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
+        if vm.showMenu {
+            vm.showMenu = false
+            return
+        }
+        let x = recognizer.location(in: view).x
+        let width = max(view.bounds.width, 1)
+        if x < width * 0.3 {
+            turn(forward: false)
+        } else if x > width * 0.7 {
+            turn(forward: true)
+        } else {
+            vm.showMenu = true
+        }
+    }
+
+    func embed(_ child: UIViewController, below sibling: UIView? = nil) {
+        addChild(child)
+        child.view.frame = view.bounds
+        child.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        if let sibling, sibling.superview === view {
+            view.insertSubview(child.view, belowSubview: sibling)
+        } else {
+            view.addSubview(child.view)
+        }
+        child.didMove(toParent: self)
+    }
+
+    func unembed(_ child: UIViewController?) {
+        guard let child else { return }
+        child.willMove(toParent: nil)
+        child.view.removeFromSuperview()
+        child.removeFromParent()
+    }
+}
+
+// MARK: - 仿真 / 平移（UIPageViewController）
+
+final class PageViewPager: ReaderPagerController, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
+    private let curl: Bool
+    private var pageController: UIPageViewController!
+    private var isTurning = false
+
+    init(vm: ReaderViewModel, curl: Bool) {
+        self.curl = curl
+        super.init(vm: vm)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        if curl {
+            pageController = UIPageViewController(
+                transitionStyle: .pageCurl, navigationOrientation: .horizontal,
+                options: [.spineLocation: NSNumber(value: UIPageViewController.SpineLocation.min.rawValue)])
+            pageController.isDoubleSided = false
+        } else {
+            pageController = UIPageViewController(transitionStyle: .scroll, navigationOrientation: .horizontal, options: nil)
+        }
+        pageController.dataSource = self
+        pageController.delegate = self
+        pageController.view.backgroundColor = vm.style.palette.backgroundColor
+        embed(pageController)
+        for recognizer in pageController.gestureRecognizers where recognizer is UITapGestureRecognizer {
+            recognizer.isEnabled = false
+        }
+        pageController.setViewControllers([makePage(vm.position)], direction: .forward, animated: false)
+    }
+
+    override func reload() {
+        super.reload()
+        guard isViewLoaded, let pageController else { return }
+        isTurning = false
+        pageController.view.backgroundColor = vm.style.palette.backgroundColor
+        pageController.setViewControllers([makePage(vm.position)], direction: .forward, animated: false)
+    }
+
+    override func turn(forward: Bool) {
+        guard !isTurning, let current = pageController.viewControllers?.first as? PageContentViewController else { return }
+        let next = forward ? vm.position(after: current.content.position) : vm.position(before: current.content.position)
+        guard let target = next else { return }
+        isTurning = true
+        pageController.setViewControllers([makePage(target)], direction: forward ? .forward : .reverse, animated: true) { [weak self] _ in
+            DispatchQueue.main.async {
+                self?.isTurning = false
+                self?.vm.didShow(target)
+            }
+        }
+    }
+
+    func pageViewController(_ pageViewController: UIPageViewController,
+                            viewControllerBefore viewController: UIViewController) -> UIViewController? {
+        guard let page = viewController as? PageContentViewController,
+              let target = vm.position(before: page.content.position) else { return nil }
+        return makePage(target)
+    }
+
+    func pageViewController(_ pageViewController: UIPageViewController,
+                            viewControllerAfter viewController: UIViewController) -> UIViewController? {
+        guard let page = viewController as? PageContentViewController,
+              let target = vm.position(after: page.content.position) else { return nil }
+        return makePage(target)
+    }
+
+    func pageViewController(_ pageViewController: UIPageViewController, didFinishAnimating finished: Bool,
+                            previousViewControllers: [UIViewController], transitionCompleted completed: Bool) {
+        guard completed, let page = pageViewController.viewControllers?.first as? PageContentViewController else { return }
+        vm.didShow(page.content.position)
+    }
+}
+
+// MARK: - 覆盖 / 无动画
+
+/// 覆盖：下一页垫在下面，当前页跟手向左滑走；上一页从左侧盖回来。无动画模式手势与点击直接换页
+final class CoverPager: ReaderPagerController, UIGestureRecognizerDelegate {
+    private let animated: Bool
+    private var current: PageContentViewController?
+    private var incoming: (page: PageContentViewController, forward: Bool, target: PagePosition)?
+    private var isAnimating = false
+    /// 重新加载时递增，丢弃之前动画的收尾
+    private var generation = 0
+    private lazy var pan: UIPanGestureRecognizer = {
+        let gesture = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        gesture.maximumNumberOfTouches = 1
+        gesture.delegate = self
+        return gesture
+    }()
+
+    init(vm: ReaderViewModel, animated: Bool) {
+        self.animated = animated
+        super.init(vm: vm)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.clipsToBounds = true
+        view.addGestureRecognizer(pan)
+        show(vm.position)
+    }
+
+    override func reload() {
+        super.reload()
+        guard isViewLoaded else { return }
+        generation += 1
+        if let incoming {
+            incoming.page.view.layer.removeAllAnimations()
+            unembed(incoming.page)
+        }
+        current?.view.layer.removeAllAnimations()
+        incoming = nil
+        isAnimating = false
+        show(vm.position)
+    }
+
+    private func show(_ position: PagePosition) {
+        unembed(current)
+        let page = makePage(position)
+        embed(page)
+        current = page
+    }
+
+    private var width: CGFloat { max(view.bounds.width, 1) }
+
+    private func applyShadow(_ view: UIView, on: Bool) {
+        view.layer.shadowColor = UIColor.black.cgColor
+        view.layer.shadowOpacity = on ? 0.28 : 0
+        view.layer.shadowRadius = 10
+        view.layer.shadowOffset = CGSize(width: 2, height: 0)
+        view.layer.shadowPath = on ? UIBezierPath(rect: view.bounds).cgPath : nil
+    }
+
+    /// 准备要翻到的那一页：向后翻垫在当前页下面，向前翻放在左侧屏外
+    private func prepare(forward: Bool) -> Bool {
+        guard let current else { return false }
+        let next = forward ? vm.position(after: current.content.position) : vm.position(before: current.content.position)
+        guard let target = next else { return false }
+        let page = makePage(target)
+        if forward {
+            embed(page, below: current.view)
+            if animated { applyShadow(current.view, on: true) }
+        } else {
+            embed(page)
+            page.view.transform = CGAffineTransform(translationX: -width, y: 0)
+            if animated { applyShadow(page.view, on: true) }
+        }
+        incoming = (page, forward, target)
+        return true
+    }
+
+    override func turn(forward: Bool) {
+        guard !isAnimating, incoming == nil, prepare(forward: forward) else { return }
+        finish(commit: true)
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === pan, !isAnimating, incoming == nil else { return false }
+        let velocity = pan.velocity(in: view)
+        return abs(velocity.x) > abs(velocity.y)
+    }
+
+    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+        let dx = gesture.translation(in: view).x
+        switch gesture.state {
+        case .began:
+            if vm.showMenu { vm.showMenu = false }
+            let forward = gesture.velocity(in: view).x < 0
+            _ = prepare(forward: forward)
+        case .changed:
+            guard animated, let incoming, let current else { return }
+            if incoming.forward {
+                current.view.transform = CGAffineTransform(translationX: min(0, dx), y: 0)
+            } else {
+                incoming.page.view.transform = CGAffineTransform(translationX: -width + max(0, dx), y: 0)
+            }
+        case .ended, .cancelled, .failed:
+            guard let incoming else { return }
+            let velocity = gesture.velocity(in: view).x
+            let commit: Bool
+            if gesture.state != .ended {
+                commit = false
+            } else if incoming.forward {
+                commit = (dx < -width * 0.15 && velocity < 300) || velocity < -500
+            } else {
+                commit = (dx > width * 0.15 && velocity > -300) || velocity > 500
+            }
+            finish(commit: commit)
+        default:
+            break
+        }
+    }
+
+    private func finish(commit: Bool) {
+        guard let incoming, let current else { return }
+        isAnimating = true
+        let width = self.width
+        let moving = incoming.forward ? current.view : incoming.page.view
+        let targetX: CGFloat
+        if incoming.forward {
+            targetX = commit ? -width : 0
+        } else {
+            targetX = commit ? 0 : -width
+        }
+        let token = generation
+        let completion: () -> Void = { [weak self] in
+            guard let self, token == self.generation else { return }
+            if commit {
+                self.unembed(current)
+                incoming.page.view.transform = .identity
+                self.applyShadow(incoming.page.view, on: false)
+                self.current = incoming.page
+                self.vm.didShow(incoming.target)
+            } else {
+                self.unembed(incoming.page)
+                current.view.transform = .identity
+                self.applyShadow(current.view, on: false)
+            }
+            self.incoming = nil
+            self.isAnimating = false
+        }
+        guard animated else {
+            completion()
+            return
+        }
+        let distance = abs(moving.transform.tx - targetX)
+        let duration = max(0.12, min(0.3, Double(distance / width) * 0.3))
+        UIView.animate(withDuration: duration, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+            moving.transform = CGAffineTransform(translationX: targetX, y: 0)
+        } completion: { _ in
+            completion()
+        }
+    }
+}
+
+// MARK: - 上下滚动
+
+/// 上下滚动：各页按正文区高度首尾相接；只装载当前章与前后各一章，跨章时平移窗口并保持位置
+final class ScrollPager: ReaderPagerController, UITableViewDataSource, UITableViewDelegate {
+    private let table = UITableView(frame: .zero, style: .plain)
+    private let backgroundImage = UIImageView()
+    private let header = UILabel()
+    private let footer = UILabel()
+    private var rows: [PagePosition] = []
+    private var windowChapters: ClosedRange<Int> = 0...0
+    private var lastReported: PagePosition?
+    private var isAdjusting = false
+
+    private var rowHeight: CGFloat { max(vm.geometry.textFrame.height, 1) }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        backgroundImage.contentMode = .scaleAspectFill
+        backgroundImage.clipsToBounds = true
+        view.addSubview(backgroundImage)
+
+        table.dataSource = self
+        table.delegate = self
+        table.separatorStyle = .none
+        table.backgroundColor = .clear
+        table.showsVerticalScrollIndicator = false
+        table.allowsSelection = false
+        table.contentInsetAdjustmentBehavior = .never
+        table.estimatedRowHeight = 0
+        table.estimatedSectionHeaderHeight = 0
+        table.estimatedSectionFooterHeight = 0
+        table.register(ScrollPageCell.self, forCellReuseIdentifier: ScrollPageCell.reuseID)
+        view.addSubview(table)
+
+        for label in [header, footer] {
+            label.font = .systemFont(ofSize: 12)
+            view.addSubview(label)
+        }
+        footer.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        footer.textAlignment = .right
+        reload()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        layoutFrames()
+    }
+
+    private func layoutFrames() {
+        let geometry = vm.geometry
+        let text = geometry.textFrame
+        backgroundImage.frame = view.bounds
+        let tableFrame = CGRect(x: 0, y: text.minY, width: view.bounds.width, height: text.height)
+        if table.frame != tableFrame { table.frame = tableFrame }
+        header.frame = geometry.headerFrame
+        footer.frame = geometry.footerFrame
+    }
+
+    override func reload() {
+        super.reload()
+        guard isViewLoaded else { return }
+        let palette = vm.style.palette
+        backgroundImage.image = palette.backgroundImagePath.flatMap { ReaderImageCache.image(at: $0) }
+        header.textColor = palette.secondaryColor
+        footer.textColor = palette.secondaryColor
+        header.isHidden = !vm.geometry.showHeader
+        footer.isHidden = !vm.geometry.showFooter
+        layoutFrames()
+        isAdjusting = true
+        buildWindow(around: vm.position.chapter)
+        table.reloadData()
+        table.layoutIfNeeded()
+        let index = rows.firstIndex(of: vm.position) ?? 0
+        table.contentOffset = CGPoint(x: 0, y: CGFloat(index) * rowHeight)
+        isAdjusting = false
+        lastReported = vm.position
+        updateLabels(vm.position)
+    }
+
+    private func buildWindow(around chapter: Int) {
+        let last = max(vm.chapters.count - 1, 0)
+        let center = min(max(chapter, 0), last)
+        let range = max(center - 1, 0)...min(center + 1, last)
+        windowChapters = range
+        rows = range.flatMap { index in
+            (0..<max(vm.layout(for: index).pages.count, 1)).map { PagePosition(chapter: index, page: $0) }
+        }
+    }
+
+    private func updateLabels(_ position: PagePosition) {
+        let content = vm.content(for: position)
+        header.text = content.chapterTitle
+        footer.text = "\(content.pageLabel)  " + String(format: "%.1f%%", content.progress * 100)
+    }
+
+    override func turn(forward: Bool) {
+        let maxY = max(table.contentSize.height - table.bounds.height, 0)
+        let target = min(max(table.contentOffset.y + (forward ? rowHeight : -rowHeight), 0), maxY)
+        table.setContentOffset(CGPoint(x: 0, y: target), animated: true)
+    }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { rows.count }
+
+    func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat { rowHeight }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: ScrollPageCell.reuseID, for: indexPath)
+        if let pageCell = cell as? ScrollPageCell, rows.indices.contains(indexPath.row) {
+            pageCell.configure(content: vm.content(for: rows[indexPath.row]), textFrame: vm.geometry.textFrame,
+                               height: rowHeight)
+        }
+        return cell
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard !isAdjusting, !rows.isEmpty else { return }
+        let y = scrollView.contentOffset.y
+        let index = min(max(Int((y + rowHeight * 0.5) / rowHeight), 0), rows.count - 1)
+        let position = rows[index]
+        if position != lastReported {
+            lastReported = position
+            vm.didShow(position)
+            updateLabels(position)
+        }
+        let last = max(vm.chapters.count - 1, 0)
+        let wanted = max(position.chapter - 1, 0)...min(position.chapter + 1, last)
+        if wanted != windowChapters {
+            shiftWindow(anchorIndex: index, offset: y)
+        }
+    }
+
+    /// 跨章：重建前后各一章的窗口，调整偏移让画面不动
+    private func shiftWindow(anchorIndex: Int, offset: CGFloat) {
+        let anchor = rows[anchorIndex]
+        let within = offset - CGFloat(anchorIndex) * rowHeight
+        isAdjusting = true
+        buildWindow(around: anchor.chapter)
+        table.reloadData()
+        table.layoutIfNeeded()
+        if let newIndex = rows.firstIndex(of: anchor) {
+            table.contentOffset = CGPoint(x: 0, y: CGFloat(newIndex) * rowHeight + within)
+        }
+        isAdjusting = false
+    }
+}
+
+private final class ScrollPageCell: UITableViewCell {
+    static let reuseID = "ScrollPageCell"
+    private let pageView = CoreTextPageView(frame: .zero)
+    private let chapterImage = UIImageView()
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        backgroundColor = .clear
+        contentView.backgroundColor = .clear
+        selectionStyle = .none
+        chapterImage.contentMode = .scaleAspectFill
+        chapterImage.clipsToBounds = true
+        contentView.addSubview(chapterImage)
+        contentView.addSubview(pageView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(content: PageContent, textFrame: CGRect, height: CGFloat) {
+        pageView.frame = CGRect(x: textFrame.minX, y: 0, width: textFrame.width, height: height)
+        pageView.framesetter = content.framesetter
+        pageView.range = content.range
+        pageView.setNeedsDisplay()
+        if let path = content.backgroundImagePath, let image = ReaderImageCache.image(at: path) {
+            chapterImage.image = image
+            chapterImage.isHidden = false
+            chapterImage.frame = CGRect(x: 0, y: 0, width: contentView.bounds.width, height: height)
+            chapterImage.autoresizingMask = [.flexibleWidth]
+        } else {
+            chapterImage.image = nil
+            chapterImage.isHidden = true
+        }
+    }
+}
+
+// MARK: - 单页
+
+/// 单页：页眉章节名、CoreText 正文、页脚时间电量与进度
+final class PageContentViewController: UIViewController {
+    let content: PageContent
+    let geometry: PageGeometry
+    let palette: ReaderPalette
+
+    init(content: PageContent, geometry: PageGeometry, palette: ReaderPalette) {
+        self.content = content
+        self.geometry = geometry
+        self.palette = palette
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private static let timeFormatter: DateFormatter = {
@@ -135,10 +546,11 @@ final class PageContentViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = theme.background
+        view.backgroundColor = palette.backgroundColor
         let frame = geometry.textFrame
 
-        if let path = content.backgroundImagePath, let image = ReaderImageCache.image(at: path) {
+        let backgroundPath = content.backgroundImagePath ?? palette.backgroundImagePath
+        if let path = backgroundPath, let image = ReaderImageCache.image(at: path) {
             let background = UIImageView(image: image)
             background.frame = view.bounds
             background.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -152,29 +564,33 @@ final class PageContentViewController: UIViewController {
         textView.range = content.range
         view.addSubview(textView)
 
-        let header = UILabel(frame: CGRect(x: frame.minX, y: frame.minY - 26, width: frame.width, height: 16))
-        header.font = .systemFont(ofSize: 12)
-        header.textColor = theme.secondary
-        header.text = content.chapterTitle
-        view.addSubview(header)
+        if geometry.showHeader {
+            let header = UILabel(frame: geometry.headerFrame)
+            header.font = .systemFont(ofSize: 12)
+            header.textColor = palette.secondaryColor
+            header.text = content.chapterTitle
+            view.addSubview(header)
+        }
 
-        UIDevice.current.isBatteryMonitoringEnabled = true
-        let level = UIDevice.current.batteryLevel
-        var status = Self.timeFormatter.string(from: Date())
-        if level >= 0 { status += "  电量 \(Int(level * 100))%" }
+        if geometry.showFooter {
+            UIDevice.current.isBatteryMonitoringEnabled = true
+            let level = UIDevice.current.batteryLevel
+            var status = Self.timeFormatter.string(from: Date())
+            if level >= 0 { status += "  电量 \(Int(level * 100))%" }
+            let footerFrame = geometry.footerFrame
 
-        let footerY = frame.maxY + 10
-        let left = UILabel(frame: CGRect(x: frame.minX, y: footerY, width: frame.width / 2, height: 16))
-        left.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        left.textColor = theme.secondary
-        left.text = status
-        view.addSubview(left)
+            let left = UILabel(frame: CGRect(x: footerFrame.minX, y: footerFrame.minY, width: footerFrame.width / 2, height: footerFrame.height))
+            left.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+            left.textColor = palette.secondaryColor
+            left.text = status
+            view.addSubview(left)
 
-        let right = UILabel(frame: CGRect(x: frame.midX, y: footerY, width: frame.width / 2, height: 16))
-        right.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        right.textColor = theme.secondary
-        right.textAlignment = .right
-        right.text = "\(content.pageLabel)  " + String(format: "%.1f%%", content.progress * 100)
-        view.addSubview(right)
+            let right = UILabel(frame: CGRect(x: footerFrame.midX, y: footerFrame.minY, width: footerFrame.width / 2, height: footerFrame.height))
+            right.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+            right.textColor = palette.secondaryColor
+            right.textAlignment = .right
+            right.text = "\(content.pageLabel)  " + String(format: "%.1f%%", content.progress * 100)
+            view.addSubview(right)
+        }
     }
 }

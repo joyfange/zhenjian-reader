@@ -5,6 +5,10 @@ import SwiftData
 struct ZhenjianReaderApp: App {
     @StateObject private var settings = ReaderSettings()
 
+    init() {
+        FontStore.registerAll()
+    }
+
     var body: some Scene {
         WindowGroup {
             BookshelfView()

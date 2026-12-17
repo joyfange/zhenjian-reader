@@ -6,22 +6,37 @@ struct PageGeometry: Equatable {
     var size: CGSize
     var insets: UIEdgeInsets
     var margin: CGFloat
+    var verticalMargin: CGFloat = 8
+    var showHeader: Bool = true
+    var showFooter: Bool = true
 
-    static let headerHeight: CGFloat = 34
-    static let footerHeight: CGFloat = 30
+    static let headerHeight: CGFloat = 26
+    static let footerHeight: CGFloat = 24
 
     var textFrame: CGRect {
-        let top = max(insets.top, 20) + PageGeometry.headerHeight
-        let bottom = max(insets.bottom, 10) + PageGeometry.footerHeight
+        let top = max(insets.top, 20) + verticalMargin + (showHeader ? PageGeometry.headerHeight : 0)
+        let bottom = max(insets.bottom, 12) + verticalMargin + (showFooter ? PageGeometry.footerHeight : 0)
         let left = insets.left + margin
         let right = insets.right + margin
         return CGRect(x: left, y: top,
                       width: max(size.width - left - right, 10),
                       height: max(size.height - top - bottom, 10))
     }
+
+    /// 页眉文字所在的区域（正文上方）
+    var headerFrame: CGRect {
+        let text = textFrame
+        return CGRect(x: text.minX, y: text.minY - PageGeometry.headerHeight + 2, width: text.width, height: 16)
+    }
+
+    /// 页脚文字所在的区域（正文下方）
+    var footerFrame: CGRect {
+        let text = textFrame
+        return CGRect(x: text.minX, y: text.maxY + 8, width: text.width, height: 16)
+    }
 }
 
-/// 把章节原文排成富文本：标题 + 首行缩进两格的段落
+/// 把章节原文排成富文本：标题 + 按设置缩进的段落
 enum ChapterTypesetter {
     static let trimSet = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{3000}\u{00A0}"))
 
@@ -33,26 +48,32 @@ enum ChapterTypesetter {
         if !cleanTitle.isEmpty, let first = lines.first, first == cleanTitle { lines.removeFirst() }
 
         let result = NSMutableAttributedString()
+        let textColor = style.palette.textColor
 
         if !cleanTitle.isEmpty {
             let titleParagraph = NSMutableParagraphStyle()
             titleParagraph.lineSpacing = CGFloat(style.lineSpacing * 0.6)
             titleParagraph.paragraphSpacing = CGFloat(style.fontSize * 1.4)
+            titleParagraph.alignment = style.titleCentered ? .center : .natural
             titleParagraph.lineBreakMode = .byWordWrapping
-            let titleFont = style.font(size: style.fontSize * 1.3, weight: .semibold)
-            result.append(NSAttributedString(string: cleanTitle + "\n",
-                                             attributes: attributes(font: titleFont, paragraph: titleParagraph, color: style.theme.text)))
+            let titleFont = style.font(size: style.fontSize + style.titleSizeDelta, weight: style.titleBold ? .bold : style.bodyWeight)
+            var attrs = attributes(font: titleFont, paragraph: titleParagraph, color: textColor)
+            attrs[.kern] = style.kern
+            result.append(NSAttributedString(string: cleanTitle + (lines.isEmpty ? "" : "\n"), attributes: attrs))
         }
 
+        guard !lines.isEmpty else { return result }
         let bodyParagraph = NSMutableParagraphStyle()
         bodyParagraph.lineSpacing = CGFloat(style.lineSpacing)
         bodyParagraph.paragraphSpacing = CGFloat(style.paragraphSpacing)
-        bodyParagraph.alignment = .justified
+        bodyParagraph.alignment = style.justified ? .justified : .natural
         bodyParagraph.lineBreakMode = .byWordWrapping
-        let bodyFont = style.font(size: style.fontSize, weight: .regular)
-        let body = lines.map { "\u{3000}\u{3000}" + $0 }.joined(separator: "\n")
-        result.append(NSAttributedString(string: body,
-                                         attributes: attributes(font: bodyFont, paragraph: bodyParagraph, color: style.theme.text)))
+        let bodyFont = style.font(size: style.fontSize, weight: style.bodyWeight)
+        let prefix = String(repeating: "\u{3000}", count: max(0, min(style.indent, 4)))
+        let body = lines.map { prefix + $0 }.joined(separator: "\n")
+        var attrs = attributes(font: bodyFont, paragraph: bodyParagraph, color: textColor)
+        attrs[.kern] = style.kern
+        result.append(NSAttributedString(string: body, attributes: attrs))
         return result
     }
 

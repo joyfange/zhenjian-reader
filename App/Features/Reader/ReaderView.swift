@@ -4,6 +4,8 @@ import UIKit
 struct ReaderView: View {
     @ObservedObject var settings: ReaderSettings
     @StateObject private var vm: ReaderViewModel
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var originalBrightness: CGFloat?
     private let onClose: () -> Void
 
     init(book: Book, settings: ReaderSettings, onClose: @escaping () -> Void) {
@@ -11,6 +13,9 @@ struct ReaderView: View {
         self.onClose = onClose
         _vm = StateObject(wrappedValue: ReaderViewModel(book: book))
     }
+
+    private var systemDark: Bool { colorScheme == .dark }
+    private var palette: ReaderPalette { settings.effectivePalette(systemDark: systemDark) }
 
     private func close() {
         if !BookCloser.close() { onClose() }
@@ -23,49 +28,90 @@ struct ReaderView: View {
                              height: proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom),
                 insets: UIEdgeInsets(top: proxy.safeAreaInsets.top, left: proxy.safeAreaInsets.leading,
                                      bottom: proxy.safeAreaInsets.bottom, right: proxy.safeAreaInsets.trailing),
-                margin: CGFloat(settings.margin))
+                margin: CGFloat(settings.margin),
+                verticalMargin: CGFloat(settings.verticalMargin),
+                showHeader: settings.showHeader,
+                showFooter: settings.showFooter)
+            let style = settings.layoutStyle(systemDark: systemDark)
             ZStack {
-                Color(uiColor: settings.theme.background).ignoresSafeArea()
+                Color(uiColor: palette.backgroundColor).ignoresSafeArea()
                 if vm.isConfigured {
-                    PagedReaderView(vm: vm, style: settings.pageTurn, theme: settings.theme)
+                    PagedReaderView(vm: vm, style: settings.pageTurn)
                         .id(settings.pageTurn)
                         .ignoresSafeArea()
                         .onAppear {
                             DispatchQueue.main.async { BookTransitionCenter.shared.readerReady = true }
                         }
                 }
-                ReaderMenu(vm: vm, settings: settings) { close() }
+                ReaderMenu(vm: vm, settings: settings, systemDark: systemDark) { close() }
                     .allowsHitTesting(vm.showMenu)
             }
             .animation(.easeOut(duration: 0.22), value: vm.showMenu)
-            .onAppear { vm.configure(geometry: geometry, style: settings.layoutStyle) }
+            .onAppear { vm.configure(geometry: geometry, style: style) }
             .onChange(of: geometry) { _, newValue in
-                vm.configure(geometry: newValue, style: settings.layoutStyle)
+                vm.configure(geometry: newValue, style: style)
             }
-            .onChange(of: settings.layoutStyle) { _, newValue in
+            .onChange(of: style) { _, newValue in
                 vm.configure(geometry: geometry, style: newValue)
             }
         }
         .background {
-            ReaderCloseGesture(bookID: vm.book.id, paperColor: settings.theme.background, onClose: onClose)
+            ReaderCloseGesture(bookID: vm.book.id, paperColor: palette.backgroundColor, onClose: onClose)
                 .frame(width: 0, height: 0)
         }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
+        .onAppear { applyScreenSettings() }
+        .onDisappear { restoreScreenSettings() }
+        .onChange(of: settings.keepScreenOn) { _, _ in applyScreenSettings() }
+        .onChange(of: settings.useSystemBrightness) { _, _ in applyScreenSettings() }
+        .onChange(of: settings.brightness) { _, _ in applyScreenSettings() }
         .sheet(isPresented: $vm.showTOC) {
             TOCView(vm: vm)
+                .presentationDetents([.medium, .large])
+                .glassSheetBackground()
         }
         .sheet(isPresented: $vm.showSettings) {
-            ReaderSettingsSheet(settings: settings)
+            ReaderSettingsSheet(settings: settings, isEPUB: vm.book.format == "epub", systemDark: systemDark)
                 .presentationDetents([.medium, .large])
+                .glassSheetBackground()
+        }
+    }
+
+    private var screen: UIScreen? { BookOpener.keyWindow()?.windowScene?.screen }
+
+    private func applyScreenSettings() {
+        UIApplication.shared.isIdleTimerDisabled = settings.keepScreenOn
+        guard let screen else { return }
+        if settings.useSystemBrightness {
+            if let original = originalBrightness {
+                screen.brightness = original
+                originalBrightness = nil
+            }
+        } else {
+            if originalBrightness == nil { originalBrightness = screen.brightness }
+            screen.brightness = CGFloat(min(max(settings.brightness, 0.02), 1))
+        }
+    }
+
+    private func restoreScreenSettings() {
+        UIApplication.shared.isIdleTimerDisabled = false
+        if let original = originalBrightness {
+            screen?.brightness = original
+            originalBrightness = nil
         }
     }
 }
 
+// MARK: - 菜单
+
 struct ReaderMenu: View {
     @ObservedObject var vm: ReaderViewModel
     @ObservedObject var settings: ReaderSettings
+    let systemDark: Bool
     var onClose: () -> Void
+
+    private var isDark: Bool { settings.effectivePalette(systemDark: systemDark).isDark }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -81,7 +127,7 @@ struct ReaderMenu: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .environment(\.colorScheme, settings.theme.isDark ? .dark : .light)
+        .environment(\.colorScheme, isDark ? .dark : .light)
     }
 
     private var topBar: some View {
@@ -108,6 +154,15 @@ struct ReaderMenu: View {
         }
         .padding(.horizontal, 14)
         .padding(.top, 6)
+    }
+
+    private var brightnessBinding: Binding<Double> {
+        Binding(
+            get: { settings.brightness },
+            set: { value in
+                settings.useSystemBrightness = false
+                settings.brightness = value
+            })
     }
 
     private var bottomPanel: some View {
@@ -138,14 +193,31 @@ struct ReaderMenu: View {
             }
             .buttonStyle(.plain)
 
+            HStack(spacing: 10) {
+                Image(systemName: "sun.min").font(.footnote).foregroundStyle(.secondary)
+                Slider(value: brightnessBinding, in: 0.02...1)
+                    .opacity(settings.useSystemBrightness ? 0.45 : 1)
+                Image(systemName: "sun.max").font(.footnote).foregroundStyle(.secondary)
+                Button {
+                    settings.useSystemBrightness.toggle()
+                } label: {
+                    Text("系统")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .foregroundStyle(settings.useSystemBrightness ? Color.white : Color.primary)
+                        .background(settings.useSystemBrightness ? Color.accentColor : Color.primary.opacity(0.08), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+
             HStack {
                 menuButton("目录", icon: "list.bullet") {
                     vm.showMenu = false
                     vm.showTOC = true
                 }
-                menuButton(settings.theme.isDark ? "日间" : "夜间",
-                           icon: settings.theme.isDark ? "sun.max" : "moon") {
-                    settings.toggleNight()
+                menuButton(isDark ? "日间" : "夜间", icon: isDark ? "sun.max" : "moon") {
+                    settings.toggleNight(systemDark: systemDark)
                 }
                 menuButton("设置", icon: "textformat.size") {
                     vm.showMenu = false
@@ -173,6 +245,8 @@ struct ReaderMenu: View {
     }
 }
 
+// MARK: - 目录
+
 struct TOCView: View {
     @ObservedObject var vm: ReaderViewModel
     @Environment(\.dismiss) private var dismiss
@@ -194,9 +268,11 @@ struct TOCView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .listRowBackground(Color.clear)
                     .id(index)
                 }
                 .listStyle(.plain)
+                .scrollContentBackground(.hidden)
                 .onAppear { proxy.scrollTo(vm.position.chapter, anchor: .center) }
             }
             .navigationTitle("目录 · \(vm.chapters.count) 章")
@@ -206,62 +282,6 @@ struct TOCView: View {
                     Button("完成") { dismiss() }
                 }
             }
-        }
-    }
-}
-
-struct ReaderSettingsSheet: View {
-    @ObservedObject var settings: ReaderSettings
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("文字") {
-                    Stepper(value: $settings.fontSize, in: 12...36, step: 1) {
-                        LabeledContent("字号", value: "\(Int(settings.fontSize))")
-                    }
-                    Picker("字体", selection: $settings.fontDesign) {
-                        ForEach(ReaderFontDesign.allCases) { Text($0.name).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                }
-                Section("排版") {
-                    Stepper(value: $settings.lineSpacing, in: 0...30, step: 2) {
-                        LabeledContent("行距", value: "\(Int(settings.lineSpacing))")
-                    }
-                    Stepper(value: $settings.paragraphSpacing, in: 0...40, step: 2) {
-                        LabeledContent("段距", value: "\(Int(settings.paragraphSpacing))")
-                    }
-                    Stepper(value: $settings.margin, in: 8...56, step: 4) {
-                        LabeledContent("页边距", value: "\(Int(settings.margin))")
-                    }
-                }
-                Section("背景") {
-                    HStack(spacing: 14) {
-                        ForEach(ReaderTheme.allCases) { theme in
-                            VStack(spacing: 4) {
-                                Circle()
-                                    .fill(Color(uiColor: theme.background))
-                                    .overlay(Text("文").font(.callout).foregroundStyle(Color(uiColor: theme.text)))
-                                    .overlay(Circle().stroke(settings.theme == theme ? Color.accentColor : Color.gray.opacity(0.3),
-                                                             lineWidth: settings.theme == theme ? 3 : 1))
-                                    .frame(width: 42, height: 42)
-                                Text(theme.name).font(.caption2).foregroundStyle(.secondary)
-                            }
-                            .onTapGesture { settings.theme = theme }
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                Section("翻页") {
-                    Picker("翻页方式", selection: $settings.pageTurn) {
-                        ForEach(PageTurnStyle.allCases) { Text($0.name).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                }
-            }
-            .navigationTitle("阅读设置")
-            .navigationBarTitleDisplayMode(.inline)
         }
     }
 }
