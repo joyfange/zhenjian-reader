@@ -33,7 +33,7 @@ enum BookImporter {
     static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd"]
     static let comicExtensions: Set<String> = ["cbz", "zip"]
     static let supportedExtensions: Set<String> = textExtensions.union(markdownExtensions).union(comicExtensions)
-        .union(["epub", "pdf"])
+        .union(["epub", "pdf"]).union(MOBIImporter.extensions)
 
     /// 在后台读取并解析文件（拷贝、解压、分章），不碰数据库
     static func prepare(_ url: URL) async throws -> PreparedBook {
@@ -61,6 +61,9 @@ enum BookImporter {
         let (fileTitle, fileAuthor) = parseName(url.deletingPathExtension().lastPathComponent)
         if ext == "epub" {
             return try prepareEPUB(at: local, fileTitle: fileTitle, fileAuthor: fileAuthor)
+        }
+        if MOBIImporter.extensions.contains(ext) {
+            return try MOBIImporter.prepare(at: local, fileTitle: fileTitle, fileAuthor: fileAuthor)
         }
         if ext == "pdf" {
             return try ExtraFormatImporter.preparePDF(at: local, fileTitle: fileTitle, fileAuthor: fileAuthor)

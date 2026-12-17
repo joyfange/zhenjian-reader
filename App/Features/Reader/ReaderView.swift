@@ -119,7 +119,7 @@ struct ReaderView: View {
                 .glassSheetBackground()
         }
         .sheet(isPresented: $vm.showSettings) {
-            ReaderSettingsSheet(settings: settings, isEPUB: vm.book.format == "epub", systemDark: systemDark)
+            ReaderSettingsSheet(settings: settings, isEPUB: ["epub", "mobi"].contains(vm.book.format), systemDark: systemDark)
                 .presentationDetents([.medium, .large])
                 .glassSheetBackground()
         }

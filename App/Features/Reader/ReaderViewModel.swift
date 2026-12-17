@@ -92,7 +92,7 @@ final class ReaderViewModel: ObservableObject {
     init(book: Book) {
         self.book = book
         // Markdown 与漫画在导入时已转成 XHTML 章节，和 EPUB 走同一套排版
-        isEPUB = ["epub", "md", "cbz"].contains(book.format)
+        isEPUB = ["epub", "md", "cbz", "mobi"].contains(book.format)
         contentRoot = BookStorage.contentDirectory(for: book.id)
         let loaded = BookStorage.loadChapters(for: book.id)
         if isEPUB {

@@ -59,7 +59,7 @@ struct BookshelfView: View {
 
     static var importTypes: [UTType] {
         var types: [UTType] = [.plainText, .text, .epub, .pdf, .zip]
-        for ext in ["txt", "epub", "md", "markdown", "cbz"] {
+        for ext in ["txt", "epub", "md", "markdown", "cbz", "mobi", "azw3", "azw", "prc"] {
             if let type = UTType(filenameExtension: ext), !types.contains(type) { types.append(type) }
         }
         return types
@@ -72,7 +72,7 @@ struct BookshelfView: View {
                     ContentUnavailableView {
                         Label("书架空空", systemImage: "books.vertical")
                     } description: {
-                        Text("从「文件」导入 TXT、EPUB、PDF、Markdown 或漫画 CBZ，开始阅读")
+                        Text("从「文件」导入 TXT、EPUB、MOBI/AZW3、PDF、Markdown 或漫画 CBZ")
                     } actions: {
                         Button("导入书籍") { presentImporter() }
                             .glassProminentButtonStyle()
@@ -401,6 +401,7 @@ private struct FormatTag: View {
         case "pdf": return ("PDF", .red)
         case "md": return ("MD", .purple)
         case "cbz": return ("漫画", .orange)
+        case "mobi": return ("MOBI", .teal)
         default: return ("TXT", .green)
         }
     }
