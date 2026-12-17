@@ -358,6 +358,8 @@ enum BookOpener {
 @MainActor
 enum BookCloser {
     static weak var active: ReaderCloseGesture.Controller?
+    /// 合书动画开始（阅读页借此提前恢复亮度）
+    static let willClose = Notification.Name("ZhenjianReaderWillClose")
 
     /// 能播合书动画就播放并返回 true
     @discardableResult
@@ -529,6 +531,7 @@ struct ReaderCloseGesture: UIViewControllerRepresentable {
                 return
             }
             isBusy = true
+            NotificationCenter.default.post(name: BookCloser.willClose, object: nil)
             let center = BookTransitionCenter.shared
             let bounds = window.bounds
             let start = hostView.frame
@@ -550,7 +553,10 @@ struct ReaderCloseGesture: UIViewControllerRepresentable {
             stage.apply(1)
             hostView.alpha = 0
             if let dim, !fromFullScreen {
-                UIView.animate(withDuration: BookFlipCurve.closeDuration * 0.7) { dim.alpha = 0 }
+                // 拖动关闭时书架上的暗层在合书前半段就淡掉，不留到动画结束后再突然变亮
+                UIView.animate(withDuration: BookFlipCurve.closeDuration * 0.4, delay: 0, options: [.curveEaseOut]) {
+                    dim.alpha = 0
+                }
             }
             stage.play(from: 1, to: 0, duration: BookFlipCurve.closeDuration) { [weak self] in
                 self?.onClose?()

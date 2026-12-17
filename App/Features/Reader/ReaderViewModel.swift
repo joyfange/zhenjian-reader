@@ -221,6 +221,7 @@ final class ReaderViewModel: ObservableObject {
         book.progress = progress(of: p)
         book.lastReadAt = Date()
         book.currentChapterTitle = chapters[p.chapter].title
+        if !isSpeechJumping { noteSpeechFollow(at: p) }
     }
 
     func jump(toChapter index: Int) {
@@ -483,19 +484,49 @@ final class ReaderViewModel: ObservableObject {
         return layout(for: chapter).text.string as NSString
     }
 
+    /// 用户翻到了别的页在看：暂停跟读（不再把页面拉回朗读位置，高亮照样跟着朗读走），翻回朗读那页自动恢复
+    @Published private(set) var speechFollowSuspended = false
+    /// 朗读读到的位置（章节、章节文本里的偏移）
+    private var speechSpot: (chapter: Int, offset: Int)?
+    /// 跟读自己翻的页，不算用户翻页
+    private var isSpeechJumping = false
+
     /// 开始读一段：标色；跟随时若这段不在当前页就翻过去
     func setSpeechMark(chapter: Int, range: NSRange, follow: Bool) {
         guard chapters.indices.contains(chapter) else { return }
         speechMark = (chapter, range)
+        speechSpot = (chapter, range.location)
         speechCache = nil
-        if follow, showPage(containing: range.location, chapter: chapter) { return }
+        if follow, !speechFollowSuspended, showPage(containing: range.location, chapter: chapter) { return }
         decorationToken += 1
     }
 
-    /// 朗读进度走到下一页时翻页
+    /// 朗读进度走到下一页时翻页（用户翻走了就不拉回来）
     func followSpeech(chapter: Int, offset: Int) {
         guard chapters.indices.contains(chapter) else { return }
+        speechSpot = (chapter, offset)
+        guard !speechFollowSuspended else { return }
         _ = showPage(containing: offset, chapter: chapter)
+    }
+
+    /// 「回到朗读位置」：恢复跟读并翻回正在读的地方
+    func resumeSpeechFollow() {
+        speechFollowSuspended = false
+        if let spot = speechSpot { _ = showPage(containing: spot.offset, chapter: spot.chapter) }
+    }
+
+    /// 页面变了（翻页、滚动、目录跳转）：朗读位置不在这一页就暂停跟读，在就恢复
+    private func noteSpeechFollow(at page: PagePosition) {
+        guard speech.isActive, let spot = speechSpot else {
+            if speechFollowSuspended { speechFollowSuspended = false }
+            return
+        }
+        var away = true
+        if spot.chapter == page.chapter {
+            let pages = layout(for: page.chapter).pages
+            away = (pages.lastIndex(where: { $0.location <= spot.offset }) ?? 0) != page.page
+        }
+        if away != speechFollowSuspended { speechFollowSuspended = away }
     }
 
     /// 需要翻页时翻过去并返回 true
@@ -504,12 +535,16 @@ final class ReaderViewModel: ObservableObject {
         let target = pages.lastIndex(where: { $0.location <= offset }) ?? 0
         guard chapter != position.chapter || target != position.page else { return false }
         if selection != nil { selection = nil }
+        isSpeechJumping = true
         didShow(PagePosition(chapter: chapter, page: target))
+        isSpeechJumping = false
         reloadToken += 1
         return true
     }
 
     func clearSpeechMark() {
+        speechSpot = nil
+        if speechFollowSuspended { speechFollowSuspended = false }
         guard speechMark != nil else { return }
         speechMark = nil
         speechCache = nil

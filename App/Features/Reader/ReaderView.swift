@@ -48,6 +48,8 @@ struct ReaderView: View {
                 ReaderMenu(vm: vm, settings: settings, systemDark: systemDark) { close() }
                     .allowsHitTesting(vm.showMenu)
                 ReadAloudCapsule(vm: vm, speech: vm.speech, barsVisible: vm.showMenu)
+                ReadAloudFollowPrompt(vm: vm, speech: vm.speech)
+                    .environment(\.colorScheme, palette.isDark ? .dark : .light)
                 if vm.showReadAloud {
                     Color.black.opacity(0.001)
                         .ignoresSafeArea()
@@ -94,6 +96,10 @@ struct ReaderView: View {
             vm.speech.stop()
             restoreScreenSettings()
         }
+        .onReceive(NotificationCenter.default.publisher(for: BookCloser.willClose)) { _ in
+            // 合书动画一开始就把亮度慢慢调回系统值，免得回到书架后才突然变亮
+            restoreScreenSettings()
+        }
         .onChange(of: settings.keepScreenOn) { _, _ in applyScreenSettings() }
         .onChange(of: settings.useSystemBrightness) { _, _ in applyScreenSettings() }
         .onChange(of: settings.brightness) { _, _ in applyScreenSettings() }
@@ -126,20 +132,48 @@ struct ReaderView: View {
         guard let screen else { return }
         if settings.useSystemBrightness {
             if let original = originalBrightness {
-                screen.brightness = original
+                BrightnessRamp.set(original, on: screen)
                 originalBrightness = nil
             }
         } else {
             if originalBrightness == nil { originalBrightness = screen.brightness }
-            screen.brightness = CGFloat(min(max(settings.brightness, 0.02), 1))
+            BrightnessRamp.set(CGFloat(min(max(settings.brightness, 0.02), 1)), on: screen, duration: 0)
         }
     }
 
     private func restoreScreenSettings() {
         UIApplication.shared.isIdleTimerDisabled = false
-        if let original = originalBrightness {
-            screen?.brightness = original
-            originalBrightness = nil
+        if let original = originalBrightness, let screen {
+            BrightnessRamp.set(original, on: screen)
+        }
+        originalBrightness = nil
+    }
+}
+
+/// 屏幕亮度渐变（系统亮度没有动画，直接赋值会一下跳亮）
+@MainActor
+enum BrightnessRamp {
+    private static var timer: Timer?
+
+    static func set(_ target: CGFloat, on screen: UIScreen, duration: TimeInterval = 0.4) {
+        timer?.invalidate()
+        timer = nil
+        let start = screen.brightness
+        guard duration > 0, abs(start - target) > 0.01 else {
+            screen.brightness = target
+            return
+        }
+        let began = Date()
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { timer in
+            MainActor.assumeIsolated {
+                let t = min(Date().timeIntervalSince(began) / duration, 1)
+                let eased = t * t * (3 - 2 * t)
+                screen.brightness = start + (target - start) * CGFloat(eased)
+                if t >= 1 {
+                    timer.invalidate()
+                    if BrightnessRamp.timer === timer { BrightnessRamp.timer = nil }
+                }
+            }
         }
     }
 }

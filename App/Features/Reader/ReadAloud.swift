@@ -160,6 +160,7 @@ final class ReadAloudController: NSObject, ObservableObject {
     func start(with vm: ReaderViewModel) {
         self.vm = vm
         resetQueue()
+        vm.clearSpeechMark()
         let start = vm.currentPageStart
         load(chapter: start.chapter)
         nextIndex = segments.firstIndex { NSMaxRange($0) > start.offset } ?? segments.count
@@ -1340,5 +1341,54 @@ struct ReadAloudMenuButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// 朗读时翻到别的页：底部浮出「回到朗读位置 / 从本页开始读」
+struct ReadAloudFollowPrompt: View {
+    @ObservedObject var vm: ReaderViewModel
+    @ObservedObject var speech: ReadAloudController
+
+    private var visible: Bool {
+        vm.speechFollowSuspended && speech.isActive && !vm.showReadAloud && !vm.showMenu && vm.selection == nil
+    }
+
+    var body: some View {
+        VStack {
+            Spacer()
+            if visible {
+                HStack(spacing: 0) {
+                    Button {
+                        vm.resumeSpeechFollow()
+                    } label: {
+                        Label("回到朗读位置", systemImage: "arrow.uturn.backward")
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .padding(.horizontal, 14)
+                            .frame(height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    Rectangle().fill(Color.secondary.opacity(0.3)).frame(width: 1, height: 18)
+                    Button {
+                        speech.start(with: vm)
+                    } label: {
+                        Label("从本页开始读", systemImage: "headphones")
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .padding(.horizontal, 14)
+                            .frame(height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .glassPanel(in: Capsule())
+                .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+                .padding(.bottom, 34)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .animation(.easeOut(duration: 0.2), value: visible)
     }
 }
