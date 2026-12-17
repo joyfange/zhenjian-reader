@@ -205,7 +205,7 @@ final class BookFlipStage: UIView {
     }
 
     /// 预先采样成关键帧交给渲染进程播放，主线程忙着排版时也不掉帧
-    func play(from start: CGFloat, to end: CGFloat, duration: TimeInterval, completion: @escaping () -> Void) {
+    func play(from start: CGFloat, to end: CGFloat, duration: TimeInterval, completion: @escaping @MainActor () -> Void) {
         let opening = end > start
         let sampleCount = 60
         let samples = (0...sampleCount).map { index -> [(CALayer, String, Any)] in
@@ -217,7 +217,9 @@ final class BookFlipStage: UIView {
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        CATransaction.setCompletionBlock(completion)
+        CATransaction.setCompletionBlock {
+            MainActor.assumeIsolated { completion() }
+        }
         for (layer, keyPath, value) in samples[sampleCount] { layer.setValue(value, forKeyPath: keyPath) }
         for column in samples[0].indices {
             let (layer, keyPath, _) = samples[0][column]
@@ -300,17 +302,9 @@ enum BookOpener {
             present()
 
             let gate = RevealGate()
-            func reveal() {
-                guard gate.animationDone, gate.contentReady, token == generation, overlay === host else { return }
-                UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut]) {
-                    host.alpha = 0
-                } completion: { _ in
-                    if overlay === host { finish() }
-                }
-            }
             stage.play(from: 0, to: 1, duration: BookFlipCurve.openDuration) {
                 gate.animationDone = true
-                reveal()
+                reveal(gate, host: host, token: token)
             }
             var waited = 0
             while waited < 150, !center.readerReady, token == generation {
@@ -319,7 +313,18 @@ enum BookOpener {
             }
             try? await Task.sleep(nanoseconds: 50_000_000)
             gate.contentReady = true
-            reveal()
+            reveal(gate, host: host, token: token)
+        }
+    }
+
+    private static func reveal(_ gate: RevealGate, host: UIWindow, token: Int) {
+        guard gate.animationDone, gate.contentReady, token == generation, overlay === host else { return }
+        UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut]) {
+            host.alpha = 0
+        } completion: { _ in
+            MainActor.assumeIsolated {
+                if overlay === host { finish() }
+            }
         }
     }
 
