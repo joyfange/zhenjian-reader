@@ -12,6 +12,7 @@ struct BookshelfView: View {
     @State private var openBook: Book?
     @State private var errorMessage: String?
     @State private var searchText = ""
+    @State private var isImporting = false
 
     private var shownBooks: [Book] {
         let sorted = books.sorted { ($0.lastReadAt ?? $0.addedAt) > ($1.lastReadAt ?? $1.addedAt) }
@@ -46,8 +47,13 @@ struct BookshelfView: View {
                 }
             }
             .navigationTitle("书架")
-            .navigationDestination(item: $openBook) { book in
-                ReaderView(book: book, settings: settings)
+            .overlay {
+                if isImporting {
+                    ProgressView("正在导入…")
+                        .padding(.horizontal, 28)
+                        .padding(.vertical, 20)
+                        .glassPanel(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                }
             }
             .searchable(text: $searchText, prompt: "搜索书架")
             .toolbar {
@@ -70,8 +76,11 @@ struct BookshelfView: View {
         .fileImporter(isPresented: $importing, allowedContentTypes: Self.importTypes, allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls): importFiles(urls)
-            case .failure(let error): errorMessage = error.localizedDescription
+            case .failure(let error): showError(error.localizedDescription)
             }
+        }
+        .fullScreenCover(item: $openBook) { book in
+            ReaderView(book: book, settings: settings) { closeReader() }
         }
         .onOpenURL { url in importFiles([url]) }
         .alert("导入失败", isPresented: Binding(
@@ -85,10 +94,11 @@ struct BookshelfView: View {
 
     private var gridView: some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 140), spacing: 18)], spacing: 22) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 140), spacing: 18, alignment: .top)],
+                      alignment: .leading, spacing: 22) {
                 ForEach(shownBooks) { book in
                     Button {
-                        openBook = book
+                        open(book)
                     } label: {
                         BookGridCell(book: book)
                     }
@@ -110,7 +120,7 @@ struct BookshelfView: View {
         List {
             ForEach(shownBooks) { book in
                 Button {
-                    openBook = book
+                    open(book)
                 } label: {
                     BookListRow(book: book)
                 }
@@ -124,20 +134,52 @@ struct BookshelfView: View {
         .listStyle(.plain)
     }
 
-    private func importFiles(_ urls: [URL]) {
-        var failures: [String] = []
-        for url in urls {
-            do {
-                try BookImporter.importFile(at: url, into: context)
-            } catch {
-                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
-            }
+    private func open(_ book: Book) {
+        guard openBook == nil else { return }
+        let cover = BookStorage.coverURL(relativePath: book.coverPath).flatMap { ReaderImageCache.image(at: $0.path) }
+        BookOpener.open(bookID: book.id, coverImage: cover, paperColor: settings.theme.background) {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { openBook = book }
         }
-        try? context.save()
-        if !failures.isEmpty { errorMessage = failures.joined(separator: "\n") }
+    }
+
+    private func closeReader() {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { openBook = nil }
+    }
+
+    private func importFiles(_ urls: [URL]) {
+        guard !urls.isEmpty, !isImporting else { return }
+        isImporting = true
+        Task { @MainActor in
+            // 等文件选择器完全收起，再做导入与弹窗
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            var failures: [String] = []
+            for url in urls {
+                do {
+                    let prepared = try await BookImporter.prepare(url)
+                    BookImporter.insert(prepared, into: context)
+                } catch {
+                    failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+                }
+            }
+            try? context.save()
+            isImporting = false
+            if !failures.isEmpty { showError(failures.joined(separator: "\n")) }
+        }
+    }
+
+    private func showError(_ message: String) {
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            errorMessage = message
+        }
     }
 
     private func delete(_ book: Book) {
+        BookTransitionCenter.shared.forget(book.id)
         BookStorage.delete(id: book.id)
         context.delete(book)
         try? context.save()
@@ -151,14 +193,19 @@ struct BookGridCell: View {
         VStack(alignment: .leading, spacing: 6) {
             BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
                 .aspectRatio(0.72, contentMode: .fit)
+                .bookTransitionSource(book.id)
+                .frame(maxWidth: .infinity)
             Text(book.title)
                 .font(.subheadline)
-                .lineLimit(2)
+                .lineLimit(2, reservesSpace: true)
                 .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
             Text(book.progressLabel)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 }
 
@@ -169,6 +216,7 @@ struct BookListRow: View {
         HStack(spacing: 14) {
             BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
                 .frame(width: 50, height: 70)
+                .bookTransitionSource(book.id)
             VStack(alignment: .leading, spacing: 4) {
                 Text(book.title).font(.headline).lineLimit(1)
                 if !book.author.isEmpty {

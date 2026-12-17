@@ -43,7 +43,7 @@ struct ZipArchive {
 
     func extract(_ entry: Entry) throws -> Data {
         let offset = entry.localHeaderOffset
-        guard offset + 30 <= data.count, ZipArchive.u32(data, offset) == 0x04034b50 else {
+        guard offset >= 0, offset + 30 <= data.count, ZipArchive.u32(data, offset) == 0x04034b50 else {
             throw ZipError.corrupted(entry.name)
         }
         let nameLength = ZipArchive.u16(data, offset + 26)
@@ -101,25 +101,56 @@ struct ZipArchive {
         }
         guard eocd >= 0 else { throw ZipError.notZip }
 
-        let count = u16(data, eocd + 10)
-        let directoryOffset = Int(u32(data, eocd + 16))
-        guard directoryOffset < data.count else { throw ZipError.notZip }
+        var count = u16(data, eocd + 10)
+        var directoryOffset = Int(u32(data, eocd + 16))
+        // ZIP64：条目数或目录偏移溢出时读取 ZIP64 结束记录
+        if (count == 0xFFFF || directoryOffset == 0xFFFF_FFFF), eocd >= 20, u32(data, eocd - 20) == 0x07064b50 {
+            let zip64Offset = Int(clamping: u64(data, eocd - 20 + 8))
+            if zip64Offset >= 0, zip64Offset + 56 <= data.count, u32(data, zip64Offset) == 0x06064b50 {
+                count = Int(clamping: u64(data, zip64Offset + 32))
+                directoryOffset = Int(clamping: u64(data, zip64Offset + 48))
+            }
+        }
+        guard directoryOffset >= 0, directoryOffset < data.count, count > 0 else { throw ZipError.notZip }
 
         var entries: [Entry] = []
-        entries.reserveCapacity(count)
+        entries.reserveCapacity(min(count, 20_000))
         var cursor = directoryOffset
         for _ in 0..<count {
             guard cursor + 46 <= data.count, u32(data, cursor) == 0x02014b50 else { break }
             let flags = u16(data, cursor + 8)
             let method = UInt16(u16(data, cursor + 10))
-            let compressedSize = Int(u32(data, cursor + 20))
-            let uncompressedSize = Int(u32(data, cursor + 24))
+            var compressedSize = Int(u32(data, cursor + 20))
+            var uncompressedSize = Int(u32(data, cursor + 24))
             let nameLength = u16(data, cursor + 28)
             let extraLength = u16(data, cursor + 30)
             let commentLength = u16(data, cursor + 32)
-            let localOffset = Int(u32(data, cursor + 42))
+            var localOffset = Int(u32(data, cursor + 42))
             let nameStart = cursor + 46
-            guard nameStart + nameLength <= data.count else { break }
+            guard nameStart + nameLength + extraLength <= data.count else { break }
+            if uncompressedSize == 0xFFFF_FFFF || compressedSize == 0xFFFF_FFFF || localOffset == 0xFFFF_FFFF {
+                var extra = nameStart + nameLength
+                let extraEnd = extra + extraLength
+                while extra + 4 <= extraEnd {
+                    let headerID = u16(data, extra)
+                    let size = u16(data, extra + 2)
+                    if headerID == 0x0001 {
+                        var field = extra + 4
+                        let fieldEnd = min(field + size, extraEnd)
+                        if uncompressedSize == 0xFFFF_FFFF, field + 8 <= fieldEnd {
+                            uncompressedSize = Int(clamping: u64(data, field)); field += 8
+                        }
+                        if compressedSize == 0xFFFF_FFFF, field + 8 <= fieldEnd {
+                            compressedSize = Int(clamping: u64(data, field)); field += 8
+                        }
+                        if localOffset == 0xFFFF_FFFF, field + 8 <= fieldEnd {
+                            localOffset = Int(clamping: u64(data, field))
+                        }
+                        break
+                    }
+                    extra += 4 + size
+                }
+            }
             let nameData = data.subdata(in: nameStart..<(nameStart + nameLength))
             let name: String
             if flags & 0x0800 != 0 {
@@ -145,6 +176,10 @@ struct ZipArchive {
     static func u32(_ data: Data, _ offset: Int) -> UInt32 {
         let base = data.startIndex + offset
         return UInt32(data[base]) | (UInt32(data[base + 1]) << 8) | (UInt32(data[base + 2]) << 16) | (UInt32(data[base + 3]) << 24)
+    }
+
+    static func u64(_ data: Data, _ offset: Int) -> UInt64 {
+        UInt64(u32(data, offset)) | (UInt64(u32(data, offset + 4)) << 32)
     }
 
     static func inflate(_ input: Data, expectedSize: Int) -> Data? {

@@ -2,13 +2,18 @@ import SwiftUI
 import UIKit
 
 struct ReaderView: View {
-    @Environment(\.dismiss) private var dismiss
     @ObservedObject var settings: ReaderSettings
     @StateObject private var vm: ReaderViewModel
+    private let onClose: () -> Void
 
-    init(book: Book, settings: ReaderSettings) {
+    init(book: Book, settings: ReaderSettings, onClose: @escaping () -> Void) {
         self.settings = settings
+        self.onClose = onClose
         _vm = StateObject(wrappedValue: ReaderViewModel(book: book))
+    }
+
+    private func close() {
+        if !BookCloser.close() { onClose() }
     }
 
     var body: some View {
@@ -25,8 +30,11 @@ struct ReaderView: View {
                     PagedReaderView(vm: vm, style: settings.pageTurn, theme: settings.theme)
                         .id(settings.pageTurn)
                         .ignoresSafeArea()
+                        .onAppear {
+                            DispatchQueue.main.async { BookTransitionCenter.shared.readerReady = true }
+                        }
                 }
-                ReaderMenu(vm: vm, settings: settings) { dismiss() }
+                ReaderMenu(vm: vm, settings: settings) { close() }
                     .allowsHitTesting(vm.showMenu)
             }
             .animation(.easeOut(duration: 0.22), value: vm.showMenu)
@@ -38,9 +46,10 @@ struct ReaderView: View {
                 vm.configure(geometry: geometry, style: newValue)
             }
         }
-        .background { InteractivePopEnabler().frame(width: 0, height: 0) }
-        .toolbar(.hidden, for: .navigationBar)
-        .navigationBarBackButtonHidden(true)
+        .background {
+            ReaderCloseGesture(bookID: vm.book.id, paperColor: settings.theme.background, onClose: onClose)
+                .frame(width: 0, height: 0)
+        }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         .sheet(isPresented: $vm.showTOC) {
@@ -49,59 +58,6 @@ struct ReaderView: View {
         .sheet(isPresented: $vm.showSettings) {
             ReaderSettingsSheet(settings: settings)
                 .presentationDetents([.medium, .large])
-        }
-    }
-}
-
-/// 隐藏导航栏后系统会关闭边缘返回手势，这里重新打开；离开阅读页时恢复
-struct InteractivePopEnabler: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> Controller { Controller() }
-    func updateUIViewController(_ controller: Controller, context: Context) { controller.enable() }
-    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) { controller.restore() }
-
-    final class Controller: UIViewController {
-        private weak var gesture: UIGestureRecognizer?
-        private var savedDelegate: UIGestureRecognizerDelegate?
-        private var didReplaceDelegate = false
-        private var disabledContentPop = false
-
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
-            enable()
-        }
-
-        func enable() {
-            guard let navigationController, navigationController.viewControllers.count > 1,
-                  let popGesture = navigationController.interactivePopGestureRecognizer else { return }
-            if !didReplaceDelegate {
-                savedDelegate = popGesture.delegate
-                popGesture.delegate = nil
-                didReplaceDelegate = true
-            }
-            popGesture.isEnabled = true
-            gesture = popGesture
-            #if compiler(>=6.2)
-            // iOS 26 的整屏右滑返回会和向后翻页冲突，阅读页只保留左边缘返回
-            if #available(iOS 26.0, *), let contentPop = navigationController.interactiveContentPopGestureRecognizer,
-               contentPop.isEnabled {
-                contentPop.isEnabled = false
-                disabledContentPop = true
-            }
-            #endif
-        }
-
-        func restore() {
-            if didReplaceDelegate, let gesture {
-                gesture.delegate = savedDelegate
-            }
-            #if compiler(>=6.2)
-            if disabledContentPop, #available(iOS 26.0, *) {
-                navigationController?.interactiveContentPopGestureRecognizer?.isEnabled = true
-            }
-            #endif
-            savedDelegate = nil
-            didReplaceDelegate = false
-            disabledContentPop = false
         }
     }
 }

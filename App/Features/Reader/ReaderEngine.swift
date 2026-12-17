@@ -118,18 +118,25 @@ final class CoreTextPageView: UIView {
         var origins = [CGPoint](repeating: .zero, count: lines.count)
         CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
         let imageKey = NSAttributedString.Key.readerImagePath.rawValue
+        let ruleKey = NSAttributedString.Key.readerRuleColor.rawValue
         for (index, line) in lines.enumerated() {
             guard let runs = CTLineGetGlyphRuns(line) as? [CTRun] else { continue }
             for run in runs {
                 let attributes = CTRunGetAttributes(run) as NSDictionary
-                guard let path = attributes[imageKey] as? String,
-                      let image = ReaderImageCache.image(at: path)?.cgImage else { continue }
+                let path = attributes[imageKey] as? String
+                let ruleColor = attributes[ruleKey] as? UIColor
+                guard path != nil || ruleColor != nil else { continue }
                 var ascent: CGFloat = 0
                 var descent: CGFloat = 0
                 let width = CGFloat(CTRunGetTypographicBounds(run, CFRange(location: 0, length: 0), &ascent, &descent, nil))
                 let x = origins[index].x + CTLineGetOffsetForStringIndex(line, CTRunGetStringRange(run).location, nil)
-                let imageRect = CGRect(x: x, y: origins[index].y - descent, width: width, height: ascent + descent)
-                context.draw(image, in: imageRect)
+                let rect = CGRect(x: x, y: origins[index].y - descent, width: width, height: ascent + descent)
+                if let path, let image = ReaderImageCache.image(at: path)?.cgImage {
+                    context.draw(image, in: rect)
+                } else if let ruleColor {
+                    context.setFillColor(ruleColor.cgColor)
+                    context.fill(CGRect(x: rect.minX, y: rect.midY - 0.5, width: rect.width, height: 1))
+                }
             }
         }
     }

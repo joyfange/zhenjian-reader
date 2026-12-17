@@ -13,13 +13,13 @@ struct PagedReaderView: UIViewControllerRepresentable {
         let controller: UIPageViewController
         switch style {
         case .curl:
-            controller = ReaderPageController(
+            controller = UIPageViewController(
                 transitionStyle: .pageCurl,
                 navigationOrientation: .horizontal,
                 options: [.spineLocation: NSNumber(value: UIPageViewController.SpineLocation.min.rawValue)])
             controller.isDoubleSided = false
         case .slide:
-            controller = ReaderPageController(transitionStyle: .scroll, navigationOrientation: .horizontal, options: nil)
+            controller = UIPageViewController(transitionStyle: .scroll, navigationOrientation: .horizontal, options: nil)
         }
         controller.dataSource = context.coordinator
         controller.delegate = context.coordinator
@@ -112,21 +112,6 @@ struct PagedReaderView: UIViewControllerRepresentable {
     }
 }
 
-/// 让翻页手势给系统左边缘返回手势让路，实现 legado 式「边缘右滑退出」
-final class ReaderPageController: UIPageViewController {
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        guard let popGesture = navigationController?.interactivePopGestureRecognizer else { return }
-        var recognizers = gestureRecognizers
-        for subview in view.subviews {
-            if let scrollView = subview as? UIScrollView { recognizers.append(scrollView.panGestureRecognizer) }
-        }
-        for recognizer in recognizers where recognizer is UIPanGestureRecognizer {
-            recognizer.require(toFail: popGesture)
-        }
-    }
-}
-
 /// 单页：顶部章节名、CoreText 正文、底部时间电量与页码
 final class PageContentViewController: UIViewController {
     let content: PageContent
@@ -152,6 +137,15 @@ final class PageContentViewController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = theme.background
         let frame = geometry.textFrame
+
+        if let path = content.backgroundImagePath, let image = ReaderImageCache.image(at: path) {
+            let background = UIImageView(image: image)
+            background.frame = view.bounds
+            background.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            background.contentMode = .scaleAspectFill
+            background.clipsToBounds = true
+            view.addSubview(background)
+        }
 
         let textView = CoreTextPageView(frame: frame)
         textView.framesetter = content.framesetter

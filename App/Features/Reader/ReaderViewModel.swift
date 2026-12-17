@@ -11,12 +11,14 @@ struct ChapterLayout {
     let text: NSAttributedString
     let framesetter: CTFramesetter
     let pages: [NSRange]
+    var backgroundImagePath: String? = nil
 }
 
 struct PageContent {
     let position: PagePosition
     let framesetter: CTFramesetter
     let range: NSRange
+    var backgroundImagePath: String? = nil
     let chapterTitle: String
     let pageLabel: String
     let progress: Double
@@ -91,10 +93,13 @@ final class ReaderViewModel: ObservableObject {
         if let cached = cache[index] { return cached }
         let chapter = chapters[index]
         let text: NSAttributedString
+        var background: String?
         if isEPUB {
             if let href = chapter.href {
-                text = HTMLAttributedConverter.convert(fileURL: contentRoot.appending(path: href), style: style,
-                                                       maxImageSize: geometry.textFrame.size)
+                let converted = HTMLAttributedConverter.convert(fileURL: contentRoot.appending(path: href), style: style,
+                                                                maxImageSize: geometry.textFrame.size)
+                text = converted.text
+                background = converted.backgroundImagePath
             } else {
                 text = ChapterTypesetter.make(title: chapter.title, raw: "无法读取本章内容", style: style)
             }
@@ -104,7 +109,7 @@ final class ReaderViewModel: ObservableObject {
         }
         let framesetter = CTFramesetterCreateWithAttributedString(text as CFAttributedString)
         let pages = Paginator.paginate(framesetter, length: text.length, size: geometry.textFrame.size)
-        let layout = ChapterLayout(text: text, framesetter: framesetter, pages: pages)
+        let layout = ChapterLayout(text: text, framesetter: framesetter, pages: pages, backgroundImagePath: background)
         if cache.count > 6 {
             cache = cache.filter { abs($0.key - index) <= 2 }
         }
@@ -142,6 +147,7 @@ final class ReaderViewModel: ObservableObject {
         let layout = layout(for: p.chapter)
         let range = p.page < layout.pages.count ? layout.pages[p.page] : NSRange(location: 0, length: 0)
         return PageContent(position: p, framesetter: layout.framesetter, range: range,
+                           backgroundImagePath: p.page == 0 ? layout.backgroundImagePath : nil,
                            chapterTitle: chapters[p.chapter].title,
                            pageLabel: "\(p.page + 1)/\(layout.pages.count)",
                            progress: progress(of: p))

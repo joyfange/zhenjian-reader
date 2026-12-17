@@ -15,20 +15,50 @@ enum BookImportError: LocalizedError {
     }
 }
 
+/// 已完成解析、尚未写入书架的书
+struct PreparedBook: Sendable {
+    let id: UUID
+    let title: String
+    let author: String
+    let format: String
+    let chapterCount: Int
+    let fileSize: Int
+    let coverPath: String?
+}
+
 enum BookImporter {
     static let textExtensions: Set<String> = ["txt", "text", ""]
     static let supportedExtensions: Set<String> = ["txt", "text", "", "epub"]
 
+    /// 在后台读取并解析文件（拷贝、解压、分章），不碰数据库
+    static func prepare(_ url: URL) async throws -> PreparedBook {
+        try await Task.detached(priority: .userInitiated) {
+            try prepareSync(url)
+        }.value
+    }
+
+    /// 写入书架（主线程）
+    @MainActor
     @discardableResult
-    static func importFile(at url: URL, into context: ModelContext) throws -> Book {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+    static func insert(_ prepared: PreparedBook, into context: ModelContext) -> Book {
+        let book = Book(id: prepared.id, title: prepared.title, author: prepared.author, format: prepared.format,
+                        chapterCount: prepared.chapterCount, fileSize: prepared.fileSize)
+        book.coverPath = prepared.coverPath
+        context.insert(book)
+        return book
+    }
 
+    private static func prepareSync(_ url: URL) throws -> PreparedBook {
         let ext = url.pathExtension.lowercased()
-        if ext == "epub" { return try importEPUB(at: url, into: context) }
-        guard textExtensions.contains(ext) else { throw BookImportError.unsupported(ext) }
+        guard supportedExtensions.contains(ext) else { throw BookImportError.unsupported(ext) }
+        let local = try copyToTemporary(url)
+        defer { try? FileManager.default.removeItem(at: local) }
+        let (fileTitle, fileAuthor) = parseName(url.deletingPathExtension().lastPathComponent)
+        if ext == "epub" {
+            return try prepareEPUB(at: local, fileTitle: fileTitle, fileAuthor: fileAuthor)
+        }
 
-        let data = try Data(contentsOf: url)
+        let data = try Data(contentsOf: local)
         guard let raw = TextEncodingDetector.decode(data) else { throw BookImportError.unreadable }
         let text = TextNormalizer.normalize(raw)
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw BookImportError.empty }
@@ -36,15 +66,11 @@ enum BookImporter {
         let chapters = TXTChapterParser.parse(text)
         let id = UUID()
         try BookStorage.save(text: text, chapters: chapters, for: id)
-
-        let (title, author) = parseName(url.deletingPathExtension().lastPathComponent)
-        let book = Book(id: id, title: title, author: author, format: "txt",
-                        chapterCount: chapters.count, fileSize: data.count)
-        context.insert(book)
-        return book
+        return PreparedBook(id: id, title: fileTitle, author: fileAuthor, format: "txt",
+                            chapterCount: chapters.count, fileSize: data.count, coverPath: nil)
     }
 
-    private static func importEPUB(at url: URL, into context: ModelContext) throws -> Book {
+    private static func prepareEPUB(at url: URL, fileTitle: String, fileAuthor: String) throws -> PreparedBook {
         let id = UUID()
         let directory = BookStorage.contentDirectory(for: id)
         do {
@@ -54,22 +80,44 @@ enum BookImporter {
             let chapters = EPUBParser.chapters(for: package, root: directory)
             try BookStorage.saveChapters(chapters, for: id)
 
-            let (fileTitle, fileAuthor) = parseName(url.deletingPathExtension().lastPathComponent)
-            let title = package.title.isEmpty ? fileTitle : package.title
-            let author = package.author.isEmpty ? fileAuthor : package.author
             let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            let book = Book(id: id, title: title, author: author, format: "epub",
-                            chapterCount: chapters.count, fileSize: size)
+            var coverPath: String?
             if let cover = package.coverHref,
                FileManager.default.fileExists(atPath: directory.appending(path: cover).path) {
-                book.coverPath = id.uuidString + "/" + cover
+                coverPath = id.uuidString + "/" + cover
             }
-            context.insert(book)
-            return book
+            return PreparedBook(id: id, title: package.title.isEmpty ? fileTitle : package.title,
+                                author: package.author.isEmpty ? fileAuthor : package.author,
+                                format: "epub", chapterCount: chapters.count, fileSize: size, coverPath: coverPath)
         } catch {
             BookStorage.delete(id: id)
             throw error
         }
+    }
+
+    /// 通过文件协调拷贝到临时目录：iCloud 中尚未下载的文件会先下载，其他 App 共享来的文件也能读
+    private static func copyToTemporary(_ url: URL) throws -> URL {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+
+        let target = FileManager.default.temporaryDirectory
+            .appending(path: "import-\(UUID().uuidString)")
+            .appendingPathExtension(url.pathExtension)
+        var coordinatorError: NSError?
+        var copyError: Error?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [.withoutChanges], error: &coordinatorError) { readURL in
+            do {
+                try FileManager.default.copyItem(at: readURL, to: target)
+            } catch {
+                copyError = error
+            }
+        }
+        if copyError != nil || coordinatorError != nil {
+            // 协调失败时直接读取一次
+            try? FileManager.default.removeItem(at: target)
+            try FileManager.default.copyItem(at: url, to: target)
+        }
+        return target
     }
 
     /// 从文件名解析书名与作者，例如「《三体》作者：刘慈欣」
