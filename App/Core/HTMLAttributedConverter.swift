@@ -5,6 +5,63 @@ import CoreText
 extension NSAttributedString.Key {
     static let readerImagePath = NSAttributedString.Key("ZJReaderImagePath")
     static let readerRuleColor = NSAttributedString.Key("ZJReaderRuleColor")
+    /// 分隔线样式：1 点线、2 虚线
+    static let readerRuleDash = NSAttributedString.Key("ZJReaderRuleDash")
+    /// 所在块（由外到内）的背景与边框：NSArray<BlockDecoration>
+    static let readerBlockDecorations = NSAttributedString.Key("ZJReaderBlockDecorations")
+    /// 行内元素的背景色块
+    static let readerInlineBox = NSAttributedString.Key("ZJReaderInlineBox")
+}
+
+/// 边框的一条边
+struct BorderEdge {
+    var width: CGFloat = 0
+    var style: String = "none"
+    var color: UIColor?
+
+    var isVisible: Bool { width > 0.01 && style != "none" && style != "hidden" }
+}
+
+/// 块级元素的背景与边框，绘制时按本页里属于它的行算出矩形
+final class BlockDecoration: NSObject {
+    let background: UIColor?
+    /// 上、右、下、左
+    let edges: [BorderEdge]
+    let radius: CGFloat
+    /// 盒子左右边缘离正文区两侧的距离
+    let left: CGFloat
+    let right: CGFloat
+    let paddingTop: CGFloat
+    let paddingBottom: CGFloat
+    /// 在整章富文本里的范围（转换结束时确定）
+    var start = 0
+    var end = Int.max
+
+    init(background: UIColor?, edges: [BorderEdge], radius: CGFloat, left: CGFloat, right: CGFloat,
+         paddingTop: CGFloat, paddingBottom: CGFloat) {
+        self.background = background
+        self.edges = edges
+        self.radius = radius
+        self.left = left
+        self.right = right
+        self.paddingTop = paddingTop
+        self.paddingBottom = paddingBottom
+    }
+}
+
+/// 行内元素背景（如章节序号的色块）
+final class InlineBox: NSObject {
+    let color: UIColor
+    let radius: CGFloat
+    let paddingX: CGFloat
+    let paddingY: CGFloat
+
+    init(color: UIColor, radius: CGFloat, paddingX: CGFloat, paddingY: CGFloat) {
+        self.color = color
+        self.radius = radius
+        self.paddingX = paddingX
+        self.paddingY = paddingY
+    }
 }
 
 final class ImageRunMetrics {
@@ -63,13 +120,27 @@ private struct ComputedStyle {
     var align: NSTextAlignment?
     var indentEm: CGFloat?
     var underline = false
+    /// 行内色块（子元素继承，画在文字后面）
+    var inlineBox: InlineBox?
+    /// 所在块或行内元素自带背景：书里的文字颜色原样保留
+    var onOwnBackground = false
     // 不继承
     var display: String?
     var marginTop: CGFloat?
     var marginBottom: CGFloat?
     var marginLeft: CGFloat = 0
+    var marginRight: CGFloat = 0
+    var paddingTop: CGFloat = 0
+    var paddingBottom: CGFloat = 0
+    var paddingLeft: CGFloat = 0
+    var paddingRight: CGFloat = 0
+    var backgroundColor: UIColor?
+    var edges: [BorderEdge] = [BorderEdge(), BorderEdge(), BorderEdge(), BorderEdge()]
+    var borderRadius: CGFloat = 0
     var widthPercent: CGFloat?
     var backgroundImage: String?
+
+    var hasBox: Bool { backgroundColor != nil || edges.contains { $0.isVisible } }
 
     func inherited() -> ComputedStyle {
         var child = self
@@ -77,6 +148,14 @@ private struct ComputedStyle {
         child.marginTop = nil
         child.marginBottom = nil
         child.marginLeft = 0
+        child.marginRight = 0
+        child.paddingTop = 0
+        child.paddingBottom = 0
+        child.paddingLeft = 0
+        child.paddingRight = 0
+        child.backgroundColor = nil
+        child.edges = [BorderEdge(), BorderEdge(), BorderEdge(), BorderEdge()]
+        child.borderRadius = 0
         child.widthPercent = nil
         child.backgroundImage = nil
         return child
@@ -98,6 +177,9 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         let style: ComputedStyle
         let isBlock: Bool
         let hidden: Bool
+        var decoration: BlockDecoration?
+        /// 计入左右缩进的块（body 不算）
+        var isBox: Bool { isBlock && element.tag != "body" && element.tag != "html" }
     }
     private var frames: [Frame] = []
     private var path: [CSSElement] = []
@@ -111,6 +193,11 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
     private var listCounters: [Int] = []
     private var imageCount = 0
     private var lastImage: (path: String, range: NSRange)?
+    /// 当前段落在 output 里的起点（<br> 拆段时用）
+    private var paragraphStart = 0
+    /// 上一段由 <br> 断开：本段紧接上一行，不缩进、不加段前距
+    private var continuesLine = false
+    private var decorations: [BlockDecoration] = []
 
     private static let blockTags: Set<String> = [
         "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "section", "article", "body",
@@ -200,7 +287,24 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         let computed = compute(tag: tag, attrs: attrs, parent: parentStyle)
         let isBlock = Self.blockTags.contains(tag) || computed.display == "block" || computed.display == "list-item"
         let hidden = Self.hiddenTags.contains(tag) || computed.display == "none"
-        frames.append(Frame(element: element, style: computed, isBlock: isBlock && computed.display != "inline", hidden: hidden))
+        var frame = Frame(element: element, style: computed, isBlock: isBlock && computed.display != "inline", hidden: hidden)
+        if frame.isBox, tag != "hr", !hidden, computed.hasBox {
+            let outer = frames.filter(\.isBox)
+            let left = outer.reduce(CGFloat(0)) { $0 + $1.style.marginLeft + $1.style.edges[3].width + $1.style.paddingLeft }
+                + computed.marginLeft
+            let right = outer.reduce(CGFloat(0)) { $0 + $1.style.marginRight + $1.style.edges[1].width + $1.style.paddingRight }
+                + computed.marginRight
+            // 边框颜色随主题调整（夜间调亮），没写颜色时用文字色
+            let edges = computed.edges.map { edge -> BorderEdge in
+                var adjusted = edge
+                adjusted.color = displayColor(edge.color ?? computed.color, onOwnBackground: computed.onOwnBackground && computed.backgroundColor == nil)
+                return adjusted
+            }
+            frame.decoration = BlockDecoration(
+                background: computed.backgroundColor, edges: edges, radius: computed.borderRadius,
+                left: left, right: right, paddingTop: computed.paddingTop, paddingBottom: computed.paddingBottom)
+        }
+        frames.append(frame)
         if hidden { hiddenDepth += 1 }
 
         if tag == "body" {
@@ -212,6 +316,10 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         guard hiddenDepth == 0, bodySeen else { return }
 
         if frames.last?.isBlock == true { breakParagraph() }
+        if let decoration = frames.last?.decoration {
+            decoration.start = output.length
+            decorations.append(decoration)
+        }
         switch tag {
         case "br":
             if !atParagraphStart { pendingLineBreak = true }
@@ -250,6 +358,7 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         }
         guard hiddenDepth == 0, bodySeen else { return }
         if frame.isBlock { breakParagraph() }
+        frame.decoration?.end = output.length
         if (frame.element.tag == "ol" || frame.element.tag == "ul"), !listCounters.isEmpty { listCounters.removeLast() }
     }
 
@@ -333,6 +442,7 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         if let value = declarations["color"], let color = Self.parseColor(value) {
             result.color = color
         }
+        if (parent.backgroundColor != nil && frames.last?.isBox == true) || parent.inlineBox != nil { result.onOwnBackground = true }
         if let value = declarations["text-align"]?.lowercased() {
             switch value {
             case "center": result.align = .center
@@ -361,10 +471,56 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
             let padding = declarations["padding-bottom"].flatMap { length($0, fontSize: result.fontSize, reference: nil) } ?? 0
             result.marginBottom = max(0, bottom + padding)
         }
-        // 百分比左边距（常见 1%～5%）不左右对称，忽略；只保留明确的缩进
-        if let value = declarations["margin-left"], let left = length(value, fontSize: result.fontSize, reference: nil),
+        // 很小的左右边距（常见 1%～2%）忽略，只保留明确的缩进
+        let width = maxImageSize.width
+        if let value = declarations["margin-left"], let left = length(value, fontSize: result.fontSize, reference: width),
            left >= baseSize * 0.5 {
-            result.marginLeft = min(left, maxImageSize.width * 0.3)
+            result.marginLeft = min(left, width * 0.3)
+        }
+        if let value = declarations["margin-right"], let right = length(value, fontSize: result.fontSize, reference: width),
+           right >= baseSize * 0.5 {
+            result.marginRight = min(right, width * 0.3)
+        }
+        if let value = declarations["background-color"], let color = Self.parseColor(value), color.cgColor.alpha > 0.01 {
+            result.backgroundColor = color
+        }
+        for (index, side) in ["top", "right", "bottom", "left"].enumerated() {
+            let style = declarations["border-\(side)-style"]?.lowercased() ?? "none"
+            guard style != "none", style != "hidden" else { continue }
+            let widthValue = declarations["border-\(side)-width"]?.lowercased() ?? "medium"
+            let keywords: [String: CGFloat] = ["thin": 1, "medium": 3, "thick": 5]
+            let borderWidth = keywords[widthValue] ?? length(widthValue, fontSize: result.fontSize, reference: nil) ?? 0
+            let color = declarations["border-\(side)-color"].flatMap { Self.parseColor($0) }
+            result.edges[index] = BorderEdge(width: min(max(borderWidth, 0), baseSize), style: style, color: color)
+        }
+        let resolvedSize = result.fontSize
+        if result.hasBox {
+            func padding(_ key: String) -> CGFloat {
+                declarations[key].flatMap { length($0, fontSize: resolvedSize, reference: width) }.map { min(max($0, 0), width * 0.2) } ?? 0
+            }
+            result.paddingLeft = padding("padding-left")
+            result.paddingRight = padding("padding-right")
+            result.paddingTop = padding("padding-top")
+            result.paddingBottom = padding("padding-bottom")
+            if let value = declarations["border-radius"], let radius = length(value, fontSize: result.fontSize, reference: nil) {
+                result.borderRadius = min(max(radius, 0), baseSize)
+            }
+        } else if !Self.blockTags.contains(tag) {
+            // 行内元素没有背景时，左右内边距也不影响排版
+        } else {
+            // 普通块的左右内边距按缩进处理（≥ 半个字才算）
+            let left = declarations["padding-left"].flatMap { length($0, fontSize: result.fontSize, reference: width) } ?? 0
+            let right = declarations["padding-right"].flatMap { length($0, fontSize: result.fontSize, reference: width) } ?? 0
+            if left >= baseSize * 0.5 { result.paddingLeft = min(left, width * 0.2) }
+            if right >= baseSize * 0.5 { result.paddingRight = min(right, width * 0.2) }
+        }
+        if tag != "body", !Self.blockTags.contains(tag), let background = result.backgroundColor {
+            // 行内色块：上下内边距不超过半个字
+            let px = declarations["padding-left"].flatMap { length($0, fontSize: result.fontSize, reference: nil) } ?? result.fontSize * 0.2
+            let py = declarations["padding-top"].flatMap { length($0, fontSize: result.fontSize, reference: nil) } ?? 0
+            let radius = declarations["border-radius"].flatMap { length($0, fontSize: result.fontSize, reference: nil) } ?? 2
+            result.inlineBox = InlineBox(color: background, radius: min(radius, result.fontSize * 0.5),
+                                         paddingX: min(max(px, 0), result.fontSize), paddingY: min(max(py, 0), result.fontSize * 0.5))
         }
         if let value = declarations["width"]?.trimmingCharacters(in: .whitespaces), value.hasSuffix("%"),
            let number = Double(value.dropLast()) {
@@ -373,6 +529,7 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         if let value = declarations["background-image"], value.hasPrefix("/") {
             result.backgroundImage = value
         }
+        if tag != "body", result.backgroundColor != nil || result.inlineBox != nil { result.onOwnBackground = true }
         return result
     }
 
@@ -433,6 +590,7 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
             UIColor(red: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
                     blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
         }
+        if value == "transparent" { return UIColor(red: 0, green: 0, blue: 0, alpha: 0) }
         if let hex = named[value] { return color(hex) }
         if value.hasPrefix("#") {
             var digits = String(value.dropFirst())
@@ -452,15 +610,24 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
                 return nil
             }
             guard let r = channel(parts[0]), let g = channel(parts[1]), let b = channel(parts[2]) else { return nil }
-            return UIColor(red: r, green: g, blue: b, alpha: 1)
+            var alpha: CGFloat = 1
+            if parts.count >= 4 {
+                if parts[3].hasSuffix("%"), let number = Double(parts[3].dropLast()) {
+                    alpha = CGFloat(number) / 100
+                } else if let number = Double(parts[3]) {
+                    alpha = CGFloat(number)
+                }
+            }
+            return UIColor(red: r, green: g, blue: b, alpha: min(max(alpha, 0), 1))
         }
         return nil
     }
 
     /// 书里的颜色适配阅读主题：黑白灰跟随主题文字色，彩色保留（夜间调亮）
-    private func displayColor(_ color: UIColor?) -> UIColor {
+    private func displayColor(_ color: UIColor?, onOwnBackground: Bool = false) -> UIColor {
         let text = style.palette.textColor
         guard let color else { return text }
+        if onOwnBackground { return color }
         var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
         guard color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha) else { return text }
         if saturation < 0.18 {
@@ -514,17 +681,35 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         let defaultAfter: CGFloat = isHeading ? baseSize * 1.0 : CGFloat(style.paragraphSpacing)
         paragraph.paragraphSpacingBefore = min(blockStyle.marginTop ?? defaultBefore, cap)
         paragraph.paragraphSpacing = min(max(blockStyle.marginBottom ?? defaultAfter, CGFloat(style.paragraphSpacing) * 0.5), cap)
-        let indent = frames.reduce(CGFloat(0)) { $0 + $1.style.marginLeft }
+        let boxes = frames.filter(\.isBox)
+        let indent = boxes.reduce(CGFloat(0)) { $0 + $1.style.marginLeft + $1.style.edges[3].width + $1.style.paddingLeft }
+        let tail = boxes.reduce(CGFloat(0)) { $0 + $1.style.marginRight + $1.style.edges[1].width + $1.style.paddingRight }
         if indent > 0 {
             paragraph.headIndent = indent
             paragraph.firstLineHeadIndent = indent
+        }
+        if tail > 0 {
+            paragraph.tailIndent = -tail
+        }
+        if continuesLine {
+            paragraph.paragraphSpacingBefore = 0
+        }
+        if frames.contains(where: { $0.element.tag == "pre" }), paragraph.alignment == .justified {
+            paragraph.alignment = .natural
         }
         return paragraph
     }
 
     private func attributes(for computed: ComputedStyle) -> [NSAttributedString.Key: Any] {
         var attrs = ChapterTypesetter.attributes(font: font(for: computed), paragraph: paragraphStyle(for: computed),
-                                                 color: displayColor(computed.color))
+                                                 color: displayColor(computed.color, onOwnBackground: computed.onOwnBackground))
+        let stack = frames.compactMap(\.decoration)
+        if !stack.isEmpty {
+            attrs[.readerBlockDecorations] = stack as NSArray
+        }
+        if let box = computed.inlineBox {
+            attrs[.readerInlineBox] = box
+        }
         if computed.underline {
             attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
         }
@@ -538,28 +723,62 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         guard !text.isEmpty else { return }
         var value = text
         if pendingLineBreak && !atParagraphStart {
-            value = "\u{2028}" + value
-        } else if atParagraphStart {
+            // <br>：结束当前段（段后距清零），下一行另起一段但不缩进、不加段前距。
+            // 这样每一行都是段落末行，两端对齐不会把短行的字拉开
+            endLineForBreak()
+        } else if atParagraphStart && !continuesLine {
             let count = indentCount(for: computed)
             if count > 0 { value = String(repeating: "\u{3000}", count: count) + value }
         }
         pendingLineBreak = false
+        if atParagraphStart { paragraphStart = output.length }
         output.append(NSAttributedString(string: value, attributes: attributes(for: computed)))
         atParagraphStart = false
+        continuesLine = false
+    }
+
+    /// 把 <br> 前面的内容收成一段：段后距清零，并插入段落结束符
+    private func endLineForBreak() {
+        let range = NSRange(location: paragraphStart, length: output.length - paragraphStart)
+        if range.length > 0 {
+            var replacements: [(NSRange, NSParagraphStyle)] = []
+            output.enumerateAttribute(.paragraphStyle, in: range) { value, subrange, _ in
+                if let style = value as? NSParagraphStyle { replacements.append((subrange, style)) }
+            }
+            for (subrange, style) in replacements {
+                guard let copy = style.mutableCopy() as? NSMutableParagraphStyle else { continue }
+                copy.paragraphSpacing = 0
+                output.addAttribute(.paragraphStyle, value: copy, range: subrange)
+            }
+        }
+        var attrs = output.attributes(at: output.length - 1, effectiveRange: nil)
+        attrs.removeValue(forKey: .readerImagePath)
+        attrs.removeValue(forKey: .readerRuleColor)
+        attrs.removeValue(forKey: .readerRuleDash)
+        attrs.removeValue(forKey: .readerInlineBox)
+        attrs.removeValue(forKey: NSAttributedString.Key(kCTRunDelegateAttributeName as String))
+        output.append(NSAttributedString(string: "\n", attributes: attrs))
+        paragraphStart = output.length
+        continuesLine = true
+        atParagraphStart = true
     }
 
     private func breakParagraph() {
         pendingSpace = false
         pendingLineBreak = false
+        continuesLine = false
         if output.length > 0 && !atParagraphStart {
             // 段落结束符沿用本段最后一个字的样式（去掉图片占位），保证整段段落样式一致
             var attrs = output.attributes(at: output.length - 1, effectiveRange: nil)
             attrs.removeValue(forKey: .readerImagePath)
             attrs.removeValue(forKey: .readerRuleColor)
+            attrs.removeValue(forKey: .readerRuleDash)
+            attrs.removeValue(forKey: .readerInlineBox)
             attrs.removeValue(forKey: NSAttributedString.Key(kCTRunDelegateAttributeName as String))
             output.append(NSAttributedString(string: "\n", attributes: attrs))
         }
         atParagraphStart = true
+        paragraphStart = output.length
     }
 
     private func appendImage(_ src: String, style computed: ComputedStyle, fitPage: Bool) {
@@ -627,12 +846,34 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         paragraph.alignment = .center
         paragraph.paragraphSpacingBefore = min(computed.marginTop ?? baseSize * 0.5, baseSize * 3)
         paragraph.paragraphSpacing = min(computed.marginBottom ?? baseSize * 0.5, baseSize * 3)
+        let boxes = frames.dropLast().filter(\.isBox)
+        let indent = boxes.reduce(CGFloat(0)) { $0 + $1.style.marginLeft + $1.style.edges[3].width + $1.style.paddingLeft }
+        let tail = boxes.reduce(CGFloat(0)) { $0 + $1.style.marginRight + $1.style.edges[1].width + $1.style.paddingRight }
+        if indent > 0 {
+            paragraph.headIndent = indent
+            paragraph.firstLineHeadIndent = indent
+        }
+        if tail > 0 { paragraph.tailIndent = -tail }
+        let top = computed.edges[0]
+        let color: UIColor
+        var dash = 0
+        if top.isVisible {
+            color = displayColor(top.color ?? computed.color, onOwnBackground: computed.onOwnBackground)
+            dash = top.style == "dotted" ? 1 : (top.style == "dashed" ? 2 : 0)
+        } else if let background = computed.backgroundColor {
+            color = displayColor(background, onOwnBackground: computed.onOwnBackground)
+        } else {
+            color = displayColor(nil).withAlphaComponent(0.35)
+        }
         var attrs: [NSAttributedString.Key: Any] = [
-            .readerRuleColor: displayColor(nil).withAlphaComponent(0.35),
+            .readerRuleColor: color,
             .paragraphStyle: paragraph,
             .font: font(for: computed),
         ]
-        if let delegate = ImageRun.delegate(width: max(maxImageSize.width - 2, 20), height: 9) {
+        if dash > 0 { attrs[.readerRuleDash] = dash }
+        let stack = frames.compactMap(\.decoration)
+        if !stack.isEmpty { attrs[.readerBlockDecorations] = stack as NSArray }
+        if let delegate = ImageRun.delegate(width: max(maxImageSize.width - 2 - indent - tail, 20), height: 9) {
             attrs[NSAttributedString.Key(kCTRunDelegateAttributeName as String)] = delegate
         }
         output.append(NSAttributedString(string: "\u{FFFC}", attributes: attrs))
@@ -641,6 +882,12 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
     }
 
     private func finish() -> EPUBChapterContent {
+        defer {
+            for decoration in decorations {
+                decoration.start = min(decoration.start, output.length)
+                decoration.end = min(max(decoration.end, decoration.start), output.length)
+            }
+        }
         while output.length > 0 {
             let last = (output.string as NSString).substring(from: output.length - 1)
             if last == "\n" || last == "\u{2028}" || last == " " {

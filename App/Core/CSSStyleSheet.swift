@@ -286,10 +286,68 @@ final class CSSStyleSheet {
                 result["\(key)-left"] = left
             case "background":
                 if value.lowercased().contains("url(") { result["background-image"] = value }
+                if let color = tokens(value).first(where: { HTMLAttributedConverter.parseColor($0) != nil }) {
+                    result["background-color"] = color
+                }
+            case "border", "border-top", "border-right", "border-bottom", "border-left":
+                let sides = key == "border" ? ["top", "right", "bottom", "left"] : [String(key.dropFirst("border-".count))]
+                var width = "medium"
+                var style = "none"
+                var color = "currentcolor"
+                for token in tokens(value) {
+                    let lower = token.lowercased()
+                    if borderStyles.contains(lower) {
+                        style = lower
+                    } else if HTMLAttributedConverter.parseColor(token) != nil {
+                        color = token
+                    } else {
+                        width = lower
+                    }
+                }
+                for side in sides {
+                    result["border-\(side)-width"] = width
+                    result["border-\(side)-style"] = style
+                    result["border-\(side)-color"] = color
+                }
+            case "border-width", "border-style", "border-color":
+                let property = String(key.dropFirst("border-".count))
+                let values = tokens(value)
+                guard !values.isEmpty else { continue }
+                let top = values[0]
+                let right = values.count > 1 ? values[1] : top
+                let bottom = values.count > 2 ? values[2] : top
+                let left = values.count > 3 ? values[3] : right
+                result["border-top-\(property)"] = top
+                result["border-right-\(property)"] = right
+                result["border-bottom-\(property)"] = bottom
+                result["border-left-\(property)"] = left
             default:
                 result[key] = value
             }
         }
+        return result
+    }
+
+    static let borderStyles: Set<String> = [
+        "none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset",
+    ]
+
+    /// 按空白拆分，括号里的空白不拆（rgba(0, 0, 0, 0.5)）
+    static func tokens(_ value: String) -> [String] {
+        var result: [String] = []
+        var current = ""
+        var depth = 0
+        for character in value {
+            if character == "(" { depth += 1 }
+            if character == ")" { depth = max(0, depth - 1) }
+            if character.isWhitespace && depth == 0 {
+                if !current.isEmpty { result.append(current) }
+                current = ""
+            } else {
+                current.append(character)
+            }
+        }
+        if !current.isEmpty { result.append(current) }
         return result
     }
 

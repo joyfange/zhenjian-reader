@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import CoreText
+import SwiftData
 
 struct PagePosition: Equatable, Hashable {
     var chapter: Int
@@ -14,6 +15,32 @@ struct ChapterLayout {
     var backgroundImagePath: String? = nil
 }
 
+/// 画在页面上的高亮（章节排版文本里的范围）
+struct PageHighlight {
+    let range: NSRange
+    let color: UIColor
+    /// 有笔记：加下划线
+    let underline: Bool
+}
+
+/// 正在选中的文字（新选中，或点中已有的高亮）
+struct TextSelection: Equatable {
+    let chapter: Int
+    let range: NSRange
+    let text: String
+    var annotationID: UUID?
+}
+
+/// 全文搜索结果
+struct SearchHit: Identifiable, Hashable {
+    let id = UUID()
+    let chapter: Int
+    let chapterTitle: String
+    /// 本章第几次出现（从 0 开始）
+    let occurrence: Int
+    let snippet: String
+}
+
 struct PageContent {
     let position: PagePosition
     let framesetter: CTFramesetter
@@ -22,6 +49,8 @@ struct PageContent {
     let chapterTitle: String
     let pageLabel: String
     let progress: Double
+    var highlights: [PageHighlight] = []
+    var isBookmarked = false
 }
 
 @MainActor
@@ -36,6 +65,18 @@ final class ReaderViewModel: ObservableObject {
     @Published var showMenu = false
     @Published var showTOC = false
     @Published var showSettings = false
+    @Published var showSearch = false
+    /// 高亮、书签变化或选中变化时递增：只重画当前可见页
+    @Published private(set) var decorationToken = 0
+    @Published var selection: TextSelection? {
+        didSet { if oldValue != selection { decorationToken += 1 } }
+    }
+    @Published private(set) var annotations: [Annotation] = []
+    @Published var noteEditing: Annotation?
+    /// 搜索跳转后标出的关键词
+    private var searchMark: (chapter: Int, range: NSRange)?
+    private var context: ModelContext?
+    private var resolvedHighlights: [Int: [(Annotation, NSRange)]] = [:]
 
     private(set) var geometry = PageGeometry(size: .zero, insets: .zero, margin: 24)
     private(set) var style: LayoutStyle = .default
@@ -81,6 +122,9 @@ final class ReaderViewModel: ObservableObject {
         geometry = newGeometry
         style = newStyle
         cache.removeAll()
+        resolvedHighlights.removeAll()
+        selection = nil
+        searchMark = nil
 
         let pages = layout(for: anchorChapter).pages
         let pageIndex = pages.lastIndex(where: { $0.location <= anchorOffset }) ?? 0
@@ -112,6 +156,7 @@ final class ReaderViewModel: ObservableObject {
         let layout = ChapterLayout(text: text, framesetter: framesetter, pages: pages, backgroundImagePath: background)
         if cache.count > 6 {
             cache = cache.filter { abs($0.key - index) <= 2 }
+            resolvedHighlights = resolvedHighlights.filter { abs($0.key - index) <= 2 }
         }
         cache[index] = layout
         return layout
@@ -146,11 +191,20 @@ final class ReaderViewModel: ObservableObject {
     func content(for p: PagePosition) -> PageContent {
         let layout = layout(for: p.chapter)
         let range = p.page < layout.pages.count ? layout.pages[p.page] : NSRange(location: 0, length: 0)
+        let pageEnd = NSMaxRange(range)
+        let highlights = pageHighlights(chapter: p.chapter).filter {
+            $0.range.location < pageEnd && NSMaxRange($0.range) > range.location
+        }
+        let bookmarked = annotations.contains {
+            $0.isBookmark && $0.chapterIndex == p.chapter && $0.offset >= range.location && $0.offset < max(pageEnd, range.location + 1)
+        }
         return PageContent(position: p, framesetter: layout.framesetter, range: range,
                            backgroundImagePath: p.page == 0 ? layout.backgroundImagePath : nil,
                            chapterTitle: chapters[p.chapter].title,
                            pageLabel: "\(p.page + 1)/\(layout.pages.count)",
-                           progress: progress(of: p))
+                           progress: progress(of: p),
+                           highlights: highlights,
+                           isBookmarked: bookmarked)
     }
 
     /// 翻页完成后记录进度
@@ -165,7 +219,321 @@ final class ReaderViewModel: ObservableObject {
 
     func jump(toChapter index: Int) {
         guard chapters.indices.contains(index) else { return }
+        selection = nil
         didShow(PagePosition(chapter: index, page: 0))
         reloadToken += 1
+    }
+
+    /// 跳到章节里某个位置所在的页
+    func jump(toChapter index: Int, offset: Int) {
+        guard chapters.indices.contains(index) else { return }
+        selection = nil
+        let pages = layout(for: index).pages
+        let page = pages.lastIndex(where: { $0.location <= offset }) ?? 0
+        didShow(PagePosition(chapter: index, page: page))
+        reloadToken += 1
+    }
+
+    // MARK: - 书签、高亮、笔记
+
+    func attach(_ context: ModelContext) {
+        guard self.context == nil else { return }
+        self.context = context
+        reloadAnnotations()
+    }
+
+    func reloadAnnotations() {
+        guard let context else { return }
+        let id = book.id
+        let descriptor = FetchDescriptor<Annotation>(predicate: #Predicate<Annotation> { $0.bookID == id },
+                                                     sortBy: [SortDescriptor(\.createdAt, order: .reverse)])
+        annotations = (try? context.fetch(descriptor)) ?? []
+        resolvedHighlights.removeAll()
+        decorationToken += 1
+    }
+
+    private func save() {
+        try? context?.save()
+        reloadAnnotations()
+    }
+
+    /// 已保存的高亮在当前排版里的位置：先看原位置，对不上再按原文就近查找
+    private func resolvedRanges(chapter: Int) -> [(Annotation, NSRange)] {
+        if let cached = resolvedHighlights[chapter] { return cached }
+        let text = layout(for: chapter).text.string as NSString
+        var result: [(Annotation, NSRange)] = []
+        for annotation in annotations where !annotation.isBookmark && annotation.chapterIndex == chapter {
+            if let range = Self.locate(annotation.text, near: annotation.offset, in: text) {
+                result.append((annotation, range))
+            }
+        }
+        resolvedHighlights[chapter] = result
+        return result
+    }
+
+    static func locate(_ needle: String, near offset: Int, in text: NSString) -> NSRange? {
+        let length = (needle as NSString).length
+        guard length > 0, text.length >= length else { return nil }
+        if offset >= 0, offset + length <= text.length, text.substring(with: NSRange(location: offset, length: length)) == needle {
+            return NSRange(location: offset, length: length)
+        }
+        let windowStart = max(0, offset - 3000)
+        let windowEnd = min(text.length, offset + length + 3000)
+        let nearby = text.range(of: needle, options: [], range: NSRange(location: windowStart, length: windowEnd - windowStart))
+        if nearby.location != NSNotFound { return nearby }
+        let anywhere = text.range(of: needle)
+        return anywhere.location != NSNotFound ? anywhere : nil
+    }
+
+    private func pageHighlights(chapter: Int) -> [PageHighlight] {
+        var result = resolvedRanges(chapter: chapter).map { annotation, range in
+            PageHighlight(range: range, color: HighlightColors.color(annotation.colorIndex).withAlphaComponent(0.35),
+                          underline: !annotation.note.isEmpty)
+        }
+        if let mark = searchMark, mark.chapter == chapter {
+            result.append(PageHighlight(range: mark.range, color: UIColor.systemOrange.withAlphaComponent(0.45), underline: false))
+        }
+        if let selection, selection.chapter == chapter, selection.annotationID == nil {
+            result.append(PageHighlight(range: selection.range, color: UIColor.systemBlue.withAlphaComponent(0.25), underline: false))
+        }
+        return result
+    }
+
+    /// 长按：选中所在的句子
+    func beginSelection(chapter: Int, index: Int) {
+        searchMark = nil
+        let text = layout(for: chapter).text.string as NSString
+        guard text.length > 0 else { return }
+        let location = min(max(index, 0), text.length - 1)
+        let range = Self.sentenceRange(at: location, in: text)
+        guard range.length > 0 else { return }
+        selection = TextSelection(chapter: chapter, range: range, text: text.substring(with: range), annotationID: nil)
+    }
+
+    /// 点中已有高亮时返回它
+    func annotation(at index: Int, chapter: Int) -> Annotation? {
+        resolvedRanges(chapter: chapter).first { NSLocationInRange(index, $0.1) }?.0
+    }
+
+    func select(_ annotation: Annotation, chapter: Int) {
+        guard let range = resolvedRanges(chapter: chapter).first(where: { $0.0.id == annotation.id })?.1 else { return }
+        selection = TextSelection(chapter: chapter, range: range, text: annotation.text, annotationID: annotation.id)
+    }
+
+    func clearMarks() {
+        let hadMark = searchMark != nil
+        searchMark = nil
+        if selection != nil {
+            selection = nil
+        } else if hadMark {
+            decorationToken += 1
+        }
+    }
+
+    static let sentenceEnds: Set<unichar> = Set("。！？!?…；;\n\u{2028}".utf16)
+    static let skippable = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{3000}\u{FFFC}"))
+
+    static func sentenceRange(at index: Int, in text: NSString) -> NSRange {
+        var start = index
+        while start > 0 {
+            let previous = text.character(at: start - 1)
+            if sentenceEnds.contains(previous) { break }
+            start -= 1
+            if index - start > 300 { break }
+        }
+        var end = index
+        while end < text.length {
+            let character = text.character(at: end)
+            end += 1
+            if sentenceEnds.contains(character) {
+                // 把紧跟的引号一起选上
+                while end < text.length, "”」』\"'）)".utf16.contains(text.character(at: end)) { end += 1 }
+                break
+            }
+            if end - index > 300 { break }
+        }
+        var range = NSRange(location: start, length: max(end - start, 0))
+        // 去掉首尾空白与换行
+        while range.length > 0, let scalar = UnicodeScalar(text.character(at: range.location)), skippable.contains(scalar) {
+            range.location += 1
+            range.length -= 1
+        }
+        while range.length > 0, let scalar = UnicodeScalar(text.character(at: NSMaxRange(range) - 1)), skippable.contains(scalar) {
+            range.length -= 1
+        }
+        return range
+    }
+
+    func highlightSelection(color: Int) {
+        guard let selection, let context else { return }
+        if let id = selection.annotationID, let existing = annotations.first(where: { $0.id == id }) {
+            existing.colorIndex = color
+        } else {
+            let annotation = Annotation(bookID: book.id, kind: AnnotationKind.highlight, chapterIndex: selection.chapter,
+                                        offset: selection.range.location, length: selection.range.length,
+                                        text: selection.text, chapterTitle: chapters[selection.chapter].title, colorIndex: color)
+            context.insert(annotation)
+        }
+        self.selection = nil
+        save()
+    }
+
+    /// 写笔记：没有高亮先建一个
+    func noteForSelection() {
+        guard let selection, let context else { return }
+        if let id = selection.annotationID, let existing = annotations.first(where: { $0.id == id }) {
+            self.selection = nil
+            noteEditing = existing
+            return
+        }
+        let annotation = Annotation(bookID: book.id, kind: AnnotationKind.highlight, chapterIndex: selection.chapter,
+                                    offset: selection.range.location, length: selection.range.length,
+                                    text: selection.text, chapterTitle: chapters[selection.chapter].title, colorIndex: 0)
+        context.insert(annotation)
+        self.selection = nil
+        save()
+        noteEditing = annotation
+    }
+
+    func saveNote(_ annotation: Annotation, text: String) {
+        annotation.note = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        save()
+    }
+
+    func deleteSelectionAnnotation() {
+        guard let id = selection?.annotationID, let annotation = annotations.first(where: { $0.id == id }) else { return }
+        selection = nil
+        delete(annotation)
+    }
+
+    func delete(_ annotation: Annotation) {
+        context?.delete(annotation)
+        save()
+    }
+
+    func copySelection() {
+        guard let selection else { return }
+        UIPasteboard.general.string = selection.text
+        self.selection = nil
+    }
+
+    // 书签：当前页的起点
+
+    var currentPageBookmark: Annotation? {
+        let pages = layout(for: position.chapter).pages
+        guard position.page < pages.count else { return nil }
+        let range = pages[position.page]
+        let end = max(NSMaxRange(range), range.location + 1)
+        return annotations.first {
+            $0.isBookmark && $0.chapterIndex == position.chapter && $0.offset >= range.location && $0.offset < end
+        }
+    }
+
+    func toggleBookmark() {
+        guard let context else { return }
+        if let existing = currentPageBookmark {
+            delete(existing)
+            return
+        }
+        let layout = layout(for: position.chapter)
+        guard position.page < layout.pages.count else { return }
+        let range = layout.pages[position.page]
+        let text = layout.text.string as NSString
+        let excerptRange = NSRange(location: range.location, length: min(range.length, 80))
+        let excerpt = text.substring(with: excerptRange)
+            .components(separatedBy: CharacterSet.newlines.union(CharacterSet(charactersIn: "\u{2028}\u{FFFC}")))
+            .joined(separator: " ")
+            .trimmingCharacters(in: Self.skippable)
+        let bookmark = Annotation(bookID: book.id, kind: AnnotationKind.bookmark, chapterIndex: position.chapter,
+                                  offset: range.location, length: 0, text: excerpt,
+                                  chapterTitle: chapters[position.chapter].title)
+        context.insert(bookmark)
+        save()
+    }
+
+    func open(_ annotation: Annotation) {
+        guard chapters.indices.contains(annotation.chapterIndex) else { return }
+        var offset = annotation.offset
+        if !annotation.isBookmark, let range = resolvedRanges(chapter: annotation.chapterIndex).first(where: { $0.0.id == annotation.id })?.1 {
+            offset = range.location
+        }
+        jump(toChapter: annotation.chapterIndex, offset: offset)
+    }
+
+    // MARK: - 全文搜索
+
+    /// 每章的纯文本（搜索用）：TXT 直接截取，EPUB 去掉标签
+    nonisolated static func plainText(of chapter: Chapter, source: NSString, root: URL, isEPUB: Bool) -> String {
+        if !isEPUB {
+            let range = NSRange(location: chapter.start, length: chapter.length)
+            guard NSMaxRange(range) <= source.length else { return "" }
+            return source.substring(with: range)
+        }
+        guard let href = chapter.href, let data = try? Data(contentsOf: root.appending(path: href)) else { return "" }
+        var html = String(decoding: data, as: UTF8.self)
+        if let bodyStart = html.range(of: "<body", options: .caseInsensitive) { html = String(html[bodyStart.lowerBound...]) }
+        html = html.replacingOccurrences(of: "<(script|style)[\\s\\S]*?</\\1>", with: "", options: [.regularExpression, .caseInsensitive])
+        html = html.replacingOccurrences(of: "<br\\s*/?>|</p>|</div>|</h[1-6]>", with: "\n", options: [.regularExpression, .caseInsensitive])
+        html = html.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        let entities = ["&nbsp;": " ", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&#39;": "'", "&apos;": "'", "&amp;": "&"]
+        for (entity, value) in entities { html = html.replacingOccurrences(of: entity, with: value) }
+        return html
+    }
+
+    /// 在全书里查找，最多返回 limit 条
+    func search(_ query: String, limit: Int = 500) async -> [SearchHit] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return [] }
+        let chapters = self.chapters
+        let source = self.source
+        let root = contentRoot
+        let isEPUB = self.isEPUB
+        return await Task.detached(priority: .userInitiated) {
+            var hits: [SearchHit] = []
+            for (index, chapter) in chapters.enumerated() {
+                if Task.isCancelled || hits.count >= limit { break }
+                let text = Self.plainText(of: chapter, source: source, root: root, isEPUB: isEPUB) as NSString
+                var searchRange = NSRange(location: 0, length: text.length)
+                var occurrence = 0
+                while hits.count < limit {
+                    let found = text.range(of: needle, options: [.caseInsensitive], range: searchRange)
+                    if found.location == NSNotFound { break }
+                    let start = max(0, found.location - 18)
+                    let end = min(text.length, NSMaxRange(found) + 30)
+                    let snippet = text.substring(with: NSRange(location: start, length: end - start))
+                        .components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+                    hits.append(SearchHit(chapter: index, chapterTitle: chapter.title, occurrence: occurrence,
+                                          snippet: (start > 0 ? "…" : "") + snippet))
+                    occurrence += 1
+                    searchRange = NSRange(location: NSMaxRange(found), length: text.length - NSMaxRange(found))
+                }
+            }
+            return hits
+        }.value
+    }
+
+    /// 打开搜索结果：跳到第 occurrence 次出现所在页并标出关键词
+    func open(_ hit: SearchHit, query: String) {
+        guard chapters.indices.contains(hit.chapter) else { return }
+        let text = layout(for: hit.chapter).text.string as NSString
+        var searchRange = NSRange(location: 0, length: text.length)
+        var found = NSRange(location: NSNotFound, length: 0)
+        var count = 0
+        while true {
+            let next = text.range(of: query, options: [.caseInsensitive], range: searchRange)
+            if next.location == NSNotFound { break }
+            found = next
+            if count == hit.occurrence { break }
+            count += 1
+            searchRange = NSRange(location: NSMaxRange(next), length: text.length - NSMaxRange(next))
+        }
+        selection = nil
+        if found.location != NSNotFound {
+            searchMark = (hit.chapter, found)
+            jump(toChapter: hit.chapter, offset: found.location)
+        } else {
+            searchMark = nil
+            jump(toChapter: hit.chapter)
+        }
     }
 }

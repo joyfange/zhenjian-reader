@@ -14,6 +14,6 @@ struct ZhenjianReaderApp: App {
             BookshelfView()
                 .environmentObject(settings)
         }
-        .modelContainer(for: Book.self)
+        .modelContainer(for: [Book.self, Annotation.self])
     }
 }

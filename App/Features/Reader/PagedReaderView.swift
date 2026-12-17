@@ -16,13 +16,18 @@ struct PagedReaderView: UIViewControllerRepresentable {
         case .scroll: controller = ScrollPager(vm: vm)
         }
         controller.lastToken = vm.reloadToken
+        controller.lastDecorationToken = vm.decorationToken
         return controller
     }
 
     func updateUIViewController(_ controller: ReaderPagerController, context: Context) {
         if controller.lastToken != vm.reloadToken {
             controller.lastToken = vm.reloadToken
+            controller.lastDecorationToken = vm.decorationToken
             controller.reload()
+        } else if controller.lastDecorationToken != vm.decorationToken {
+            controller.lastDecorationToken = vm.decorationToken
+            controller.refreshVisible()
         }
     }
 }
@@ -33,6 +38,7 @@ struct PagedReaderView: UIViewControllerRepresentable {
 class ReaderPagerController: UIViewController {
     let vm: ReaderViewModel
     var lastToken = -1
+    var lastDecorationToken = -1
 
     init(vm: ReaderViewModel) {
         self.vm = vm
@@ -47,6 +53,37 @@ class ReaderPagerController: UIViewController {
         view.backgroundColor = vm.style.palette.backgroundColor
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
         view.addGestureRecognizer(tap)
+        let press = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+        press.minimumPressDuration = 0.45
+        view.addGestureRecognizer(press)
+        tap.require(toFail: press)
+    }
+
+    /// 高亮、选中变化：原地重画可见页，不改变位置
+    func refreshVisible() {
+        reload()
+    }
+
+    /// 手指下的那一页（正文视图与内容）
+    func hitPage(at point: CGPoint) -> (content: PageContent, textView: CoreTextPageView)? { nil }
+
+    private func stringIndex(at point: CGPoint) -> (chapter: Int, index: Int)? {
+        guard let hit = hitPage(at: point) else { return nil }
+        let local = hit.textView.convert(point, from: view)
+        guard let index = hit.textView.stringIndex(at: local) else { return nil }
+        return (hit.content.position.chapter, index)
+    }
+
+    @objc func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
+        guard recognizer.state == .began else { return }
+        if vm.showMenu { vm.showMenu = false }
+        guard let target = stringIndex(at: recognizer.location(in: view)) else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if let annotation = vm.annotation(at: target.index, chapter: target.chapter) {
+            vm.select(annotation, chapter: target.chapter)
+        } else {
+            vm.beginSelection(chapter: target.chapter, index: target.index)
+        }
     }
 
     /// 排版或位置变了：回到 vm.position
@@ -63,6 +100,15 @@ class ReaderPagerController: UIViewController {
     @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
         if vm.showMenu {
             vm.showMenu = false
+            return
+        }
+        if vm.selection != nil {
+            vm.clearMarks()
+            return
+        }
+        if let target = stringIndex(at: recognizer.location(in: view)),
+           let annotation = vm.annotation(at: target.index, chapter: target.chapter) {
+            vm.select(annotation, chapter: target.chapter)
             return
         }
         let x = recognizer.location(in: view).x
@@ -137,6 +183,17 @@ final class PageViewPager: ReaderPagerController, UIPageViewControllerDataSource
         isTurning = false
         pageController.view.backgroundColor = vm.style.palette.backgroundColor
         pageController.setViewControllers([makePage(vm.position)], direction: .forward, animated: false)
+    }
+
+    override func hitPage(at point: CGPoint) -> (content: PageContent, textView: CoreTextPageView)? {
+        guard let page = pageController?.viewControllers?.first as? PageContentViewController, let textView = page.textView else { return nil }
+        return (page.content, textView)
+    }
+
+    override func refreshVisible() {
+        guard isViewLoaded, let pageController, !isTurning else { return }
+        let position = (pageController.viewControllers?.first as? PageContentViewController)?.content.position ?? vm.position
+        pageController.setViewControllers([makePage(position)], direction: .forward, animated: false)
     }
 
     override func turn(forward: Bool) {
@@ -217,6 +274,16 @@ final class CoverPager: ReaderPagerController, UIGestureRecognizerDelegate {
         incoming = nil
         isAnimating = false
         show(vm.position)
+    }
+
+    override func hitPage(at point: CGPoint) -> (content: PageContent, textView: CoreTextPageView)? {
+        guard incoming == nil, let current, let textView = current.textView else { return nil }
+        return (current.content, textView)
+    }
+
+    override func refreshVisible() {
+        guard isViewLoaded, !isAnimating, incoming == nil else { return }
+        show(current?.content.position ?? vm.position)
     }
 
     private func show(_ position: PagePosition) {
@@ -433,6 +500,24 @@ final class ScrollPager: ReaderPagerController, UITableViewDataSource, UITableVi
         footer.text = "\(content.pageLabel)  " + String(format: "%.1f%%", content.progress * 100)
     }
 
+    override func hitPage(at point: CGPoint) -> (content: PageContent, textView: CoreTextPageView)? {
+        let local = table.convert(point, from: view)
+        guard let indexPath = table.indexPathForRow(at: local),
+              let cell = table.cellForRow(at: indexPath) as? ScrollPageCell,
+              let content = cell.content else { return nil }
+        return (content, cell.pageView)
+    }
+
+    override func refreshVisible() {
+        guard isViewLoaded else { return }
+        isAdjusting = true
+        let offset = table.contentOffset
+        table.reloadData()
+        table.layoutIfNeeded()
+        table.contentOffset = offset
+        isAdjusting = false
+    }
+
     override func turn(forward: Bool) {
         let maxY = max(table.contentSize.height - table.bounds.height, 0)
         let target = min(max(table.contentOffset.y + (forward ? rowHeight : -rowHeight), 0), maxY)
@@ -486,7 +571,8 @@ final class ScrollPager: ReaderPagerController, UITableViewDataSource, UITableVi
 
 private final class ScrollPageCell: UITableViewCell {
     static let reuseID = "ScrollPageCell"
-    private let pageView = CoreTextPageView(frame: .zero)
+    let pageView = CoreTextPageView(frame: .zero)
+    private(set) var content: PageContent?
     private let chapterImage = UIImageView()
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -505,8 +591,10 @@ private final class ScrollPageCell: UITableViewCell {
 
     func configure(content: PageContent, textFrame: CGRect, height: CGFloat) {
         pageView.frame = CGRect(x: textFrame.minX, y: 0, width: textFrame.width, height: height)
+        self.content = content
         pageView.framesetter = content.framesetter
         pageView.range = content.range
+        pageView.highlights = content.highlights
         pageView.setNeedsDisplay()
         if let path = content.backgroundImagePath, let image = ReaderImageCache.image(at: path) {
             chapterImage.image = image
@@ -527,6 +615,7 @@ final class PageContentViewController: UIViewController {
     let content: PageContent
     let geometry: PageGeometry
     let palette: ReaderPalette
+    private(set) var textView: CoreTextPageView?
 
     init(content: PageContent, geometry: PageGeometry, palette: ReaderPalette) {
         self.content = content
@@ -562,7 +651,17 @@ final class PageContentViewController: UIViewController {
         let textView = CoreTextPageView(frame: frame)
         textView.framesetter = content.framesetter
         textView.range = content.range
+        textView.highlights = content.highlights
         view.addSubview(textView)
+        self.textView = textView
+
+        if content.isBookmarked {
+            let ribbon = UIImageView(image: UIImage(systemName: "bookmark.fill"))
+            ribbon.tintColor = UIColor.systemRed.withAlphaComponent(0.85)
+            ribbon.contentMode = .scaleAspectFit
+            ribbon.frame = CGRect(x: geometry.size.width - geometry.insets.right - 34, y: max(geometry.insets.top, 20) - 6, width: 18, height: 26)
+            view.addSubview(ribbon)
+        }
 
         if geometry.showHeader {
             let header = UILabel(frame: geometry.headerFrame)

@@ -1,10 +1,12 @@
 import SwiftUI
 import UIKit
+import SwiftData
 
 struct ReaderView: View {
     @ObservedObject var settings: ReaderSettings
     @StateObject private var vm: ReaderViewModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.modelContext) private var modelContext
     @State private var originalBrightness: CGFloat?
     private let onClose: () -> Void
 
@@ -45,7 +47,16 @@ struct ReaderView: View {
                 }
                 ReaderMenu(vm: vm, settings: settings, systemDark: systemDark) { close() }
                     .allowsHitTesting(vm.showMenu)
+                if vm.selection != nil {
+                    VStack {
+                        Spacer()
+                        SelectionBar(vm: vm)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                    .environment(\.colorScheme, palette.isDark ? .dark : .light)
+                }
             }
+            .animation(.easeOut(duration: 0.2), value: vm.selection)
             .animation(.easeOut(duration: 0.22), value: vm.showMenu)
             .onAppear { vm.configure(geometry: geometry, style: style) }
             .onChange(of: geometry) { _, newValue in
@@ -61,11 +72,24 @@ struct ReaderView: View {
         }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
-        .onAppear { applyScreenSettings() }
+        .onAppear {
+            vm.attach(modelContext)
+            applyScreenSettings()
+        }
         .onDisappear { restoreScreenSettings() }
         .onChange(of: settings.keepScreenOn) { _, _ in applyScreenSettings() }
         .onChange(of: settings.useSystemBrightness) { _, _ in applyScreenSettings() }
         .onChange(of: settings.brightness) { _, _ in applyScreenSettings() }
+        .sheet(isPresented: $vm.showSearch) {
+            BookSearchView(vm: vm)
+                .presentationDetents([.medium, .large])
+                .glassSheetBackground()
+        }
+        .sheet(item: $vm.noteEditing) { annotation in
+            NoteEditor(annotation: annotation) { text in vm.saveNote(annotation, text: text) }
+                .presentationDetents([.medium])
+                .glassSheetBackground()
+        }
         .sheet(isPresented: $vm.showTOC) {
             TOCView(vm: vm)
                 .presentationDetents([.medium, .large])
@@ -150,6 +174,18 @@ struct ReaderMenu: View {
                 .frame(height: 44)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .glassPanel(in: Capsule())
+
+                Button {
+                    vm.toggleBookmark()
+                } label: {
+                    Image(systemName: vm.currentPageBookmark == nil ? "bookmark" : "bookmark.fill")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(vm.currentPageBookmark == nil ? Color.primary : Color.red)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .glassPanel(in: Circle(), interactive: true)
             }
         }
         .padding(.horizontal, 14)
@@ -216,6 +252,10 @@ struct ReaderMenu: View {
                     vm.showMenu = false
                     vm.showTOC = true
                 }
+                menuButton("搜索", icon: "magnifyingglass") {
+                    vm.showMenu = false
+                    vm.showSearch = true
+                }
                 menuButton(isDark ? "日间" : "夜间", icon: isDark ? "sun.max" : "moon") {
                     settings.toggleNight(systemDark: systemDark)
                 }
@@ -250,32 +290,29 @@ struct ReaderMenu: View {
 struct TOCView: View {
     @ObservedObject var vm: ReaderViewModel
     @Environment(\.dismiss) private var dismiss
+    @State private var tab = 0
+
+    private var bookmarks: [Annotation] { vm.annotations.filter(\.isBookmark) }
+    private var highlights: [Annotation] { vm.annotations.filter { !$0.isBookmark } }
 
     var body: some View {
         NavigationStack {
-            ScrollViewReader { proxy in
-                List(vm.chapters.indices, id: \.self) { index in
-                    Button {
-                        vm.jump(toChapter: index)
-                        dismiss()
-                    } label: {
-                        HStack {
-                            Text(vm.chapters[index].title)
-                                .foregroundStyle(index == vm.position.chapter ? Color.accentColor : Color.primary)
-                                .lineLimit(1)
-                            Spacer()
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .listRowBackground(Color.clear)
-                    .id(index)
+            VStack(spacing: 0) {
+                Picker("", selection: $tab) {
+                    Text("目录").tag(0)
+                    Text("书签 \(bookmarks.count)").tag(1)
+                    Text("笔记 \(highlights.count)").tag(2)
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-                .onAppear { proxy.scrollTo(vm.position.chapter, anchor: .center) }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                switch tab {
+                case 1: bookmarkList
+                case 2: highlightList
+                default: chapterList
+                }
             }
-            .navigationTitle("目录 · \(vm.chapters.count) 章")
+            .navigationTitle(vm.book.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -283,5 +320,295 @@ struct TOCView: View {
                 }
             }
         }
+    }
+
+    private var chapterList: some View {
+        ScrollViewReader { proxy in
+            List(vm.chapters.indices, id: \.self) { index in
+                Button {
+                    vm.jump(toChapter: index)
+                    dismiss()
+                } label: {
+                    HStack {
+                        Text(vm.chapters[index].title)
+                            .foregroundStyle(index == vm.position.chapter ? Color.accentColor : Color.primary)
+                            .lineLimit(1)
+                        Spacer()
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(Color.clear)
+                .id(index)
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .onAppear { proxy.scrollTo(vm.position.chapter, anchor: .center) }
+        }
+    }
+
+    private var bookmarkList: some View {
+        List {
+            if bookmarks.isEmpty {
+                emptyRow("还没有书签", detail: "阅读时点上方的书签按钮添加")
+            }
+            ForEach(bookmarks) { bookmark in
+                Button {
+                    vm.open(bookmark)
+                    dismiss()
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(bookmark.chapterTitle).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        Text(bookmark.text).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                        Text(bookmark.createdAt, format: .dateTime.year().month().day().hour().minute())
+                            .font(.caption2).foregroundStyle(.tertiary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(Color.clear)
+            }
+            .onDelete { offsets in
+                let targets = offsets.map { bookmarks[$0] }
+                for target in targets { vm.delete(target) }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+    }
+
+    private var highlightList: some View {
+        List {
+            if highlights.isEmpty {
+                emptyRow("还没有高亮和笔记", detail: "长按正文选中一句，再选颜色或写笔记")
+            }
+            ForEach(highlights) { item in
+                Button {
+                    vm.open(item)
+                    dismiss()
+                } label: {
+                    HStack(alignment: .top, spacing: 10) {
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(Color(uiColor: HighlightColors.color(item.colorIndex)))
+                            .frame(width: 4)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(item.text).font(.subheadline).lineLimit(3)
+                            if !item.note.isEmpty {
+                                Text(item.note).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
+                            }
+                            Text(item.chapterTitle).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(Color.clear)
+                .swipeActions {
+                    Button(role: .destructive) { vm.delete(item) } label: { Label("删除", systemImage: "trash") }
+                    Button { vm.noteEditing = item } label: { Label("笔记", systemImage: "square.and.pencil") }
+                        .tint(.blue)
+                }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+    }
+
+    private func emptyRow(_ title: String, detail: String) -> some View {
+        VStack(spacing: 6) {
+            Text(title).font(.subheadline.weight(.medium))
+            Text(detail).font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 30)
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+    }
+}
+
+// MARK: - 选中文字后的操作条
+
+struct SelectionBar: View {
+    @ObservedObject var vm: ReaderViewModel
+
+    var body: some View {
+        if let selection = vm.selection {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(selection.text)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                HStack(spacing: 12) {
+                    ForEach(HighlightColors.all.indices, id: \.self) { index in
+                        Button {
+                            vm.highlightSelection(color: index)
+                        } label: {
+                            Circle()
+                                .fill(Color(uiColor: HighlightColors.color(index)))
+                                .frame(width: 26, height: 26)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer(minLength: 4)
+                    barButton("笔记", icon: "square.and.pencil") { vm.noteForSelection() }
+                    barButton("复制", icon: "doc.on.doc") { vm.copySelection() }
+                    if selection.annotationID != nil {
+                        barButton("删除", icon: "trash") { vm.deleteSelectionAnnotation() }
+                    }
+                }
+            }
+            .padding(16)
+            .glassPanel(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .padding(.horizontal, 12)
+            .padding(.bottom, 10)
+        }
+    }
+
+    private func barButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: icon).font(.system(size: 16))
+                Text(title).font(.caption2)
+            }
+            .frame(minWidth: 36)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - 笔记编辑
+
+struct NoteEditor: View {
+    let annotation: Annotation
+    let onSave: (String) -> Void
+    @State private var text = ""
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(annotation.text)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(4)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .glassPanel(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                TextEditor(text: $text)
+                    .scrollContentBackground(.hidden)
+                    .padding(8)
+                    .glassPanel(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+            .padding(16)
+            .navigationTitle("笔记")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("保存") {
+                        onSave(text)
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+            .onAppear { text = annotation.note }
+        }
+    }
+}
+
+// MARK: - 全文搜索
+
+struct BookSearchView: View {
+    @ObservedObject var vm: ReaderViewModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var results: [SearchHit] = []
+    @State private var searching = false
+    @State private var searchedQuery = ""
+    @State private var task: Task<Void, Never>?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if searching {
+                    HStack {
+                        Spacer()
+                        ProgressView("正在搜索全书…")
+                        Spacer()
+                    }
+                    .listRowBackground(Color.clear)
+                } else if !searchedQuery.isEmpty && results.isEmpty {
+                    Text("没有找到「\(searchedQuery)」")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 30)
+                        .listRowBackground(Color.clear)
+                }
+                if !results.isEmpty {
+                    Section {
+                        ForEach(results) { hit in
+                            Button {
+                                vm.open(hit, query: searchedQuery)
+                                dismiss()
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(hit.chapterTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    highlighted(hit.snippet).font(.subheadline).lineLimit(2)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .listRowBackground(Color.clear)
+                        }
+                    } header: {
+                        Text(results.count >= 500 ? "前 500 条结果" : "共 \(results.count) 条结果")
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .navigationTitle("全文搜索")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "输入要查找的文字")
+            .onSubmit(of: .search) { runSearch() }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .onDisappear { task?.cancel() }
+        }
+    }
+
+    private func runSearch() {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        task?.cancel()
+        searching = true
+        searchedQuery = text
+        task = Task {
+            let hits = await vm.search(text)
+            guard !Task.isCancelled else { return }
+            results = hits
+            searching = false
+        }
+    }
+
+    /// 结果里把关键词标成强调色
+    private func highlighted(_ snippet: String) -> Text {
+        guard !searchedQuery.isEmpty, let range = snippet.range(of: searchedQuery, options: .caseInsensitive) else {
+            return Text(snippet)
+        }
+        return Text(snippet[..<range.lowerBound])
+            + Text(snippet[range]).foregroundColor(.orange).bold()
+            + Text(snippet[range.upperBound...])
     }
 }

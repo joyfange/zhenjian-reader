@@ -113,6 +113,7 @@ enum Paginator {
 final class CoreTextPageView: UIView {
     var framesetter: CTFramesetter?
     var range = NSRange(location: 0, length: 0)
+    var highlights: [PageHighlight] = []
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -130,8 +131,38 @@ final class CoreTextPageView: UIView {
         context.scaleBy(x: 1, y: -1)
         let path = CGPath(rect: bounds, transform: nil)
         let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: range.location, length: range.length), path, nil)
+        PageDecorationPainter.drawBackgrounds(in: frame, pageRange: range, bounds: bounds, context: context)
+        PageDecorationPainter.drawHighlights(highlights, in: frame, context: context)
         CTFrameDraw(frame, context)
         drawImages(in: frame, context: context)
+    }
+
+    /// 视图坐标里一点对应的字符位置（章节排版文本里的偏移）
+    func stringIndex(at point: CGPoint) -> Int? {
+        guard let framesetter, range.length > 0 else { return nil }
+        let path = CGPath(rect: bounds, transform: nil)
+        let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: range.location, length: range.length), path, nil)
+        guard let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else { return nil }
+        var origins = [CGPoint](repeating: .zero, count: lines.count)
+        CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
+        let y = bounds.height - point.y
+        var best: (index: Int, distance: CGFloat)?
+        for (index, line) in lines.enumerated() {
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            _ = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+            let top = origins[index].y + ascent
+            let bottom = origins[index].y - descent
+            let distance: CGFloat = y > top ? y - top : (y < bottom ? bottom - y : 0)
+            if best == nil || distance < best!.distance { best = (index, distance) }
+        }
+        guard let best, best.distance < 40 else { return nil }
+        let line = lines[best.index]
+        let lineRange = CTLineGetStringRange(line)
+        var index = CTLineGetStringIndexForPosition(line, CGPoint(x: point.x - origins[best.index].x, y: 0))
+        if index == kCFNotFound { return nil }
+        index = min(max(index, lineRange.location), max(lineRange.location + lineRange.length - 1, lineRange.location))
+        return index
     }
 
     private func drawImages(in frame: CTFrame, context: CGContext) {
@@ -140,6 +171,7 @@ final class CoreTextPageView: UIView {
         CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
         let imageKey = NSAttributedString.Key.readerImagePath.rawValue
         let ruleKey = NSAttributedString.Key.readerRuleColor.rawValue
+        let dashKey = NSAttributedString.Key.readerRuleDash.rawValue
         for (index, line) in lines.enumerated() {
             guard let runs = CTLineGetGlyphRuns(line) as? [CTRun] else { continue }
             for run in runs {
@@ -155,10 +187,214 @@ final class CoreTextPageView: UIView {
                 if let path, let image = ReaderImageCache.image(at: path)?.cgImage {
                     context.draw(image, in: rect)
                 } else if let ruleColor {
-                    context.setFillColor(ruleColor.cgColor)
-                    context.fill(CGRect(x: rect.minX, y: rect.midY - 0.5, width: rect.width, height: 1))
+                    let dash = (attributes[dashKey] as? NSNumber)?.intValue ?? 0
+                    context.saveGState()
+                    if dash == 0 {
+                        context.setFillColor(ruleColor.cgColor)
+                        context.fill(CGRect(x: rect.minX, y: rect.midY - 0.5, width: rect.width, height: 1))
+                    } else {
+                        context.setStrokeColor(ruleColor.cgColor)
+                        context.setLineWidth(1)
+                        context.setLineDash(phase: 0, lengths: dash == 1 ? [1.5, 2.5] : [5, 3])
+                        context.move(to: CGPoint(x: rect.minX, y: rect.midY))
+                        context.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+                        context.strokePath()
+                    }
+                    context.restoreGState()
                 }
             }
+        }
+    }
+}
+
+/// 在文字之前画书内样式里的块背景、边框与行内色块（CoreText 坐标系，y 向上）
+enum PageDecorationPainter {
+    private struct BoxExtent {
+        let decoration: BlockDecoration
+        var top: CGFloat
+        var bottom: CGFloat
+    }
+
+    static func drawBackgrounds(in frame: CTFrame, pageRange: NSRange, bounds: CGRect, context: CGContext) {
+        guard let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else { return }
+        var origins = [CGPoint](repeating: .zero, count: lines.count)
+        CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
+        let decorationKey = NSAttributedString.Key.readerBlockDecorations.rawValue
+        let inlineKey = NSAttributedString.Key.readerInlineBox.rawValue
+
+        var boxes: [ObjectIdentifier: BoxExtent] = [:]
+        var order: [ObjectIdentifier] = []
+        var parents: [ObjectIdentifier: ObjectIdentifier] = [:]
+        var inlineRects: [(InlineBox, CGRect)] = []
+
+        for (index, line) in lines.enumerated() {
+            var lineAscent: CGFloat = 0
+            var lineDescent: CGFloat = 0
+            _ = CTLineGetTypographicBounds(line, &lineAscent, &lineDescent, nil)
+            let origin = origins[index]
+            let lineTop = origin.y + lineAscent
+            let lineBottom = origin.y - lineDescent
+            guard let runs = CTLineGetGlyphRuns(line) as? [CTRun] else { continue }
+            for run in runs {
+                let attributes = CTRunGetAttributes(run) as NSDictionary
+                if let stack = attributes[decorationKey] as? NSArray {
+                    var parent: ObjectIdentifier?
+                    for case let decoration as BlockDecoration in stack {
+                        let id = ObjectIdentifier(decoration)
+                        if let parent { parents[id] = parent }
+                        parent = id
+                        if var extent = boxes[id] {
+                            extent.top = max(extent.top, lineTop)
+                            extent.bottom = min(extent.bottom, lineBottom)
+                            boxes[id] = extent
+                        } else {
+                            boxes[id] = BoxExtent(decoration: decoration, top: lineTop, bottom: lineBottom)
+                            order.append(id)
+                        }
+                    }
+                }
+                if let box = attributes[inlineKey] as? InlineBox {
+                    let runRange = CTRunGetStringRange(run)
+                    var ascent: CGFloat = 0
+                    var descent: CGFloat = 0
+                    let width = CGFloat(CTRunGetTypographicBounds(run, CFRange(location: 0, length: 0), &ascent, &descent, nil))
+                    guard width > 0 else { continue }
+                    let x = origin.x + CTLineGetOffsetForStringIndex(line, runRange.location, nil)
+                    let rect = CGRect(x: x - box.paddingX, y: origin.y - descent - box.paddingY,
+                                      width: width + box.paddingX * 2, height: ascent + descent + box.paddingY * 2)
+                    inlineRects.append((box, rect))
+                }
+            }
+        }
+
+        // 由内向外算盒子：外层盒子包住内层盒子（含内层的内边距与边框）
+        let pageEnd = NSMaxRange(pageRange)
+        var rects: [ObjectIdentifier: (rect: CGRect, openTop: Bool, openBottom: Bool)] = [:]
+        for id in order.reversed() {
+            guard let extent = boxes[id] else { continue }
+            let decoration = extent.decoration
+            // 跨页的块：在页首 / 页尾敞开，不画那一侧的边
+            let openTop = decoration.start < pageRange.location
+            let openBottom = decoration.end > pageEnd
+            let top = openTop ? bounds.maxY : min(extent.top + decoration.paddingTop + decoration.edges[0].width, bounds.maxY)
+            let bottom = openBottom ? bounds.minY : max(extent.bottom - decoration.paddingBottom - decoration.edges[2].width, bounds.minY)
+            let left = min(max(decoration.left, 0), bounds.width - 4)
+            let right = max(min(bounds.width - decoration.right, bounds.width), left + 4)
+            guard top > bottom else { continue }
+            rects[id] = (CGRect(x: left, y: bottom, width: right - left, height: top - bottom), openTop, openBottom)
+            if let parent = parents[id], var outer = boxes[parent] {
+                outer.top = max(outer.top, top)
+                outer.bottom = min(outer.bottom, bottom)
+                boxes[parent] = outer
+            }
+        }
+        for id in order {
+            guard let item = rects[id], let decoration = boxes[id]?.decoration else { continue }
+            draw(decoration, in: item.rect, openTop: item.openTop, openBottom: item.openBottom, context: context)
+        }
+
+        for (box, rect) in inlineRects {
+            context.setFillColor(box.color.cgColor)
+            context.addPath(UIBezierPath(roundedRect: rect, cornerRadius: box.radius).cgPath)
+            context.fillPath()
+        }
+    }
+
+    /// 高亮：每行里被选中的部分画一块底色，有笔记的再加虚线下划线
+    static func drawHighlights(_ highlights: [PageHighlight], in frame: CTFrame, context: CGContext) {
+        guard !highlights.isEmpty, let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else { return }
+        var origins = [CGPoint](repeating: .zero, count: lines.count)
+        CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
+        context.saveGState()
+        defer { context.restoreGState() }
+        for (index, line) in lines.enumerated() {
+            let cfRange = CTLineGetStringRange(line)
+            let lineRange = NSRange(location: cfRange.location, length: cfRange.length)
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            _ = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+            let origin = origins[index]
+            for highlight in highlights {
+                let overlap = NSIntersectionRange(lineRange, highlight.range)
+                guard overlap.length > 0 else { continue }
+                let startX = CTLineGetOffsetForStringIndex(line, overlap.location, nil)
+                let endX = CTLineGetOffsetForStringIndex(line, NSMaxRange(overlap), nil)
+                guard endX > startX else { continue }
+                let rect = CGRect(x: origin.x + startX, y: origin.y - descent - 1, width: endX - startX, height: ascent + descent + 2)
+                context.setFillColor(highlight.color.cgColor)
+                context.addPath(UIBezierPath(roundedRect: rect, cornerRadius: 2).cgPath)
+                context.fillPath()
+                if highlight.underline {
+                    context.setStrokeColor(highlight.color.withAlphaComponent(1).cgColor)
+                    context.setLineWidth(1.2)
+                    context.setLineDash(phase: 0, lengths: [3, 2])
+                    context.move(to: CGPoint(x: rect.minX, y: rect.minY))
+                    context.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+                    context.strokePath()
+                    context.setLineDash(phase: 0, lengths: [])
+                }
+            }
+        }
+    }
+
+    private static func draw(_ decoration: BlockDecoration, in rect: CGRect, openTop: Bool, openBottom: Bool, context: CGContext) {
+        context.saveGState()
+        defer { context.restoreGState() }
+        if let background = decoration.background {
+            context.setFillColor(background.cgColor)
+            if decoration.radius > 0 && !openTop && !openBottom {
+                context.addPath(UIBezierPath(roundedRect: rect, cornerRadius: decoration.radius).cgPath)
+                context.fillPath()
+            } else {
+                context.fill(rect)
+            }
+        }
+        // 上、右、下、左；CoreText 坐标里「上」是 maxY
+        let sides: [(BorderEdge, CGPoint, CGPoint, Bool)] = [
+            (decoration.edges[0], CGPoint(x: rect.minX, y: rect.maxY), CGPoint(x: rect.maxX, y: rect.maxY), !openTop),
+            (decoration.edges[1], CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.maxX, y: rect.minY), true),
+            (decoration.edges[2], CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY), !openBottom),
+            (decoration.edges[3], CGPoint(x: rect.minX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.minY), true),
+        ]
+        for (index, side) in sides.enumerated() {
+            let (edge, start, end, enabled) = side
+            guard enabled, edge.isVisible else { continue }
+            let color = edge.color ?? UIColor.gray
+            context.setStrokeColor(color.cgColor)
+            // 边线画在盒子内侧
+            let inset = edge.width / 2
+            let dx: CGFloat = index == 1 ? -inset : (index == 3 ? inset : 0)
+            let dy: CGFloat = index == 0 ? -inset : (index == 2 ? inset : 0)
+            if edge.style == "double" && edge.width >= 3 {
+                let thin = max(edge.width / 3, 1)
+                context.setLineDash(phase: 0, lengths: [])
+                context.setLineWidth(thin)
+                let outer = thin / 2
+                let innerOffset = edge.width - thin / 2
+                let nx: CGFloat = index == 1 ? -1 : (index == 3 ? 1 : 0)
+                let ny: CGFloat = index == 0 ? -1 : (index == 2 ? 1 : 0)
+                for offset in [outer, innerOffset] {
+                    context.move(to: CGPoint(x: start.x + nx * offset, y: start.y + ny * offset))
+                    context.addLine(to: CGPoint(x: end.x + nx * offset, y: end.y + ny * offset))
+                }
+                context.strokePath()
+                continue
+            }
+            context.setLineWidth(edge.width)
+            switch edge.style {
+            case "dotted":
+                context.setLineCap(.round)
+                context.setLineDash(phase: 0, lengths: [0.01, max(edge.width * 2.5, 2.5)])
+            case "dashed":
+                context.setLineCap(.butt)
+                context.setLineDash(phase: 0, lengths: [max(edge.width * 3, 4), max(edge.width * 2, 3)])
+            default:
+                context.setLineCap(.butt)
+                context.setLineDash(phase: 0, lengths: [])
+            }
+            context.move(to: CGPoint(x: start.x + dx, y: start.y + dy))
+            context.addLine(to: CGPoint(x: end.x + dx, y: end.y + dy))
+            context.strokePath()
         }
     }
 }
