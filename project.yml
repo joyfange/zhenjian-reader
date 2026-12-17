@@ -7,7 +7,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.5.0"
+    MARKETING_VERSION: "0.6.0"
     CURRENT_PROJECT_VERSION: "1"
 targets:
   ZhenjianReader:
@@ -31,6 +31,7 @@ targets:
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UIFileSharingEnabled: true
+        NSPhotoLibraryAddUsageDescription: 保存书中的插图到相册
         UIBackgroundModes:
           - audio
         LSSupportsOpeningDocumentsInPlace: false
@@ -50,6 +51,18 @@ targets:
             LSHandlerRank: Alternate
             LSItemContentTypes:
               - org.idpf.epub-container
+          - CFBundleTypeName: PDF 文档
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - com.adobe.pdf
+          - CFBundleTypeName: Markdown 文档
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - net.daringfireball.markdown
+          - CFBundleTypeName: 漫画压缩包
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.zip-archive
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.joyfange.zhenjianreader

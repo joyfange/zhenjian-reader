@@ -2,102 +2,199 @@ import SwiftUI
 import AVFoundation
 import MediaPlayer
 
-/// 听书：系统语音逐句朗读，当前句在页面上标出，读到哪页翻到哪页，读完一章自动接下一章
+// MARK: - 朗读引擎
+
+/// 听书：按段落朗读（长段再按句切开），正在读的段落在页面上改用高亮色文字，读到哪页翻到哪页，
+/// 读完一章接着下一章。支持语速档位与微调、语音选择、对白换声（引号里的话用另一种声音）、
+/// 段间停顿、定时停止、后台与锁屏控制、来电等打断后自动恢复。
 @MainActor
 final class ReadAloudController: NSObject, ObservableObject {
     enum State { case idle, playing, paused }
 
-    @Published private(set) var state: State = .idle
-    /// 语速倍数 0.5–2.0
-    @Published var speed: Double {
-        didSet {
-            UserDefaults.standard.set(speed, forKey: Keys.speed)
-            restartCurrentSentence()
-        }
-    }
-    /// 空字符串 = 系统默认中文语音
-    @Published var voiceID: String {
-        didSet {
-            UserDefaults.standard.set(voiceID, forKey: Keys.voice)
-            restartCurrentSentence()
-        }
-    }
-    /// 定时：0 关闭，-1 读完本章，其余为分钟
-    @Published private(set) var sleepMode = 0
-    @Published private(set) var sleepRemaining = 0
+    static let speedPresets: [Double] = [0.8, 1.0, 1.2, 1.5, 2.0]
+    static let speedRange: ClosedRange<Double> = 0.5...2.0
+    static let sleepMinutes = [15, 30, 45, 60, 90]
+    static let defaultLightHighlight = "#D0312D"
+    static let defaultDarkHighlight = "#FF8A65"
 
     private enum Keys {
         static let speed = "tts.speed"
         static let voice = "tts.voice"
+        static let highlight = "tts.highlight"
+        static let lightColor = "tts.lightColor"
+        static let darkColor = "tts.darkColor"
+        static let wakeLock = "tts.wakeLock"
+        static let dialogue = "tts.dialogue"
+        static let dialogueVoice = "tts.dialogueVoice"
+        static let dialoguePitch = "tts.dialoguePitch"
+        static let pause = "tts.paragraphPause"
+        static let continues = "tts.continues"
+        static let followPage = "tts.followPage"
     }
+
+    @Published private(set) var state: State = .idle
+    /// 正在读的章节、段落序号与本章段落数（面板显示「段落 x / y」）
+    @Published private(set) var chapter = 0
+    @Published private(set) var segmentIndex = 0
+    @Published private(set) var segmentCount = 0
+    /// 定时：0 关闭，-1 读完本章停止，其余为剩余秒数倒计时
+    @Published private(set) var sleepMode = 0
+    @Published private(set) var sleepRemaining = 0
+
+    @Published var speed: Double { didSet { save(speed, Keys.speed); restartCurrentSegment() } }
+    @Published var voiceID: String { didSet { save(voiceID, Keys.voice); restartCurrentSegment() } }
+    @Published var highlightEnabled: Bool { didSet { save(highlightEnabled, Keys.highlight); vm?.speechStyleChanged() } }
+    @Published var lightHighlightHex: String { didSet { save(lightHighlightHex, Keys.lightColor); vm?.speechStyleChanged() } }
+    @Published var darkHighlightHex: String { didSet { save(darkHighlightHex, Keys.darkColor); vm?.speechStyleChanged() } }
+    @Published var wakeLock: Bool { didSet { save(wakeLock, Keys.wakeLock); applyIdleTimer() } }
+    @Published var dialogueEnabled: Bool { didSet { save(dialogueEnabled, Keys.dialogue); restartCurrentSegment() } }
+    @Published var dialogueVoiceID: String { didSet { save(dialogueVoiceID, Keys.dialogueVoice); restartCurrentSegment() } }
+    @Published var dialoguePitch: Double { didSet { save(dialoguePitch, Keys.dialoguePitch); restartCurrentSegment() } }
+    @Published var paragraphPause: Double { didSet { save(paragraphPause, Keys.pause) } }
+    @Published var continuesChapters: Bool { didSet { save(continuesChapters, Keys.continues) } }
+    @Published var followsPage: Bool { didSet { save(followsPage, Keys.followPage) } }
+
+    /// 阅读设置里「屏幕常亮」的值；停止朗读后恢复成它
+    var screenBaseline: () -> Bool = { false }
 
     private let synthesizer = AVSpeechSynthesizer()
     private weak var vm: ReaderViewModel?
-    private var chapter = 0
-    /// 本章下一句开始的位置
-    private var cursor = 0
-    /// 已交给系统、还没读完的句子
-    private var pending: [ObjectIdentifier: (chapter: Int, range: NSRange)] = [:]
-    private var current: (chapter: Int, range: NSRange)?
+    private var segments: [NSRange] = []
+    /// 下一个要交给系统的段落
+    private var nextIndex = 0
+    private var queuedSegments = 0
+
+    private struct Item {
+        let chapter: Int
+        let segment: Int
+        let segmentCount: Int
+        let segmentRange: NSRange
+        /// 这一句在章节文本里的起点（朗读进度用它换算位置）
+        let base: Int
+        let isFirst: Bool
+        let isLast: Bool
+    }
+
+    private var pending: [ObjectIdentifier: Item] = [:]
+    private var current: Item?
     private var timer: Timer?
     private var remoteReady = false
-    private var restarting = false
+    private var observersReady = false
+    private var resumeAfterInterruption = false
 
     override init() {
-        let storedSpeed = UserDefaults.standard.double(forKey: Keys.speed)
-        speed = storedSpeed > 0 ? storedSpeed : 1.0
-        voiceID = UserDefaults.standard.string(forKey: Keys.voice) ?? ""
+        let defaults = UserDefaults.standard
+        let storedSpeed = defaults.double(forKey: Keys.speed)
+        speed = storedSpeed > 0 ? min(max(storedSpeed, Self.speedRange.lowerBound), Self.speedRange.upperBound) : 1.0
+        voiceID = defaults.string(forKey: Keys.voice) ?? ""
+        highlightEnabled = defaults.object(forKey: Keys.highlight) as? Bool ?? true
+        lightHighlightHex = defaults.string(forKey: Keys.lightColor) ?? Self.defaultLightHighlight
+        darkHighlightHex = defaults.string(forKey: Keys.darkColor) ?? Self.defaultDarkHighlight
+        wakeLock = defaults.object(forKey: Keys.wakeLock) as? Bool ?? false
+        dialogueEnabled = defaults.object(forKey: Keys.dialogue) as? Bool ?? false
+        dialogueVoiceID = defaults.string(forKey: Keys.dialogueVoice) ?? ""
+        let storedPitch = defaults.double(forKey: Keys.dialoguePitch)
+        dialoguePitch = storedPitch > 0 ? storedPitch : 1.15
+        paragraphPause = defaults.object(forKey: Keys.pause) as? Double ?? 0.25
+        continuesChapters = defaults.object(forKey: Keys.continues) as? Bool ?? true
+        followsPage = defaults.object(forKey: Keys.followPage) as? Bool ?? true
         super.init()
         synthesizer.delegate = self
     }
 
-    static var chineseVoices: [AVSpeechSynthesisVoice] {
-        AVSpeechSynthesisVoice.speechVoices()
-            .filter { $0.language.hasPrefix("zh") }
-            .sorted { ($0.quality.rawValue, $0.name) > ($1.quality.rawValue, $1.name) }
+    private func save(_ value: Any, _ key: String) {
+        UserDefaults.standard.set(value, forKey: key)
     }
+
+    var isActive: Bool { state != .idle }
 
     var chapterTitle: String {
-        guard let vm, let current, vm.chapters.indices.contains(current.chapter) else {
-            return vm.map { $0.chapters.indices.contains($0.position.chapter) ? $0.chapters[$0.position.chapter].title : "" } ?? ""
-        }
-        return vm.chapters[current.chapter].title
+        guard let vm else { return "" }
+        let index = isActive ? chapter : vm.position.chapter
+        return vm.chapters.indices.contains(index) ? vm.chapters[index].title : ""
     }
 
-    // MARK: - 控制
+    /// 页面上正在读的段落用的文字颜色；关掉高亮返回 nil
+    func highlightColor(dark: Bool) -> UIColor? {
+        guard highlightEnabled else { return nil }
+        let hex = dark ? darkHighlightHex : lightHighlightHex
+        return UIColor(readAloudHex: hex)
+            ?? UIColor(readAloudHex: dark ? Self.defaultDarkHighlight : Self.defaultLightHighlight)
+    }
+
+    // MARK: 语音列表
+
+    struct VoiceOption: Identifiable, Hashable {
+        let id: String
+        let title: String
+        let group: String
+    }
+
+    static var voiceOptions: [VoiceOption] {
+        AVSpeechSynthesisVoice.speechVoices()
+            .filter { $0.language.hasPrefix("zh") }
+            .sorted { ($0.language, -$0.quality.rawValue, $0.name) < ($1.language, -$1.quality.rawValue, $1.name) }
+            .map { voice in
+                let quality = voice.quality == .premium ? " · 高级" : (voice.quality == .enhanced ? " · 增强" : "")
+                return VoiceOption(id: voice.identifier, title: voice.name + quality, group: regionName(voice.language))
+            }
+    }
+
+    static func regionName(_ language: String) -> String {
+        switch language {
+        case "zh-CN": return "普通话"
+        case "zh-TW": return "台湾国语"
+        case "zh-HK": return "粤语"
+        default: return language
+        }
+    }
+
+    static func voiceTitle(_ id: String, fallback: String = "系统默认") -> String {
+        guard !id.isEmpty, let voice = AVSpeechSynthesisVoice(identifier: id) else { return fallback }
+        return voice.name
+    }
+
+    // MARK: 控制
 
     /// 从当前页开头开始读
     func start(with vm: ReaderViewModel) {
         self.vm = vm
         resetQueue()
         let start = vm.currentPageStart
-        chapter = start.chapter
-        cursor = start.offset
-        activateSession()
-        setupRemoteCommands()
-        state = .playing
-        enqueue()
-        updateNowPlaying()
+        load(chapter: start.chapter)
+        nextIndex = segments.firstIndex { NSMaxRange($0) > start.offset } ?? segments.count
+        begin()
     }
 
     func togglePlay(with vm: ReaderViewModel) {
+        self.vm = vm
         switch state {
         case .idle:
             start(with: vm)
         case .playing:
-            synthesizer.pauseSpeaking(at: .word)
-            state = .paused
-            updateNowPlaying()
+            pause()
         case .paused:
-            if synthesizer.isPaused {
-                synthesizer.continueSpeaking()
-                state = .playing
-            } else {
-                state = .playing
-                enqueue()
-            }
-            updateNowPlaying()
+            resume()
         }
+    }
+
+    func pause() {
+        guard state == .playing else { return }
+        synthesizer.pauseSpeaking(at: .word)
+        state = .paused
+        updateNowPlaying()
+    }
+
+    func resume() {
+        guard state == .paused else { return }
+        activateSession()
+        state = .playing
+        if synthesizer.isPaused {
+            synthesizer.continueSpeaking()
+        } else {
+            enqueue()
+        }
+        updateNowPlaying()
     }
 
     func stop() {
@@ -105,23 +202,39 @@ final class ReadAloudController: NSObject, ObservableObject {
         resetQueue()
         state = .idle
         current = nil
-        setSleep(0)
+        timer?.invalidate()
+        timer = nil
+        sleepMode = 0
+        sleepRemaining = 0
         vm?.clearSpeechMark()
+        applyIdleTimer()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
+    /// 拖动段落进度条：从第 index 段读起
+    func seek(toSegment index: Int) {
+        guard let vm, !segments.isEmpty else { return }
+        self.vm = vm
+        resetQueue()
+        nextIndex = min(max(index, 0), segments.count - 1)
+        begin()
+    }
+
     func skipChapter(forward: Bool) {
         guard let vm else { return }
-        let target = (current?.chapter ?? chapter) + (forward ? 1 : -1)
+        let target = (isActive ? chapter : vm.position.chapter) + (forward ? 1 : -1)
         guard vm.chapters.indices.contains(target) else { return }
         resetQueue()
-        chapter = target
-        cursor = 0
-        if state == .idle { activateSession() }
-        state = .playing
-        enqueue()
-        updateNowPlaying()
+        load(chapter: target)
+        nextIndex = 0
+        begin()
+    }
+
+    func canSkip(forward: Bool) -> Bool {
+        guard let vm else { return false }
+        let target = (isActive ? chapter : vm.position.chapter) + (forward ? 1 : -1)
+        return vm.chapters.indices.contains(target)
     }
 
     func setSleep(_ mode: Int) {
@@ -141,100 +254,223 @@ final class ReadAloudController: NSObject, ObservableObject {
         if sleepRemaining <= 0 { stop() }
     }
 
-    // MARK: - 排队朗读
+    // MARK: 排队
 
-    private func resetQueue() {
-        restarting = true
-        synthesizer.stopSpeaking(at: .immediate)
-        pending.removeAll()
-        restarting = false
+    private func begin() {
+        activateSession()
+        setupRemoteCommands()
+        observeSession()
+        state = .playing
+        applyIdleTimer()
+        enqueue()
+        updateNowPlaying()
     }
 
-    /// 语速、语音改了：从当前句重新读
-    private func restartCurrentSentence() {
-        guard state == .playing, let current else { return }
+    private func load(chapter index: Int) {
+        guard let vm else { return }
+        chapter = index
+        segments = Self.segments(in: vm.speechText(chapter: index))
+        segmentCount = segments.count
+        segmentIndex = 0
+    }
+
+    private func resetQueue() {
+        pending.removeAll()
+        queuedSegments = 0
+        synthesizer.stopSpeaking(at: .immediate)
+    }
+
+    /// 语速、语音、对白设置改了：从当前段重新读
+    private func restartCurrentSegment() {
+        guard state == .playing, let current, vm != nil else { return }
         resetQueue()
-        chapter = current.chapter
-        cursor = current.range.location
+        if current.chapter != chapter { load(chapter: current.chapter) }
+        nextIndex = current.segment
         enqueue()
     }
 
-    /// 保持系统里排着 3 句，读完一句补一句
+    /// 系统里保持排着两段，读完一段补一段
     private func enqueue() {
         guard let vm, state == .playing else { return }
-        var text = vm.speechText(chapter: chapter)
-        while pending.count < 3 {
-            if cursor >= text.length {
-                if sleepMode == -1 && !pending.isEmpty { return }
-                if sleepMode == -1 {
-                    stop()
+        while queuedSegments < 2 {
+            if nextIndex >= segments.count {
+                let stopsHere = sleepMode == -1 || !continuesChapters || !vm.chapters.indices.contains(chapter + 1)
+                if stopsHere {
+                    if queuedSegments == 0 { stop() }
                     return
                 }
-                guard vm.chapters.indices.contains(chapter + 1) else {
-                    if pending.isEmpty { stop() }
-                    return
-                }
-                chapter += 1
-                cursor = 0
-                text = vm.speechText(chapter: chapter)
-                continue
+                load(chapter: chapter + 1)
+                nextIndex = 0
+                if segments.isEmpty { continue }
             }
-            guard let range = Self.nextSentence(in: text, from: cursor) else {
-                cursor = text.length
-                continue
-            }
-            cursor = NSMaxRange(range)
-            let spoken = text.substring(with: range)
+            let index = nextIndex
+            nextIndex += 1
+            speak(segment: index)
+        }
+    }
+
+    private func speak(segment index: Int) {
+        guard let vm else { return }
+        let text = vm.speechText(chapter: chapter)
+        let range = segments[index]
+        let parts = dialogueEnabled ? Self.dialogueParts(in: text, range: range) : [(range, false)]
+        guard !parts.isEmpty else { return }
+        queuedSegments += 1
+        let narrator = voice(for: voiceID)
+        let dialogue = dialogueVoiceID.isEmpty ? narrator : voice(for: dialogueVoiceID)
+        let base = Double(AVSpeechUtteranceDefaultSpeechRate)
+        let rate = Float(min(max(base * speed, Double(AVSpeechUtteranceMinimumSpeechRate)),
+                             Double(AVSpeechUtteranceMaximumSpeechRate)))
+        for (offset, part) in parts.enumerated() {
+            let spoken = text.substring(with: part.0)
                 .replacingOccurrences(of: "\u{FFFC}", with: " ")
                 .replacingOccurrences(of: "\u{2028}", with: " ")
             let utterance = AVSpeechUtterance(string: spoken)
-            let base = Double(AVSpeechUtteranceDefaultSpeechRate)
-            utterance.rate = Float(min(max(base * speed, Double(AVSpeechUtteranceMinimumSpeechRate)), Double(AVSpeechUtteranceMaximumSpeechRate)))
-            if !voiceID.isEmpty, let voice = AVSpeechSynthesisVoice(identifier: voiceID) {
-                utterance.voice = voice
-            } else {
-                utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
-            }
-            utterance.postUtteranceDelay = 0.05
-            pending[ObjectIdentifier(utterance)] = (chapter, range)
+            utterance.rate = rate
+            utterance.voice = part.1 ? dialogue : narrator
+            utterance.pitchMultiplier = part.1 ? Float(min(max(dialoguePitch, 0.5), 2.0)) : 1.0
+            let isLast = offset == parts.count - 1
+            utterance.postUtteranceDelay = isLast ? paragraphPause : 0
+            pending[ObjectIdentifier(utterance)] = Item(chapter: chapter, segment: index, segmentCount: segments.count,
+                                                        segmentRange: range, base: part.0.location,
+                                                        isFirst: offset == 0, isLast: isLast)
             synthesizer.speak(utterance)
         }
     }
 
-    static func nextSentence(in text: NSString, from start: Int) -> NSRange? {
-        var location = start
-        while location < text.length, let scalar = UnicodeScalar(text.character(at: location)),
-              ReaderViewModel.skippable.contains(scalar) || scalar == "\u{2028}" {
-            location += 1
-        }
-        guard location < text.length else { return nil }
-        var end = location
-        while end < text.length {
-            let character = text.character(at: end)
-            if character == 0x0A || character == 0x2028 { break }
-            end += 1
-            if ReaderViewModel.sentenceEnds.contains(character) {
-                while end < text.length, "”」』\"'）)".utf16.contains(text.character(at: end)) { end += 1 }
-                break
-            }
-            if end - location >= 160 { break }
-        }
-        return NSRange(location: location, length: end - location)
+    private func voice(for id: String) -> AVSpeechSynthesisVoice? {
+        if !id.isEmpty, let voice = AVSpeechSynthesisVoice(identifier: id) { return voice }
+        return AVSpeechSynthesisVoice(language: "zh-CN")
     }
+
+    // MARK: 切分
+
+    /// 本章的朗读段落：按换行切；超过 300 字的长段在句末再切开
+    static func segments(in text: NSString) -> [NSRange] {
+        var result: [NSRange] = []
+        var start = 0
+        let length = text.length
+        while start < length {
+            var end = start
+            while end < length {
+                let character = text.character(at: end)
+                if character == 0x0A || character == 0x2028 { break }
+                end += 1
+            }
+            appendTrimmed(NSRange(location: start, length: end - start), in: text, to: &result)
+            start = end + 1
+        }
+        return result
+    }
+
+    private static func appendTrimmed(_ raw: NSRange, in text: NSString, to result: inout [NSRange]) {
+        var location = raw.location
+        var end = NSMaxRange(raw)
+        while location < end, isSkippable(text.character(at: location)) { location += 1 }
+        while end > location, isSkippable(text.character(at: end - 1)) { end -= 1 }
+        guard end > location else { return }
+        let paragraph = NSRange(location: location, length: end - location)
+        let content = text.substring(with: paragraph)
+        guard content.unicodeScalars.contains(where: { CharacterSet.alphanumerics.contains($0) }) else { return }
+        var cursor = location
+        while end - cursor > 300 {
+            var cut = cursor + 300
+            var probe = cursor + 300
+            while probe > cursor + 60 {
+                if ReaderViewModel.sentenceEnds.contains(text.character(at: probe - 1)) {
+                    cut = probe
+                    break
+                }
+                probe -= 1
+            }
+            result.append(NSRange(location: cursor, length: cut - cursor))
+            cursor = cut
+        }
+        if end > cursor { result.append(NSRange(location: cursor, length: end - cursor)) }
+    }
+
+    private static func isSkippable(_ character: unichar) -> Bool {
+        guard let scalar = UnicodeScalar(character) else { return false }
+        return ReaderViewModel.skippable.contains(scalar)
+    }
+
+    private static let openQuotes: Set<unichar> = Set("「『“‘﹁﹃".utf16)
+    private static let closeQuotes: Set<unichar> = Set("」』”’﹂﹄".utf16)
+
+    /// 把一段拆成旁白和对白：引号里的话（含引号）算对白
+    static func dialogueParts(in text: NSString, range: NSRange) -> [(NSRange, Bool)] {
+        var parts: [(NSRange, Bool)] = []
+        var start = range.location
+        var depth = 0
+        var asciiOpen = false
+        let end = NSMaxRange(range)
+
+        func flush(to position: Int, dialogue: Bool) {
+            guard position > start else { return }
+            let part = NSRange(location: start, length: position - start)
+            let content = text.substring(with: part)
+            if content.unicodeScalars.contains(where: { CharacterSet.alphanumerics.contains($0) }) {
+                parts.append((part, dialogue))
+            } else if let last = parts.popLast() {
+                // 只有标点的碎片并进前一部分，免得单独读出一个停顿
+                parts.append((NSUnionRange(last.0, part), last.1))
+            }
+            start = position
+        }
+
+        var index = range.location
+        while index < end {
+            let character = text.character(at: index)
+            if character == 0x22 {
+                if asciiOpen {
+                    flush(to: index + 1, dialogue: true)
+                    asciiOpen = false
+                } else if depth == 0 {
+                    flush(to: index, dialogue: false)
+                    asciiOpen = true
+                }
+            } else if openQuotes.contains(character) {
+                if depth == 0 && !asciiOpen { flush(to: index, dialogue: false) }
+                depth += 1
+            } else if closeQuotes.contains(character), depth > 0 {
+                depth -= 1
+                if depth == 0 && !asciiOpen { flush(to: index + 1, dialogue: true) }
+            }
+            index += 1
+        }
+        flush(to: end, dialogue: depth > 0 || asciiOpen)
+        return parts
+    }
+
+    // MARK: 回调
 
     fileprivate func didStart(_ id: ObjectIdentifier) {
         guard let item = pending[id] else { return }
         current = item
-        vm?.followSpeech(chapter: item.chapter, range: item.range)
+        guard item.isFirst else { return }
+        if chapter != item.chapter, let vm {
+            // 跨章时进度条显示正在读的那章
+            chapter = item.chapter
+            segments = Self.segments(in: vm.speechText(chapter: item.chapter))
+        }
+        segmentIndex = item.segment
+        segmentCount = item.segmentCount
+        vm?.setSpeechMark(chapter: item.chapter, range: item.segmentRange, follow: followsPage)
         updateNowPlaying()
     }
 
+    fileprivate func willSpeak(_ id: ObjectIdentifier, location: Int) {
+        guard followsPage, let item = pending[id] else { return }
+        vm?.followSpeech(chapter: item.chapter, offset: item.base + location)
+    }
+
     fileprivate func didFinish(_ id: ObjectIdentifier) {
-        guard !restarting, pending.removeValue(forKey: id) != nil else { return }
+        guard let item = pending.removeValue(forKey: id) else { return }
+        if item.isLast { queuedSegments = max(queuedSegments - 1, 0) }
         if state == .playing { enqueue() }
     }
 
-    // MARK: - 后台与锁屏
+    // MARK: 后台、锁屏、打断
 
     private func activateSession() {
         let session = AVAudioSession.sharedInstance()
@@ -242,28 +478,59 @@ final class ReadAloudController: NSObject, ObservableObject {
         try? session.setActive(true)
     }
 
+    private func applyIdleTimer() {
+        UIApplication.shared.isIdleTimerDisabled = (isActive && wakeLock) || screenBaseline()
+    }
+
+    private func observeSession() {
+        guard !observersReady else { return }
+        observersReady = true
+        let center = NotificationCenter.default
+        center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let options = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
+            Task { @MainActor in self?.handleInterruption(type: type, options: options) }
+        }
+        center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            Task { @MainActor in
+                // 拔掉耳机：暂停，不外放
+                if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { self?.pause() }
+            }
+        }
+    }
+
+    private func handleInterruption(type: UInt?, options: UInt?) {
+        guard let type, let kind = AVAudioSession.InterruptionType(rawValue: type) else { return }
+        switch kind {
+        case .began:
+            resumeAfterInterruption = state == .playing
+            pause()
+        case .ended:
+            let shouldResume = AVAudioSession.InterruptionOptions(rawValue: options ?? 0).contains(.shouldResume)
+            if resumeAfterInterruption && shouldResume { resume() }
+            resumeAfterInterruption = false
+        @unknown default:
+            break
+        }
+    }
+
     private func setupRemoteCommands() {
         guard !remoteReady else { return }
         remoteReady = true
         let center = MPRemoteCommandCenter.shared()
         center.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor in
-                guard let self, let vm = self.vm, self.state != .playing else { return }
-                self.togglePlay(with: vm)
-            }
+            Task { @MainActor in self?.resume() }
             return .success
         }
         center.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in
-                guard let self, let vm = self.vm, self.state == .playing else { return }
-                self.togglePlay(with: vm)
-            }
+            Task { @MainActor in self?.pause() }
             return .success
         }
         center.togglePlayPauseCommand.addTarget { [weak self] _ in
             Task { @MainActor in
-                guard let self, let vm = self.vm else { return }
-                self.togglePlay(with: vm)
+                guard let self else { return }
+                if self.state == .playing { self.pause() } else { self.resume() }
             }
             return .success
         }
@@ -279,11 +546,20 @@ final class ReadAloudController: NSObject, ObservableObject {
 
     private func updateNowPlaying() {
         guard state != .idle, let vm else { return }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+        var info: [String: Any] = [
             MPMediaItemPropertyTitle: chapterTitle,
             MPMediaItemPropertyArtist: vm.book.title,
             MPNowPlayingInfoPropertyPlaybackRate: state == .playing ? 1.0 : 0.0,
         ]
+        if let cover = vm.coverImage {
+            info[MPMediaItemPropertyArtwork] = Self.makeArtwork(cover)
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    /// 锁屏封面的回调由系统在后台线程调用，不能继承主线程隔离
+    nonisolated private static func makeArtwork(_ image: UIImage) -> MPMediaItemArtwork {
+        MPMediaItemArtwork(boundsSize: image.size) { _ in image }
     }
 }
 
@@ -291,6 +567,13 @@ extension ReadAloudController: AVSpeechSynthesizerDelegate {
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
         let id = ObjectIdentifier(utterance)
         Task { @MainActor in self.didStart(id) }
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, willSpeakRangeOfSpeechString characterRange: NSRange,
+                                       utterance: AVSpeechUtterance) {
+        let id = ObjectIdentifier(utterance)
+        let location = characterRange.location
+        Task { @MainActor in self.willSpeak(id, location: location) }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
@@ -304,153 +587,757 @@ extension ReadAloudController: AVSpeechSynthesizerDelegate {
     }
 }
 
-// MARK: - 听书面板
+extension UIColor {
+    convenience init?(readAloudHex hex: String) {
+        var value = hex.trimmingCharacters(in: .whitespaces)
+        if value.hasPrefix("#") { value.removeFirst() }
+        guard value.count == 6, let number = UInt32(value, radix: 16) else { return nil }
+        self.init(red: CGFloat((number >> 16) & 0xFF) / 255, green: CGFloat((number >> 8) & 0xFF) / 255,
+                  blue: CGFloat(number & 0xFF) / 255, alpha: 1)
+    }
 
-struct ReadAloudSheet: View {
+    var readAloudHex: String {
+        var red: CGFloat = 0
+        var green: CGFloat = 0
+        var blue: CGFloat = 0
+        var alpha: CGFloat = 0
+        guard getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return "" }
+        func byte(_ value: CGFloat) -> Int { Int((min(max(value, 0), 1) * 255).rounded()) }
+        return String(format: "#%02X%02X%02X", byte(red), byte(green), byte(blue))
+    }
+}
+
+// MARK: - 朗读面板
+
+/// 从底部浮起的圆角玻璃卡片：封面、章节名、「书名 · 段落 x / y」、完成；段落进度条；上一章 / 播放 / 下一章；
+/// 语速档位与微调；定时停止、语音、对白配音、高亮与屏幕、更多朗读设置（后三项在卡片内滑入二级页）。
+struct ReadAloudPanel: View {
     @ObservedObject var vm: ReaderViewModel
     @ObservedObject var speech: ReadAloudController
-    @Environment(\.dismiss) private var dismiss
+    let onClose: () -> Void
 
-    private let sleepOptions: [(String, Int)] = [("关闭", 0), ("15 分钟", 15), ("30 分钟", 30), ("60 分钟", 60), ("90 分钟", 90), ("读完本章", -1)]
+    private enum Page { case main, dialogue, highlight, more }
+    @State private var page: Page = .main
+    @State private var dragOffset: CGFloat = 0
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 22) {
-                VStack(spacing: 4) {
-                    Text(speech.chapterTitle)
-                        .font(.headline)
-                        .lineLimit(1)
-                    Text(statusText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                HStack(spacing: 34) {
-                    controlButton("backward.end.fill", size: 22) { speech.skipChapter(forward: false) }
-                    Button {
-                        speech.togglePlay(with: vm)
-                    } label: {
-                        Image(systemName: speech.state == .playing ? "pause.fill" : "play.fill")
-                            .font(.system(size: 30, weight: .semibold))
-                            .frame(width: 72, height: 72)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .glassPanel(in: Circle(), interactive: true)
-                    controlButton("forward.end.fill", size: 22) { speech.skipChapter(forward: true) }
-                }
-
-                HStack(spacing: 12) {
-                    Button {
-                        speech.start(with: vm)
-                    } label: {
-                        Label("从本页开始", systemImage: "text.line.first.and.arrowtriangle.forward")
-                            .font(.subheadline)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 9)
-                    }
-                    .buttonStyle(.plain)
-                    .glassPanel(in: Capsule(), interactive: true)
-                    if speech.state != .idle {
-                        Button {
-                            speech.stop()
-                        } label: {
-                            Label("停止", systemImage: "stop.fill")
-                                .font(.subheadline)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 9)
-                        }
-                        .buttonStyle(.plain)
-                        .glassPanel(in: Capsule(), interactive: true)
-                    }
-                }
-
-                VStack(spacing: 14) {
-                    HStack {
-                        Text("语速")
-                        Slider(value: $speech.speed, in: 0.5...2.0, step: 0.1)
-                        Text(String(format: "%.1fx", speech.speed))
-                            .font(.callout.monospacedDigit())
-                            .frame(width: 42, alignment: .trailing)
-                    }
-                    HStack {
-                        Text("语音")
-                        Spacer()
-                        Picker("语音", selection: $speech.voiceID) {
-                            Text("系统默认").tag("")
-                            ForEach(ReadAloudController.chineseVoices, id: \.identifier) { voice in
-                                Text(voiceName(voice)).tag(voice.identifier)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                    }
-                    HStack {
-                        Text("定时关闭")
-                        Spacer()
-                        Menu {
-                            ForEach(sleepOptions.indices, id: \.self) { index in
-                                Button(sleepOptions[index].0) { speech.setSleep(sleepOptions[index].1) }
-                            }
-                        } label: {
-                            Text(sleepText)
-                                .foregroundStyle(Color.accentColor)
-                        }
-                    }
-                }
-                .padding(16)
-                .glassPanel(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 8)
-            .navigationTitle("听书")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
+        VStack(spacing: 0) {
+            Capsule()
+                .fill(Color.secondary.opacity(0.45))
+                .frame(width: 38, height: 5)
+                .frame(maxWidth: .infinity)
+                .frame(height: 22)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 2)
+                    .onChanged { dragOffset = max($0.translation.height, 0) }
+                    .onEnded { value in
+                        if value.translation.height > 90 || value.predictedEndTranslation.height > 220 { onClose() }
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { dragOffset = 0 }
+                    })
+            ZStack {
+                switch page {
+                case .main:
+                    mainPage.transition(.move(edge: .leading).combined(with: .opacity))
+                case .dialogue:
+                    ReadAloudDialoguePage(speech: speech) { setPage(.main) }
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                case .highlight:
+                    ReadAloudHighlightPage(speech: speech) { setPage(.main) }
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                case .more:
+                    ReadAloudMorePage(speech: speech) { setPage(.main) }
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
             }
+            .clipped()
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 16)
+        .frame(maxWidth: 560)
+        .glassPanel(in: RoundedRectangle(cornerRadius: 34, style: .continuous))
+        .shadow(color: .black.opacity(0.16), radius: 24, y: 8)
+        .offset(y: dragOffset)
+        .padding(.horizontal, 10)
+        .padding(.bottom, 6)
+    }
+
+    private func setPage(_ value: Page) {
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) { page = value }
+    }
+
+    private var paragraphText: String {
+        guard speech.isActive, speech.segmentCount > 0 else { return "" }
+        return "段落 \(min(speech.segmentIndex + 1, speech.segmentCount)) / \(speech.segmentCount)"
+    }
+
+    private var mainPage: some View {
+        VStack(spacing: 14) {
+            header
+            ReadAloudScrubBar(index: speech.segmentIndex, count: speech.segmentCount,
+                              enabled: speech.isActive && speech.segmentCount > 1) { speech.seek(toSegment: $0) }
+            transport
+            rateCard
+            settingsCard
         }
     }
 
-    private var statusText: String {
-        switch speech.state {
-        case .idle: return "未开始"
-        case .playing: return "正在朗读"
-        case .paused: return "已暂停"
+    private var header: some View {
+        HStack(spacing: 12) {
+            ReadAloudCover(image: vm.coverImage, title: vm.book.title)
+                .frame(width: 40, height: 56)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(speech.chapterTitle.isEmpty ? "听书" : speech.chapterTitle)
+                    .font(.system(size: 17, weight: .semibold))
+                    .lineLimit(1)
+                Text(paragraphText.isEmpty ? vm.book.title : "\(vm.book.title) · \(paragraphText)")
+                    .font(.system(size: 13))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Button(action: onClose) {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 18, weight: .semibold))
+                    .frame(width: 50, height: 50)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .glassPanel(in: Circle(), interactive: true)
         }
     }
 
-    private var sleepText: String {
+    private var transport: some View {
+        HStack {
+            Spacer()
+            chapterButton("上一章", symbol: "backward.fill", enabled: speech.canSkip(forward: false)) {
+                speech.skipChapter(forward: false)
+            }
+            Spacer()
+            Button {
+                speech.togglePlay(with: vm)
+            } label: {
+                Image(systemName: speech.state == .playing ? "pause.fill" : "play.fill")
+                    .font(.system(size: 24, weight: .bold))
+                    .foregroundStyle(Color(uiColor: .systemBackground))
+                    .frame(width: 64, height: 64)
+                    .background(Circle().fill(Color.primary))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            Spacer()
+            chapterButton("下一章", symbol: "forward.fill", enabled: speech.canSkip(forward: true)) {
+                speech.skipChapter(forward: true)
+            }
+            Spacer()
+        }
+    }
+
+    private func chapterButton(_ title: String, symbol: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: symbol).font(.system(size: 20))
+                Text(title).font(.system(size: 11))
+            }
+            .frame(minWidth: 56, minHeight: 50)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.35)
+    }
+
+    private func speedLabel(_ value: Double) -> String {
+        let rounded = (value * 10).rounded() / 10
+        return rounded == rounded.rounded() ? "\(Int(rounded))×" : String(format: "%.1f×", rounded)
+    }
+
+    private var rateCard: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 10) {
+                Text("语速").font(.system(size: 16, weight: .semibold))
+                Spacer(minLength: 4)
+                Text(speedLabel(speech.speed))
+                    .font(.system(size: 16, weight: .semibold))
+                    .monospacedDigit()
+                HStack(spacing: 0) {
+                    stepButton("minus", direction: -1, enabled: speech.speed > ReadAloudController.speedRange.lowerBound + 0.01)
+                    Rectangle().fill(Color.secondary.opacity(0.3)).frame(width: 1, height: 18)
+                    stepButton("plus", direction: 1, enabled: speech.speed < ReadAloudController.speedRange.upperBound - 0.01)
+                }
+                .background(Capsule().fill(Color.primary.opacity(0.07)))
+            }
+            HStack(spacing: 0) {
+                ForEach(ReadAloudController.speedPresets, id: \.self) { preset in
+                    let selected = abs(preset - speech.speed) < 0.05
+                    Button {
+                        speech.speed = preset
+                    } label: {
+                        Text(speedLabel(preset))
+                            .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                            .frame(maxWidth: .infinity, minHeight: 32)
+                            .background {
+                                if selected {
+                                    Capsule().fill(Color(uiColor: .systemBackground).opacity(0.9))
+                                        .shadow(color: .black.opacity(0.08), radius: 3, y: 1)
+                                }
+                            }
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(3)
+            .background(Capsule().fill(Color.primary.opacity(0.07)))
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.primary.opacity(0.05)))
+    }
+
+    private func stepButton(_ symbol: String, direction: Double, enabled: Bool) -> some View {
+        Button {
+            let next = ((speech.speed + direction * 0.1) * 10).rounded() / 10
+            speech.speed = min(max(next, ReadAloudController.speedRange.lowerBound), ReadAloudController.speedRange.upperBound)
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 42, height: 32)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.35)
+    }
+
+    private var timerValue: String {
         switch speech.sleepMode {
         case 0: return "关闭"
-        case -1: return "读完本章"
+        case -1: return "本章结束"
         default:
-            let minutes = speech.sleepRemaining / 60
-            let seconds = speech.sleepRemaining % 60
-            return String(format: "%d:%02d", minutes, seconds)
+            let minutes = (speech.sleepRemaining + 59) / 60
+            return "\(minutes) 分钟后"
         }
     }
 
-    private func voiceName(_ voice: AVSpeechSynthesisVoice) -> String {
-        let region: String
-        switch voice.language {
-        case "zh-CN": region = "普通话"
-        case "zh-TW": region = "台湾"
-        case "zh-HK": region = "粤语"
-        default: region = voice.language
+    private var settingsCard: some View {
+        VStack(spacing: 0) {
+            Menu {
+                Button { speech.setSleep(-1) } label: { check("本章结束", speech.sleepMode == -1) }
+                ForEach(ReadAloudController.sleepMinutes, id: \.self) { minutes in
+                    Button("\(minutes) 分钟") { speech.setSleep(minutes) }
+                }
+                Button { speech.setSleep(0) } label: { check("关闭", speech.sleepMode == 0) }
+            } label: {
+                settingRow("定时停止", value: timerValue, accessory: "chevron.up.chevron.down")
+            }
+            divider
+            Menu {
+                Button { speech.voiceID = "" } label: { check("系统默认", speech.voiceID.isEmpty) }
+                ForEach(groupedVoices, id: \.0) { group, items in
+                    Section(group) {
+                        ForEach(items) { item in
+                            Button { speech.voiceID = item.id } label: { check(item.title, item.id == speech.voiceID) }
+                        }
+                    }
+                }
+            } label: {
+                settingRow("语音源", value: ReadAloudController.voiceTitle(speech.voiceID), accessory: "chevron.up.chevron.down")
+            }
+            divider
+            Button { setPage(.dialogue) } label: {
+                settingRow("对白配音", value: speech.dialogueEnabled ? "已开启" : "关闭", accessory: "chevron.right")
+            }
+            .buttonStyle(.plain)
+            divider
+            Button { setPage(.highlight) } label: {
+                settingRow("高亮与屏幕", value: speech.highlightEnabled ? "朗读高亮" : "关闭", accessory: "chevron.right")
+            }
+            .buttonStyle(.plain)
+            divider
+            Button { setPage(.more) } label: {
+                settingRow("更多朗读设置", value: "", accessory: "chevron.right")
+            }
+            .buttonStyle(.plain)
         }
-        let quality = voice.quality == .premium ? " · 高级" : (voice.quality == .enhanced ? " · 增强" : "")
-        return "\(voice.name)（\(region)\(quality)）"
+        .padding(.horizontal, 14)
+        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.primary.opacity(0.05)))
     }
 
-    private func controlButton(_ icon: String, size: CGFloat, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: size))
-                .frame(width: 48, height: 48)
-                .contentShape(Circle())
+    private var groupedVoices: [(String, [ReadAloudController.VoiceOption])] {
+        var order: [String] = []
+        var map: [String: [ReadAloudController.VoiceOption]] = [:]
+        for item in ReadAloudController.voiceOptions {
+            if map[item.group] == nil { order.append(item.group) }
+            map[item.group, default: []].append(item)
+        }
+        return order.map { ($0, map[$0] ?? []) }
+    }
+
+    private var divider: some View {
+        Rectangle().fill(Color.secondary.opacity(0.18)).frame(height: 0.6)
+    }
+
+    private func settingRow(_ title: String, value: String, accessory: String) -> some View {
+        HStack(spacing: 8) {
+            Text(title).font(.system(size: 16)).foregroundStyle(Color.primary)
+            Spacer(minLength: 8)
+            Text(value).font(.system(size: 15)).foregroundStyle(.secondary).lineLimit(1)
+            Image(systemName: accessory)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+        }
+        .frame(minHeight: 50)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private func check(_ title: String, _ selected: Bool) -> some View {
+        if selected { Label(title, systemImage: "checkmark") } else { Text(title) }
+    }
+}
+
+/// 二级页的标题栏：返回箭头 + 居中标题
+private struct ReadAloudSubpageHeader: View {
+    let title: String
+    let onBack: () -> Void
+
+    var body: some View {
+        ZStack {
+            Text(title).font(.system(size: 16, weight: .semibold))
+            HStack {
+                Button(action: onBack) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 17, weight: .semibold))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Spacer()
+            }
+        }
+    }
+}
+
+private struct ReadAloudCard<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 0) { content() }
+            .font(.system(size: 16))
+            .padding(.horizontal, 14)
+            .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.primary.opacity(0.05)))
+    }
+}
+
+private func readAloudFootnote(_ text: String) -> some View {
+    Text(text)
+        .font(.system(size: 12))
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 6)
+        .padding(.top, -6)
+}
+
+/// 对白配音：引号里的对白换一种声音、音调来读，和旁白区分开（按引号识别，不需要联网）
+struct ReadAloudDialoguePage: View {
+    @ObservedObject var speech: ReadAloudController
+    let onBack: () -> Void
+
+    var body: some View {
+        VStack(spacing: 14) {
+            ReadAloudSubpageHeader(title: "对白配音", onBack: onBack)
+            ReadAloudCard {
+                Toggle("对白换声朗读", isOn: $speech.dialogueEnabled).frame(minHeight: 50)
+                if speech.dialogueEnabled {
+                    Rectangle().fill(Color.secondary.opacity(0.18)).frame(height: 0.6)
+                    HStack {
+                        Text("对白语音")
+                        Spacer()
+                        Menu {
+                            Button("与旁白相同") { speech.dialogueVoiceID = "" }
+                            ForEach(ReadAloudController.voiceOptions) { item in
+                                Button("\(item.title)（\(item.group)）") { speech.dialogueVoiceID = item.id }
+                            }
+                        } label: {
+                            Text(ReadAloudController.voiceTitle(speech.dialogueVoiceID, fallback: "与旁白相同"))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(minHeight: 50)
+                    Rectangle().fill(Color.secondary.opacity(0.18)).frame(height: 0.6)
+                    HStack {
+                        Text("对白音调")
+                        Slider(value: $speech.dialoguePitch, in: 0.7...1.5, step: 0.05)
+                        Text(String(format: "%.2f", speech.dialoguePitch))
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 44, alignment: .trailing)
+                    }
+                    .frame(minHeight: 50)
+                }
+            }
+            readAloudFootnote("「」“”『』和英文引号里的话按对白处理，其余是旁白。旁白用「语音源」里选的声音。")
+        }
+    }
+}
+
+/// 高亮与屏幕：正在读的段落改用高亮色文字（浅色、深色主题各一种颜色），以及朗读时保持亮屏
+struct ReadAloudHighlightPage: View {
+    @ObservedObject var speech: ReadAloudController
+    let onBack: () -> Void
+
+    var body: some View {
+        VStack(spacing: 14) {
+            ReadAloudSubpageHeader(title: "高亮与屏幕", onBack: onBack)
+            ReadAloudCard {
+                Toggle("朗读高亮", isOn: $speech.highlightEnabled).frame(minHeight: 50)
+                if speech.highlightEnabled {
+                    Rectangle().fill(Color.secondary.opacity(0.18)).frame(height: 0.6)
+                    ColorPicker("高亮颜色（浅色主题）", selection: colorBinding(\.lightHighlightHex,
+                                                                          fallback: ReadAloudController.defaultLightHighlight),
+                                supportsOpacity: false)
+                        .frame(minHeight: 50)
+                    Rectangle().fill(Color.secondary.opacity(0.18)).frame(height: 0.6)
+                    ColorPicker("高亮颜色（深色主题）", selection: colorBinding(\.darkHighlightHex,
+                                                                          fallback: ReadAloudController.defaultDarkHighlight),
+                                supportsOpacity: false)
+                        .frame(minHeight: 50)
+                }
+            }
+            readAloudFootnote("正在朗读的段落改用这个颜色的文字显示，翻页和滚动模式都一样。")
+            ReadAloudCard {
+                Toggle("朗读时保持屏幕常亮", isOn: $speech.wakeLock).frame(minHeight: 50)
+            }
+            readAloudFootnote("只防止自动锁屏；按电源键锁屏后朗读在后台继续。")
+        }
+    }
+
+    private func colorBinding(_ keyPath: ReferenceWritableKeyPath<ReadAloudController, String>, fallback: String) -> Binding<Color> {
+        Binding(
+            get: { Color(uiColor: UIColor(readAloudHex: speech[keyPath: keyPath]) ?? UIColor(readAloudHex: fallback) ?? .systemRed) },
+            set: { newValue in
+                let hex = UIColor(newValue).readAloudHex
+                speech[keyPath: keyPath] = hex.isEmpty ? fallback : hex
+            }
+        )
+    }
+}
+
+/// 更多朗读设置：段间停顿、自动读下一章、翻页跟随
+struct ReadAloudMorePage: View {
+    @ObservedObject var speech: ReadAloudController
+    let onBack: () -> Void
+
+    var body: some View {
+        VStack(spacing: 14) {
+            ReadAloudSubpageHeader(title: "更多朗读设置", onBack: onBack)
+            ReadAloudCard {
+                HStack {
+                    Text("段间停顿")
+                    Slider(value: $speech.paragraphPause, in: 0...1.5, step: 0.05)
+                    Text(String(format: "%.2f 秒", speech.paragraphPause))
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 62, alignment: .trailing)
+                }
+                .frame(minHeight: 50)
+                Rectangle().fill(Color.secondary.opacity(0.18)).frame(height: 0.6)
+                Toggle("读完自动读下一章", isOn: $speech.continuesChapters).frame(minHeight: 50)
+                Rectangle().fill(Color.secondary.opacity(0.18)).frame(height: 0.6)
+                Toggle("翻页跟随朗读", isOn: $speech.followsPage).frame(minHeight: 50)
+            }
+            readAloudFootnote("关闭翻页跟随后可以边听边自由翻看，正在读的段落仍会标色。锁屏上可以暂停、切换上一章和下一章。")
+        }
+    }
+}
+
+/// 段落进度：拖动松手后从那一段读起，两端是「章节开始」「章节结尾」
+struct ReadAloudScrubBar: View {
+    let index: Int
+    let count: Int
+    let enabled: Bool
+    let onSeek: (Int) -> Void
+    @State private var scrub: Double?
+
+    private var fraction: Double {
+        if let scrub { return scrub }
+        guard count > 1 else { return 0 }
+        return Double(min(max(index, 0), count - 1)) / Double(count - 1)
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            GeometryReader { proxy in
+                let knob: CGFloat = 36
+                let travel = max(proxy.size.width - knob, 1)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.12)).frame(height: 6)
+                    Capsule().fill(Color.primary).frame(width: knob / 2 + travel * fraction, height: 6)
+                    Capsule()
+                        .fill(Color.white)
+                        .frame(width: knob, height: 24)
+                        .shadow(color: .black.opacity(0.18), radius: 4, y: 1)
+                        .offset(x: travel * fraction)
+                }
+                .frame(height: proxy.size.height)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard enabled else { return }
+                        scrub = min(max(Double((value.location.x - knob / 2) / travel), 0), 1)
+                    }
+                    .onEnded { _ in
+                        guard enabled, let scrub, count > 1 else { self.scrub = nil; return }
+                        onSeek(Int((scrub * Double(count - 1)).rounded()))
+                        self.scrub = nil
+                    })
+            }
+            .frame(height: 28)
+            .opacity(enabled ? 1 : 0.45)
+            HStack {
+                Text("章节开始")
+                Spacer()
+                Text("章节结尾")
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+        }
+    }
+}
+
+// MARK: - 悬浮胶囊
+
+/// 阅读页上的朗读胶囊：转动的圆形封面（暂停时停住）、暂停 / 继续、停止、收起到屏幕边。
+/// 轻点封面打开朗读面板；整条可拖动，收起后只在屏幕边留一个小把手。
+struct ReadAloudCapsule: View {
+    @ObservedObject var vm: ReaderViewModel
+    @ObservedObject var speech: ReadAloudController
+    /// 阅读菜单显示中：胶囊抬到底栏上方
+    let barsVisible: Bool
+
+    @State private var offset = CGSize.zero
+    @State private var dragStart: CGSize?
+    @State private var lastDragEnded = Date.distantPast
+    @State private var dockedSide: Int?
+
+    private static let width: CGFloat = 200
+    private static let height: CGFloat = 62
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack {
+                if speech.isActive && !vm.showReadAloud && vm.selection == nil {
+                    if let side = dockedSide {
+                        handle(side)
+                            .position(CGPoint(x: side < 0 ? 22 : proxy.size.width - 22, y: centerY(in: proxy.size)))
+                            .transition(.move(edge: side < 0 ? .leading : .trailing).combined(with: .opacity))
+                    } else {
+                        capsule(in: proxy.size)
+                            .position(CGPoint(x: 16 + Self.width / 2 + offset.width, y: centerY(in: proxy.size)))
+                            .transition(.scale(scale: 0.9).combined(with: .opacity))
+                    }
+                }
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+        }
+        .animation(.spring(response: 0.36, dampingFraction: 0.86), value: barsVisible)
+        .animation(.spring(response: 0.36, dampingFraction: 0.86), value: speech.isActive)
+    }
+
+    private func restingY(in size: CGSize) -> CGFloat { size.height - 120 - Self.height / 2 }
+
+    private func centerY(in size: CGSize) -> CGFloat {
+        let y = restingY(in: size) + offset.height
+        guard barsVisible else { return y }
+        return min(y, size.height - 250 - Self.height / 2)
+    }
+
+    private func clamped(_ proposed: CGSize, in size: CGSize) -> CGSize {
+        let minX = 10 + Self.width / 2
+        let maxX = max(size.width - 10 - Self.width / 2, minX)
+        let minY = Self.height / 2 + 30
+        let maxY = max(size.height - Self.height / 2 - 20, minY)
+        let baseX = 16 + Self.width / 2
+        let baseY = restingY(in: size)
+        return CGSize(width: min(max(baseX + proposed.width, minX), maxX) - baseX,
+                      height: min(max(baseY + proposed.height, minY), maxY) - baseY)
+    }
+
+    private func nearestSide(in size: CGSize) -> Int { 16 + Self.width / 2 + offset.width < size.width / 2 ? -1 : 1 }
+
+    private func capsule(in size: CGSize) -> some View {
+        HStack(spacing: 8) {
+            Button { tap { vm.showReadAloud = true } } label: {
+                ReadAloudSpinningCover(isPlaying: speech.state == .playing) {
+                    ReadAloudCover(image: vm.coverImage, title: vm.book.title)
+                }
+                .frame(width: 52, height: 52)
+            }
+            .buttonStyle(.plain)
+            Button { tap { speech.togglePlay(with: vm) } } label: {
+                Image(systemName: speech.state == .playing ? "pause.fill" : "play.fill")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44, height: 44)
+                    .overlay(Circle().stroke(Color.secondary.opacity(0.4), lineWidth: 2))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            Button { tap { speech.stop() } } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 34, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Button {
+                tap {
+                    let side = nearestSide(in: size)
+                    withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) { dockedSide = side }
+                }
+            } label: {
+                Image(systemName: nearestSide(in: size) < 0 ? "chevron.left" : "chevron.right")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 30, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.leading, 5)
+        .padding(.trailing, 8)
+        .frame(width: Self.width, height: Self.height)
+        .glassPanel(in: Capsule())
+        .shadow(color: .black.opacity(0.16), radius: 14, y: 6)
+        .contentShape(Capsule())
+        .simultaneousGesture(DragGesture(minimumDistance: 6, coordinateSpace: .global)
+            .onChanged { value in
+                if dragStart == nil { dragStart = offset }
+                let start = dragStart ?? .zero
+                offset = clamped(CGSize(width: start.width + value.translation.width,
+                                        height: start.height + value.translation.height), in: size)
+            }
+            .onEnded { _ in
+                dragStart = nil
+                lastDragEnded = Date()
+            })
+    }
+
+    private func handle(_ side: Int) -> some View {
+        Button {
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) { dockedSide = nil }
+        } label: {
+            ZStack {
+                Color.clear
+                    .frame(width: 44, height: 56)
+                    .glassPanel(in: Capsule())
+                    .offset(x: side < 0 ? -22 : 22)
+                Image(systemName: side < 0 ? "chevron.right" : "chevron.left")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .offset(x: side < 0 ? -11 : 11)
+            }
+            .frame(width: 44, height: 56)
+            .clipped()
+            .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 刚拖完时的松手不当作轻点
+    private func tap(_ action: () -> Void) {
+        guard Date().timeIntervalSince(lastDragEnded) > 0.2 else { return }
+        action()
+    }
+}
+
+/// 书的封面；没有封面时用书名首字
+struct ReadAloudCover: View {
+    let image: UIImage?
+    let title: String
+
+    var body: some View {
+        if let image {
+            Image(uiImage: image).resizable().scaledToFill()
+        } else {
+            ZStack {
+                LinearGradient(colors: [Color(red: 0.42, green: 0.36, blue: 0.62), Color(red: 0.25, green: 0.22, blue: 0.4)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                Text(String(title.prefix(1)))
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundStyle(.white)
+            }
+        }
+    }
+}
+
+/// 圆形封面，朗读时像唱片一样慢慢转（十秒一圈），暂停时停在当前角度
+struct ReadAloudSpinningCover<Face: View>: View {
+    let isPlaying: Bool
+    @ViewBuilder var face: () -> Face
+    @State private var accumulated: Double = 0
+    @State private var startedAt = Date()
+    private let degreesPerSecond = 36.0
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isPlaying)) { context in
+            let angle = isPlaying ? accumulated + context.date.timeIntervalSince(startedAt) * degreesPerSecond : accumulated
+            disc.rotationEffect(.degrees(angle))
+        }
+        .onAppear { startedAt = Date() }
+        .onChange(of: isPlaying) { _, playing in
+            if playing {
+                startedAt = Date()
+            } else {
+                accumulated += Date().timeIntervalSince(startedAt) * degreesPerSecond
+            }
+        }
+    }
+
+    private var disc: some View {
+        GeometryReader { proxy in
+            let side = min(proxy.size.width, proxy.size.height)
+            face()
+                .frame(width: side, height: side)
+                .clipShape(Circle())
+                .overlay(Circle().stroke(Color.black.opacity(0.16), lineWidth: 1))
+                .overlay(
+                    Circle()
+                        .fill(.regularMaterial)
+                        .frame(width: side * 0.22, height: side * 0.22)
+                        .overlay(Circle().stroke(Color.black.opacity(0.14), lineWidth: 0.5))
+                )
+        }
+    }
+}
+
+/// 阅读菜单里的「听书」按钮：没在读时开始朗读（出现悬浮胶囊），正在读时打开朗读面板
+struct ReadAloudMenuButton: View {
+    @ObservedObject var vm: ReaderViewModel
+    @ObservedObject var speech: ReadAloudController
+
+    var body: some View {
+        Button {
+            vm.showMenu = false
+            if speech.isActive {
+                vm.showReadAloud = true
+            } else {
+                speech.start(with: vm)
+            }
+        } label: {
+            VStack(spacing: 5) {
+                Image(systemName: speech.isActive ? "waveform" : "speaker.wave.2")
+                    .font(.system(size: 19))
+                    .frame(width: 44, height: 26)
+                    .background {
+                        if speech.isActive { Capsule().fill(Color.primary.opacity(0.1)) }
+                    }
+                Text("听书").font(.caption)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }

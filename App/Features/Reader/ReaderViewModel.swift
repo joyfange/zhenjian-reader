@@ -91,7 +91,8 @@ final class ReaderViewModel: ObservableObject {
 
     init(book: Book) {
         self.book = book
-        isEPUB = book.format == "epub"
+        // Markdown 与漫画在导入时已转成 XHTML 章节，和 EPUB 走同一套排版
+        isEPUB = ["epub", "md", "cbz"].contains(book.format)
         contentRoot = BookStorage.contentDirectory(for: book.id)
         let loaded = BookStorage.loadChapters(for: book.id)
         if isEPUB {
@@ -202,7 +203,8 @@ final class ReaderViewModel: ObservableObject {
         let bookmarked = annotations.contains {
             $0.isBookmark && $0.chapterIndex == p.chapter && $0.offset >= range.location && $0.offset < max(pageEnd, range.location + 1)
         }
-        return PageContent(position: p, framesetter: layout.framesetter, range: range,
+        return PageContent(position: p, framesetter: speechFramesetter(for: p.chapter, layout: layout, page: range) ?? layout.framesetter,
+                           range: range,
                            backgroundImagePath: p.page == 0 ? layout.backgroundImagePath : nil,
                            chapterTitle: chapters[p.chapter].title,
                            pageLabel: "\(p.page + 1)/\(layout.pages.count)",
@@ -293,9 +295,6 @@ final class ReaderViewModel: ObservableObject {
         var result = resolvedRanges(chapter: chapter).map { annotation, range in
             PageHighlight(range: range, color: HighlightColors.color(annotation.colorIndex).withAlphaComponent(0.35),
                           underline: !annotation.note.isEmpty)
-        }
-        if let mark = speechMark, mark.chapter == chapter {
-            result.append(PageHighlight(range: mark.range, color: UIColor.systemGreen.withAlphaComponent(0.2), underline: false))
         }
         if let mark = searchMark, mark.chapter == chapter {
             result.append(PageHighlight(range: mark.range, color: UIColor.systemOrange.withAlphaComponent(0.45), underline: false))
@@ -469,6 +468,9 @@ final class ReaderViewModel: ObservableObject {
 
     // MARK: - 听书
 
+    /// 书的封面（听书胶囊、锁屏）
+    lazy var coverImage: UIImage? = BookStorage.coverURL(relativePath: book.coverPath).flatMap { UIImage(contentsOfFile: $0.path) }
+
     /// 当前页在章节排版文本里的起点
     var currentPageStart: (chapter: Int, offset: Int) {
         let pages = layout(for: position.chapter).pages
@@ -481,25 +483,69 @@ final class ReaderViewModel: ObservableObject {
         return layout(for: chapter).text.string as NSString
     }
 
-    /// 标出正在读的句子；读到别的页就翻过去
-    func followSpeech(chapter: Int, range: NSRange) {
+    /// 开始读一段：标色；跟随时若这段不在当前页就翻过去
+    func setSpeechMark(chapter: Int, range: NSRange, follow: Bool) {
         guard chapters.indices.contains(chapter) else { return }
         speechMark = (chapter, range)
+        speechCache = nil
+        if follow, showPage(containing: range.location, chapter: chapter) { return }
+        decorationToken += 1
+    }
+
+    /// 朗读进度走到下一页时翻页
+    func followSpeech(chapter: Int, offset: Int) {
+        guard chapters.indices.contains(chapter) else { return }
+        _ = showPage(containing: offset, chapter: chapter)
+    }
+
+    /// 需要翻页时翻过去并返回 true
+    private func showPage(containing offset: Int, chapter: Int) -> Bool {
         let pages = layout(for: chapter).pages
-        let target = pages.lastIndex(where: { $0.location <= range.location }) ?? 0
-        if chapter != position.chapter || target != position.page {
-            if selection != nil { selection = nil }
-            didShow(PagePosition(chapter: chapter, page: target))
-            reloadToken += 1
-        } else {
-            decorationToken += 1
-        }
+        let target = pages.lastIndex(where: { $0.location <= offset }) ?? 0
+        guard chapter != position.chapter || target != position.page else { return false }
+        if selection != nil { selection = nil }
+        didShow(PagePosition(chapter: chapter, page: target))
+        reloadToken += 1
+        return true
     }
 
     func clearSpeechMark() {
         guard speechMark != nil else { return }
         speechMark = nil
+        speechCache = nil
         decorationToken += 1
+    }
+
+    /// 高亮开关或颜色改了
+    func speechStyleChanged() {
+        speechCache = nil
+        decorationToken += 1
+    }
+
+    private struct SpeechCache {
+        let text: NSAttributedString
+        let range: NSRange
+        let color: UIColor
+        let framesetter: CTFramesetter
+    }
+
+    private var speechCache: SpeechCache?
+
+    /// 正在读的段落改用高亮色：给这一章做一份改了文字颜色的排版（字形位置与原排版完全相同）
+    private func speechFramesetter(for chapter: Int, layout: ChapterLayout, page: NSRange) -> CTFramesetter? {
+        guard let mark = speechMark, mark.chapter == chapter,
+              mark.range.location < NSMaxRange(page), NSMaxRange(mark.range) > page.location,
+              NSMaxRange(mark.range) <= layout.text.length,
+              let color = speech.highlightColor(dark: style.palette.isDark) else { return nil }
+        if let cache = speechCache, cache.text === layout.text, cache.range == mark.range, cache.color == color {
+            return cache.framesetter
+        }
+        let copy = NSMutableAttributedString(attributedString: layout.text)
+        copy.addAttribute(.foregroundColor, value: color, range: mark.range)
+        copy.addAttribute(NSAttributedString.Key(kCTForegroundColorAttributeName as String), value: color.cgColor, range: mark.range)
+        let framesetter = CTFramesetterCreateWithAttributedString(copy as CFAttributedString)
+        speechCache = SpeechCache(text: layout.text, range: mark.range, color: color, framesetter: framesetter)
+        return framesetter
     }
 
     // MARK: - 全文搜索

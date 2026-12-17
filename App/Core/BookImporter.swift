@@ -5,12 +5,14 @@ enum BookImportError: LocalizedError {
     case unsupported(String)
     case unreadable
     case empty
+    case locked
 
     var errorDescription: String? {
         switch self {
         case .unsupported(let ext): return "暂不支持 .\(ext) 格式"
         case .unreadable: return "无法识别文件编码"
         case .empty: return "文件内容为空"
+        case .locked: return "PDF 有密码保护，暂时无法打开"
         }
     }
 }
@@ -28,7 +30,10 @@ struct PreparedBook: Sendable {
 
 enum BookImporter {
     static let textExtensions: Set<String> = ["txt", "text", ""]
-    static let supportedExtensions: Set<String> = ["txt", "text", "", "epub"]
+    static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd"]
+    static let comicExtensions: Set<String> = ["cbz", "zip"]
+    static let supportedExtensions: Set<String> = textExtensions.union(markdownExtensions).union(comicExtensions)
+        .union(["epub", "pdf"])
 
     /// 在后台读取并解析文件（拷贝、解压、分章），不碰数据库
     static func prepare(_ url: URL) async throws -> PreparedBook {
@@ -56,6 +61,16 @@ enum BookImporter {
         let (fileTitle, fileAuthor) = parseName(url.deletingPathExtension().lastPathComponent)
         if ext == "epub" {
             return try prepareEPUB(at: local, fileTitle: fileTitle, fileAuthor: fileAuthor)
+        }
+        if ext == "pdf" {
+            return try ExtraFormatImporter.preparePDF(at: local, fileTitle: fileTitle, fileAuthor: fileAuthor)
+        }
+        if comicExtensions.contains(ext) {
+            return try ExtraFormatImporter.prepareComic(at: local, fileTitle: fileTitle, fileAuthor: fileAuthor)
+        }
+        if markdownExtensions.contains(ext) {
+            return try ExtraFormatImporter.prepareMarkdown(data: try Data(contentsOf: local), fileTitle: fileTitle,
+                                                           fileAuthor: fileAuthor)
         }
 
         let data = try Data(contentsOf: local)

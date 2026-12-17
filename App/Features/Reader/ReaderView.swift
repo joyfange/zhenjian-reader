@@ -47,8 +47,18 @@ struct ReaderView: View {
                 }
                 ReaderMenu(vm: vm, settings: settings, systemDark: systemDark) { close() }
                     .allowsHitTesting(vm.showMenu)
-                ReadAloudMiniBar(vm: vm, speech: vm.speech)
-                    .opacity(vm.showMenu || vm.selection != nil ? 0 : 1)
+                ReadAloudCapsule(vm: vm, speech: vm.speech, barsVisible: vm.showMenu)
+                if vm.showReadAloud {
+                    Color.black.opacity(0.001)
+                        .ignoresSafeArea()
+                        .onTapGesture { vm.showReadAloud = false }
+                    VStack {
+                        Spacer()
+                        ReadAloudPanel(vm: vm, speech: vm.speech) { vm.showReadAloud = false }
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .environment(\.colorScheme, palette.isDark ? .dark : .light)
+                }
                 if vm.selection != nil {
                     VStack {
                         Spacer()
@@ -60,6 +70,7 @@ struct ReaderView: View {
             }
             .animation(.easeOut(duration: 0.2), value: vm.selection)
             .animation(.easeOut(duration: 0.22), value: vm.showMenu)
+            .animation(.spring(response: 0.34, dampingFraction: 0.88), value: vm.showReadAloud)
             .onAppear { vm.configure(geometry: geometry, style: style) }
             .onChange(of: geometry) { _, newValue in
                 vm.configure(geometry: newValue, style: style)
@@ -76,6 +87,7 @@ struct ReaderView: View {
         .persistentSystemOverlays(.hidden)
         .onAppear {
             vm.attach(modelContext)
+            vm.speech.screenBaseline = { [settings] in settings.keepScreenOn }
             applyScreenSettings()
         }
         .onDisappear {
@@ -85,11 +97,6 @@ struct ReaderView: View {
         .onChange(of: settings.keepScreenOn) { _, _ in applyScreenSettings() }
         .onChange(of: settings.useSystemBrightness) { _, _ in applyScreenSettings() }
         .onChange(of: settings.brightness) { _, _ in applyScreenSettings() }
-        .sheet(isPresented: $vm.showReadAloud) {
-            ReadAloudSheet(vm: vm, speech: vm.speech)
-                .presentationDetents([.height(440), .large])
-                .glassSheetBackground()
-        }
         .sheet(isPresented: $vm.showSearch) {
             BookSearchView(vm: vm)
                 .presentationDetents([.medium, .large])
@@ -115,7 +122,7 @@ struct ReaderView: View {
     private var screen: UIScreen? { BookOpener.keyWindow()?.windowScene?.screen }
 
     private func applyScreenSettings() {
-        UIApplication.shared.isIdleTimerDisabled = settings.keepScreenOn
+        UIApplication.shared.isIdleTimerDisabled = settings.keepScreenOn || (vm.speech.isActive && vm.speech.wakeLock)
         guard let screen else { return }
         if settings.useSystemBrightness {
             if let original = originalBrightness {
@@ -266,10 +273,7 @@ struct ReaderMenu: View {
                     vm.showMenu = false
                     vm.showSearch = true
                 }
-                menuButton("听书", icon: "headphones") {
-                    vm.showMenu = false
-                    vm.showReadAloud = true
-                }
+                ReadAloudMenuButton(vm: vm, speech: vm.speech)
                 menuButton(isDark ? "日间" : "夜间", icon: isDark ? "sun.max" : "moon") {
                     settings.toggleNight(systemDark: systemDark)
                 }
@@ -624,56 +628,5 @@ struct BookSearchView: View {
         return Text(snippet[..<range.lowerBound])
             + Text(snippet[range]).foregroundColor(.orange).bold()
             + Text(snippet[range.upperBound...])
-    }
-}
-
-/// 听书时右下角的小控制条：暂停 / 继续，点文字打开听书面板
-struct ReadAloudMiniBar: View {
-    @ObservedObject var vm: ReaderViewModel
-    @ObservedObject var speech: ReadAloudController
-
-    var body: some View {
-        if speech.state != .idle {
-            VStack {
-                Spacer()
-                HStack {
-                    Spacer()
-                    HStack(spacing: 10) {
-                        Button {
-                            speech.togglePlay(with: vm)
-                        } label: {
-                            Image(systemName: speech.state == .playing ? "pause.fill" : "play.fill")
-                                .font(.system(size: 15, weight: .semibold))
-                                .frame(width: 30, height: 30)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        Button {
-                            vm.showReadAloud = true
-                        } label: {
-                            Image(systemName: "headphones")
-                                .font(.system(size: 15))
-                                .frame(width: 30, height: 30)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        Button {
-                            speech.stop()
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 13, weight: .semibold))
-                                .frame(width: 30, height: 30)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .glassPanel(in: Capsule(), interactive: true)
-                    .padding(.trailing, 16)
-                    .padding(.bottom, 36)
-                }
-            }
-        }
     }
 }

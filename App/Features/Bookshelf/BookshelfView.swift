@@ -58,8 +58,8 @@ struct BookshelfView: View {
     }
 
     static var importTypes: [UTType] {
-        var types: [UTType] = [.plainText, .text, .epub]
-        for ext in ["txt", "epub"] {
+        var types: [UTType] = [.plainText, .text, .epub, .pdf, .zip]
+        for ext in ["txt", "epub", "md", "markdown", "cbz"] {
             if let type = UTType(filenameExtension: ext), !types.contains(type) { types.append(type) }
         }
         return types
@@ -72,7 +72,7 @@ struct BookshelfView: View {
                     ContentUnavailableView {
                         Label("书架空空", systemImage: "books.vertical")
                     } description: {
-                        Text("从「文件」导入 TXT 或 EPUB，开始阅读")
+                        Text("从「文件」导入 TXT、EPUB、PDF、Markdown 或漫画 CBZ，开始阅读")
                     } actions: {
                         Button("导入书籍") { presentImporter() }
                             .glassProminentButtonStyle()
@@ -109,7 +109,11 @@ struct BookshelfView: View {
             }
         }
         .fullScreenCover(item: $openBook) { book in
-            ReaderView(book: book, settings: settings) { closeReader() }
+            if book.format == "pdf" {
+                PDFReaderView(book: book, settings: settings) { closeReader() }
+            } else {
+                ReaderView(book: book, settings: settings) { closeReader() }
+            }
         }
         .onOpenURL { url in importFiles([url]) }
         .alert("导入失败", isPresented: Binding(
@@ -391,14 +395,23 @@ struct ContinueReadingCard: View {
 private struct FormatTag: View {
     let format: String
 
+    private var label: (String, Color) {
+        switch format {
+        case "epub": return ("EPUB", .blue)
+        case "pdf": return ("PDF", .red)
+        case "md": return ("MD", .purple)
+        case "cbz": return ("漫画", .orange)
+        default: return ("TXT", .green)
+        }
+    }
+
     var body: some View {
-        let isEPUB = format == "epub"
-        Text(isEPUB ? "EPUB" : "TXT")
+        Text(label.0)
             .font(.caption2.weight(.semibold))
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .foregroundStyle(isEPUB ? Color.blue : Color.green)
-            .background((isEPUB ? Color.blue : Color.green).opacity(0.14), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .foregroundStyle(label.1)
+            .background(label.1.opacity(0.14), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
     }
 }
 

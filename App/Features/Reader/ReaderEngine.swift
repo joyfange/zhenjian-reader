@@ -165,6 +165,59 @@ final class CoreTextPageView: UIView {
         return index
     }
 
+    /// 视图坐标里一点落在哪张插图上（返回图片文件路径）
+    func imagePath(at point: CGPoint) -> String? {
+        guard let framesetter, range.length > 0 else { return nil }
+        let path = CGPath(rect: bounds, transform: nil)
+        let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: range.location, length: range.length), path, nil)
+        guard let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else { return nil }
+        var origins = [CGPoint](repeating: .zero, count: lines.count)
+        CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
+        let flipped = CGPoint(x: point.x, y: bounds.height - point.y)
+        let imageKey = NSAttributedString.Key.readerImagePath.rawValue
+        for (index, line) in lines.enumerated() {
+            guard let runs = CTLineGetGlyphRuns(line) as? [CTRun] else { continue }
+            for run in runs {
+                let attributes = CTRunGetAttributes(run) as NSDictionary
+                guard let imagePath = attributes[imageKey] as? String else { continue }
+                var ascent: CGFloat = 0
+                var descent: CGFloat = 0
+                let width = CGFloat(CTRunGetTypographicBounds(run, CFRange(location: 0, length: 0), &ascent, &descent, nil))
+                let x = origins[index].x + CTLineGetOffsetForStringIndex(line, CTRunGetStringRange(run).location, nil)
+                let rect = CGRect(x: x, y: origins[index].y - descent, width: width, height: ascent + descent)
+                // 小图标、装饰花纹不放大
+                guard rect.width >= 40, rect.height >= 40 else { continue }
+                if rect.insetBy(dx: -6, dy: -6).contains(flipped) { return imagePath }
+            }
+        }
+        return nil
+    }
+
+    /// 插图在视图坐标里的位置（打开大图时从这里放大）
+    func imageRect(for imagePath: String) -> CGRect? {
+        guard let framesetter, range.length > 0 else { return nil }
+        let path = CGPath(rect: bounds, transform: nil)
+        let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: range.location, length: range.length), path, nil)
+        guard let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else { return nil }
+        var origins = [CGPoint](repeating: .zero, count: lines.count)
+        CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
+        let imageKey = NSAttributedString.Key.readerImagePath.rawValue
+        for (index, line) in lines.enumerated() {
+            guard let runs = CTLineGetGlyphRuns(line) as? [CTRun] else { continue }
+            for run in runs {
+                let attributes = CTRunGetAttributes(run) as NSDictionary
+                guard attributes[imageKey] as? String == imagePath else { continue }
+                var ascent: CGFloat = 0
+                var descent: CGFloat = 0
+                let width = CGFloat(CTRunGetTypographicBounds(run, CFRange(location: 0, length: 0), &ascent, &descent, nil))
+                let x = origins[index].x + CTLineGetOffsetForStringIndex(line, CTRunGetStringRange(run).location, nil)
+                let bottom = origins[index].y - descent
+                return CGRect(x: x, y: bounds.height - bottom - (ascent + descent), width: width, height: ascent + descent)
+            }
+        }
+        return nil
+    }
+
     private func drawImages(in frame: CTFrame, context: CGContext) {
         guard let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else { return }
         var origins = [CGPoint](repeating: .zero, count: lines.count)

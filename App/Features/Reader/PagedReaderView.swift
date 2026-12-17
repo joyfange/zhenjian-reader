@@ -106,6 +106,18 @@ class ReaderPagerController: UIViewController {
             vm.clearMarks()
             return
         }
+        // 点在插图上（中间区域）打开大图；左右两侧仍用来翻页
+        let tapX = recognizer.location(in: view).x
+        let middle = tapX > view.bounds.width * 0.3 && tapX < view.bounds.width * 0.7
+        if middle, let hit = hitPage(at: recognizer.location(in: view)) {
+            let local = hit.textView.convert(recognizer.location(in: view), from: view)
+            if let path = hit.textView.imagePath(at: local), let image = UIImage(contentsOfFile: path) {
+                let origin = hit.textView.imageRect(for: path).map { hit.textView.convert($0, to: nil) }
+                let preview = ImagePreviewController(image: image, sourceRect: origin)
+                present(preview, animated: false)
+                return
+            }
+        }
         if let target = stringIndex(at: recognizer.location(in: view)),
            let annotation = vm.annotation(at: target.index, chapter: target.chapter) {
             vm.select(annotation, chapter: target.chapter)
