@@ -66,6 +66,10 @@ final class ReaderViewModel: ObservableObject {
     @Published var showTOC = false
     @Published var showSettings = false
     @Published var showSearch = false
+    @Published var showReadAloud = false
+    let speech = ReadAloudController()
+    /// 听书正在读的句子
+    private var speechMark: (chapter: Int, range: NSRange)?
     /// 高亮、书签变化或选中变化时递增：只重画当前可见页
     @Published private(set) var decorationToken = 0
     @Published var selection: TextSelection? {
@@ -290,6 +294,9 @@ final class ReaderViewModel: ObservableObject {
             PageHighlight(range: range, color: HighlightColors.color(annotation.colorIndex).withAlphaComponent(0.35),
                           underline: !annotation.note.isEmpty)
         }
+        if let mark = speechMark, mark.chapter == chapter {
+            result.append(PageHighlight(range: mark.range, color: UIColor.systemGreen.withAlphaComponent(0.2), underline: false))
+        }
         if let mark = searchMark, mark.chapter == chapter {
             result.append(PageHighlight(range: mark.range, color: UIColor.systemOrange.withAlphaComponent(0.45), underline: false))
         }
@@ -458,6 +465,41 @@ final class ReaderViewModel: ObservableObject {
             offset = range.location
         }
         jump(toChapter: annotation.chapterIndex, offset: offset)
+    }
+
+    // MARK: - 听书
+
+    /// 当前页在章节排版文本里的起点
+    var currentPageStart: (chapter: Int, offset: Int) {
+        let pages = layout(for: position.chapter).pages
+        let offset = position.page < pages.count ? pages[position.page].location : 0
+        return (position.chapter, offset)
+    }
+
+    func speechText(chapter: Int) -> NSString {
+        guard chapters.indices.contains(chapter) else { return "" }
+        return layout(for: chapter).text.string as NSString
+    }
+
+    /// 标出正在读的句子；读到别的页就翻过去
+    func followSpeech(chapter: Int, range: NSRange) {
+        guard chapters.indices.contains(chapter) else { return }
+        speechMark = (chapter, range)
+        let pages = layout(for: chapter).pages
+        let target = pages.lastIndex(where: { $0.location <= range.location }) ?? 0
+        if chapter != position.chapter || target != position.page {
+            if selection != nil { selection = nil }
+            didShow(PagePosition(chapter: chapter, page: target))
+            reloadToken += 1
+        } else {
+            decorationToken += 1
+        }
+    }
+
+    func clearSpeechMark() {
+        guard speechMark != nil else { return }
+        speechMark = nil
+        decorationToken += 1
     }
 
     // MARK: - 全文搜索

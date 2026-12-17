@@ -276,8 +276,9 @@ enum PageDecorationPainter {
             // 跨页的块：在页首 / 页尾敞开，不画那一侧的边
             let openTop = decoration.start < pageRange.location
             let openBottom = decoration.end > pageEnd
-            let top = openTop ? bounds.maxY : min(extent.top + decoration.paddingTop + decoration.edges[0].width, bounds.maxY)
-            let bottom = openBottom ? bounds.minY : max(extent.bottom - decoration.paddingBottom - decoration.edges[2].width, bounds.minY)
+            // 上下内边距与边框已由占位行排进版面，盒子就是这些行的范围
+            let top = openTop ? bounds.maxY : min(extent.top, bounds.maxY)
+            let bottom = openBottom ? bounds.minY : max(extent.bottom, bounds.minY)
             let left = min(max(decoration.left, 0), bounds.width - 4)
             let right = max(min(bounds.width - decoration.right, bounds.width), left + 4)
             guard top > bottom else { continue }
@@ -293,7 +294,11 @@ enum PageDecorationPainter {
             draw(decoration, in: item.rect, openTop: item.openTop, openBottom: item.openBottom, context: context)
         }
 
-        for (box, rect) in inlineRects {
+        for (box, raw) in inlineRects {
+            // 色块不超出正文区，避免在页首被裁成半截
+            var rect = raw
+            if rect.maxY > bounds.maxY { rect.origin.y = bounds.maxY - rect.height }
+            if rect.minY < bounds.minY { rect.origin.y = bounds.minY }
             context.setFillColor(box.color.cgColor)
             context.addPath(UIBezierPath(roundedRect: rect, cornerRadius: box.radius).cgPath)
             context.fillPath()

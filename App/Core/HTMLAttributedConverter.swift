@@ -33,6 +33,9 @@ final class BlockDecoration: NSObject {
     let right: CGFloat
     let paddingTop: CGFloat
     let paddingBottom: CGFloat
+    /// 上下内边距加边框：排版时用占位行预留这段高度
+    var insetTop: CGFloat { paddingTop + (edges[0].isVisible ? edges[0].width : 0) }
+    var insetBottom: CGFloat { paddingBottom + (edges[2].isVisible ? edges[2].width : 0) }
     /// 在整章富文本里的范围（转换结束时确定）
     var start = 0
     var end = Int.max
@@ -197,6 +200,8 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
     private var paragraphStart = 0
     /// 上一段由 <br> 断开：本段紧接上一行，不缩进、不加段前距
     private var continuesLine = false
+    /// 刚插入盒子顶部占位：下一段不再加段前距（已算在占位里）
+    private var suppressSpacingBefore = false
     private var decorations: [BlockDecoration] = []
 
     private static let blockTags: Set<String> = [
@@ -319,6 +324,12 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         if let decoration = frames.last?.decoration {
             decoration.start = output.length
             decorations.append(decoration)
+            // 盒子的上内边距与上边框占一行的高度，保证在页首也不会被裁掉
+            if decoration.insetTop > 0.5 {
+                appendSpacer(height: decoration.insetTop, spacingBefore: frames.last?.style.marginTop ?? 0,
+                             spacingAfter: 0, stack: frames.compactMap(\.decoration))
+                suppressSpacingBefore = true
+            }
         }
         switch tag {
         case "br":
@@ -358,6 +369,12 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         }
         guard hiddenDepth == 0, bodySeen else { return }
         if frame.isBlock { breakParagraph() }
+        if let decoration = frame.decoration, decoration.insetBottom > 0.5 {
+            // 下内边距与下边框：把上一段的段后距移到占位行后面
+            let after = zeroSpacingOfLastParagraph()
+            appendSpacer(height: decoration.insetBottom, spacingBefore: 0, spacingAfter: after,
+                         stack: frames.compactMap(\.decoration) + [decoration])
+        }
         frame.decoration?.end = output.length
         if (frame.element.tag == "ol" || frame.element.tag == "ul"), !listCounters.isEmpty { listCounters.removeLast() }
     }
@@ -495,6 +512,13 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         }
         let resolvedSize = result.fontSize
         if result.hasBox {
+            // 有边框或背景的块：内边距由占位行负责，段前段后距只算外边距
+            if let value = declarations["margin-top"] {
+                result.marginTop = max(0, length(value, fontSize: resolvedSize, reference: nil) ?? 0)
+            }
+            if let value = declarations["margin-bottom"] {
+                result.marginBottom = max(0, length(value, fontSize: resolvedSize, reference: nil) ?? 0)
+            }
             func padding(_ key: String) -> CGFloat {
                 declarations[key].flatMap { length($0, fontSize: resolvedSize, reference: width) }.map { min(max($0, 0), width * 0.2) } ?? 0
             }
@@ -691,7 +715,7 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         if tail > 0 {
             paragraph.tailIndent = -tail
         }
-        if continuesLine {
+        if continuesLine || suppressSpacingBefore {
             paragraph.paragraphSpacingBefore = 0
         }
         if frames.contains(where: { $0.element.tag == "pre" }), paragraph.alignment == .justified {
@@ -735,6 +759,7 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         output.append(NSAttributedString(string: value, attributes: attributes(for: computed)))
         atParagraphStart = false
         continuesLine = false
+        suppressSpacingBefore = false
     }
 
     /// 把 <br> 前面的内容收成一段：段后距清零，并插入段落结束符
@@ -761,6 +786,59 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         paragraphStart = output.length
         continuesLine = true
         atParagraphStart = true
+    }
+
+    /// 盒子上下的占位行：只有高度，带上所在盒子的装饰，使背景与边框在排版里有位置
+    private func appendSpacer(height: CGFloat, spacingBefore: CGFloat, spacingAfter: CGFloat, stack: [BlockDecoration]) {
+        breakParagraph()
+        let lineHeight = min(max(height, 1), baseSize * 3)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.paragraphSpacingBefore = min(max(spacingBefore, 0), baseSize * 3)
+        paragraph.paragraphSpacing = min(max(spacingAfter, 0), baseSize * 3)
+        paragraph.minimumLineHeight = lineHeight
+        paragraph.maximumLineHeight = lineHeight
+        paragraph.lineSpacing = 0
+        var attrs: [NSAttributedString.Key: Any] = [
+            .paragraphStyle: paragraph,
+            .font: UIFont.systemFont(ofSize: 1),
+        ]
+        if !stack.isEmpty { attrs[.readerBlockDecorations] = stack as NSArray }
+        var spacerAttrs = attrs
+        if let delegate = ImageRun.delegate(width: 1, height: lineHeight) {
+            spacerAttrs[NSAttributedString.Key(kCTRunDelegateAttributeName as String)] = delegate
+        }
+        output.append(NSAttributedString(string: "\u{FFFC}", attributes: spacerAttrs))
+        output.append(NSAttributedString(string: "\n", attributes: attrs))
+        atParagraphStart = true
+        paragraphStart = output.length
+    }
+
+    /// 把最后一段的段后距清零，返回原来的值
+    private func zeroSpacingOfLastParagraph() -> CGFloat {
+        guard output.length > 0 else { return 0 }
+        let text = output.string as NSString
+        var end = output.length
+        if text.character(at: end - 1) == 0x0A { end -= 1 }
+        guard end > 0 else { return 0 }
+        let previousBreak = text.rangeOfCharacter(from: CharacterSet(charactersIn: "\n"), options: .backwards,
+                                                  range: NSRange(location: 0, length: end))
+        let start = previousBreak.location == NSNotFound ? 0 : NSMaxRange(previousBreak)
+        let range = NSRange(location: start, length: output.length - start)
+        guard range.length > 0 else { return 0 }
+        var spacing: CGFloat = 0
+        var replacements: [(NSRange, NSParagraphStyle)] = []
+        output.enumerateAttribute(.paragraphStyle, in: range) { value, subrange, _ in
+            if let style = value as? NSParagraphStyle {
+                spacing = max(spacing, style.paragraphSpacing)
+                replacements.append((subrange, style))
+            }
+        }
+        for (subrange, style) in replacements {
+            guard let copy = style.mutableCopy() as? NSMutableParagraphStyle else { continue }
+            copy.paragraphSpacing = 0
+            output.addAttribute(.paragraphStyle, value: copy, range: subrange)
+        }
+        return spacing
     }
 
     private func breakParagraph() {
@@ -795,6 +873,7 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         imageCount += 1
         lastImage = (url.path, NSRange(location: start, length: 1))
         atParagraphStart = false
+        suppressSpacingBefore = false
         if !inline { breakParagraph() }
     }
 
@@ -878,6 +957,7 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         }
         output.append(NSAttributedString(string: "\u{FFFC}", attributes: attrs))
         atParagraphStart = false
+        suppressSpacingBefore = false
         breakParagraph()
     }
 

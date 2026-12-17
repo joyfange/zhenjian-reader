@@ -47,6 +47,8 @@ struct ReaderView: View {
                 }
                 ReaderMenu(vm: vm, settings: settings, systemDark: systemDark) { close() }
                     .allowsHitTesting(vm.showMenu)
+                ReadAloudMiniBar(vm: vm, speech: vm.speech)
+                    .opacity(vm.showMenu || vm.selection != nil ? 0 : 1)
                 if vm.selection != nil {
                     VStack {
                         Spacer()
@@ -76,10 +78,18 @@ struct ReaderView: View {
             vm.attach(modelContext)
             applyScreenSettings()
         }
-        .onDisappear { restoreScreenSettings() }
+        .onDisappear {
+            vm.speech.stop()
+            restoreScreenSettings()
+        }
         .onChange(of: settings.keepScreenOn) { _, _ in applyScreenSettings() }
         .onChange(of: settings.useSystemBrightness) { _, _ in applyScreenSettings() }
         .onChange(of: settings.brightness) { _, _ in applyScreenSettings() }
+        .sheet(isPresented: $vm.showReadAloud) {
+            ReadAloudSheet(vm: vm, speech: vm.speech)
+                .presentationDetents([.height(440), .large])
+                .glassSheetBackground()
+        }
         .sheet(isPresented: $vm.showSearch) {
             BookSearchView(vm: vm)
                 .presentationDetents([.medium, .large])
@@ -255,6 +265,10 @@ struct ReaderMenu: View {
                 menuButton("搜索", icon: "magnifyingglass") {
                     vm.showMenu = false
                     vm.showSearch = true
+                }
+                menuButton("听书", icon: "headphones") {
+                    vm.showMenu = false
+                    vm.showReadAloud = true
                 }
                 menuButton(isDark ? "日间" : "夜间", icon: isDark ? "sun.max" : "moon") {
                     settings.toggleNight(systemDark: systemDark)
@@ -610,5 +624,56 @@ struct BookSearchView: View {
         return Text(snippet[..<range.lowerBound])
             + Text(snippet[range]).foregroundColor(.orange).bold()
             + Text(snippet[range.upperBound...])
+    }
+}
+
+/// 听书时右下角的小控制条：暂停 / 继续，点文字打开听书面板
+struct ReadAloudMiniBar: View {
+    @ObservedObject var vm: ReaderViewModel
+    @ObservedObject var speech: ReadAloudController
+
+    var body: some View {
+        if speech.state != .idle {
+            VStack {
+                Spacer()
+                HStack {
+                    Spacer()
+                    HStack(spacing: 10) {
+                        Button {
+                            speech.togglePlay(with: vm)
+                        } label: {
+                            Image(systemName: speech.state == .playing ? "pause.fill" : "play.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                                .frame(width: 30, height: 30)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        Button {
+                            vm.showReadAloud = true
+                        } label: {
+                            Image(systemName: "headphones")
+                                .font(.system(size: 15))
+                                .frame(width: 30, height: 30)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        Button {
+                            speech.stop()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 13, weight: .semibold))
+                                .frame(width: 30, height: 30)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .glassPanel(in: Capsule(), interactive: true)
+                    .padding(.trailing, 16)
+                    .padding(.bottom, 36)
+                }
+            }
+        }
     }
 }
