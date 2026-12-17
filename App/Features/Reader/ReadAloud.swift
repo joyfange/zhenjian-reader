@@ -11,6 +11,9 @@ import MediaPlayer
 final class ReadAloudController: NSObject, ObservableObject {
     enum State { case idle, playing, paused }
 
+    /// 全局唯一：退出阅读页、切到后台、锁屏都继续读（参考 legado），书架底部显示迷你播放条
+    static let shared = ReadAloudController()
+
     static let speedPresets: [Double] = [0.8, 1.0, 1.2, 1.5, 2.0]
     static let speedRange: ClosedRange<Double> = 0.5...2.0
     static let sleepMinutes = [15, 30, 45, 60, 90]
@@ -58,7 +61,12 @@ final class ReadAloudController: NSObject, ObservableObject {
     var screenBaseline: () -> Bool = { false }
 
     private let synthesizer = AVSpeechSynthesizer()
-    private weak var vm: ReaderViewModel?
+    /// 正在朗读的那本书的阅读模型；朗读期间强引用，退出阅读页也不释放，停止后放开
+    private(set) var vm: ReaderViewModel?
+    /// 阅读页是否在屏幕上（「朗读时常亮」只在阅读页生效）
+    private var readerVisible = false
+    /// 每段语音的编号（不用对象地址，免得取消回调晚到时认错新排进去的语音）
+    private var nextToken = 0
     private var segments: [NSRange] = []
     /// 下一个要交给系统的段落
     private var nextIndex = 0
@@ -75,14 +83,14 @@ final class ReadAloudController: NSObject, ObservableObject {
         let isLast: Bool
     }
 
-    private var pending: [ObjectIdentifier: Item] = [:]
+    private var pending: [Int: Item] = [:]
     private var current: Item?
     private var timer: Timer?
     private var remoteReady = false
     private var observersReady = false
     private var resumeAfterInterruption = false
 
-    override init() {
+    private override init() {
         let defaults = UserDefaults.standard
         let storedSpeed = defaults.double(forKey: Keys.speed)
         speed = storedSpeed > 0 ? min(max(storedSpeed, Self.speedRange.lowerBound), Self.speedRange.upperBound) : 1.0
@@ -107,6 +115,21 @@ final class ReadAloudController: NSObject, ObservableObject {
     }
 
     var isActive: Bool { state != .idle }
+
+    /// 打开阅读页时：这本书正在后台朗读就沿用同一个阅读模型，页面直接停在读到的地方
+    func readerModel(for book: Book) -> ReaderViewModel? {
+        guard isActive, let vm, vm.book.id == book.id else { return nil }
+        return vm
+    }
+
+    func setReaderVisible(_ visible: Bool) {
+        readerVisible = visible
+        applyIdleTimer()
+    }
+
+    var bookTitle: String { vm?.book.title ?? "" }
+    var bookID: UUID? { vm?.book.id }
+    var coverImage: UIImage? { vm?.coverImage }
 
     var chapterTitle: String {
         guard let vm else { return "" }
@@ -158,12 +181,28 @@ final class ReadAloudController: NSObject, ObservableObject {
 
     /// 从当前页开头开始读
     func start(with vm: ReaderViewModel) {
+        if let old = self.vm, old !== vm { old.clearSpeechMark() }
         self.vm = vm
         resetQueue()
         vm.clearSpeechMark()
         let start = vm.currentPageStart
         load(chapter: start.chapter)
         nextIndex = segments.firstIndex { NSMaxRange($0) > start.offset } ?? segments.count
+        // 本页第一段是从上一页接过来的：只读本页这一半，不从上一页末尾读起（参考 legado「从本页开始读」）
+        if nextIndex < segments.count, segments[nextIndex].location < start.offset {
+            let paragraph = segments[nextIndex]
+            let text = vm.speechText(chapter: start.chapter)
+            var location = start.offset
+            let end = NSMaxRange(paragraph)
+            while location < end, Self.isSkippable(text.character(at: location)) { location += 1 }
+            let rest = NSRange(location: location, length: end - location)
+            if rest.length > 0,
+               text.substring(with: rest).unicodeScalars.contains(where: { CharacterSet.alphanumerics.contains($0) }) {
+                segments[nextIndex] = rest
+            } else {
+                nextIndex += 1
+            }
+        }
         begin()
     }
 
@@ -208,6 +247,7 @@ final class ReadAloudController: NSObject, ObservableObject {
         sleepMode = 0
         sleepRemaining = 0
         vm?.clearSpeechMark()
+        vm = nil
         applyIdleTimer()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -326,13 +366,15 @@ final class ReadAloudController: NSObject, ObservableObject {
             let spoken = text.substring(with: part.0)
                 .replacingOccurrences(of: "\u{FFFC}", with: " ")
                 .replacingOccurrences(of: "\u{2028}", with: " ")
-            let utterance = AVSpeechUtterance(string: spoken)
+            let utterance = TokenUtterance(string: spoken)
+            nextToken += 1
+            utterance.token = nextToken
             utterance.rate = rate
             utterance.voice = part.1 ? dialogue : narrator
             utterance.pitchMultiplier = part.1 ? Float(min(max(dialoguePitch, 0.5), 2.0)) : 1.0
             let isLast = offset == parts.count - 1
             utterance.postUtteranceDelay = isLast ? paragraphPause : 0
-            pending[ObjectIdentifier(utterance)] = Item(chapter: chapter, segment: index, segmentCount: segments.count,
+            pending[utterance.token] = Item(chapter: chapter, segment: index, segmentCount: segments.count,
                                                         segmentRange: range, base: part.0.location,
                                                         isFirst: offset == 0, isLast: isLast)
             synthesizer.speak(utterance)
@@ -445,7 +487,7 @@ final class ReadAloudController: NSObject, ObservableObject {
 
     // MARK: 回调
 
-    fileprivate func didStart(_ id: ObjectIdentifier) {
+    fileprivate func didStart(_ id: Int) {
         guard let item = pending[id] else { return }
         current = item
         guard item.isFirst else { return }
@@ -460,12 +502,12 @@ final class ReadAloudController: NSObject, ObservableObject {
         updateNowPlaying()
     }
 
-    fileprivate func willSpeak(_ id: ObjectIdentifier, location: Int) {
+    fileprivate func willSpeak(_ id: Int, location: Int) {
         guard followsPage, let item = pending[id] else { return }
         vm?.followSpeech(chapter: item.chapter, offset: item.base + location)
     }
 
-    fileprivate func didFinish(_ id: ObjectIdentifier) {
+    fileprivate func didFinish(_ id: Int) {
         guard let item = pending.removeValue(forKey: id) else { return }
         if item.isLast { queuedSegments = max(queuedSegments - 1, 0) }
         if state == .playing { enqueue() }
@@ -480,6 +522,7 @@ final class ReadAloudController: NSObject, ObservableObject {
     }
 
     private func applyIdleTimer() {
+        guard readerVisible else { return }
         UIApplication.shared.isIdleTimerDisabled = (isActive && wakeLock) || screenBaseline()
     }
 
@@ -564,26 +607,31 @@ final class ReadAloudController: NSObject, ObservableObject {
     }
 }
 
+/// 带编号的语音
+final class TokenUtterance: AVSpeechUtterance {
+    var token = 0
+}
+
 extension ReadAloudController: AVSpeechSynthesizerDelegate {
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
-        let id = ObjectIdentifier(utterance)
+        guard let id = (utterance as? TokenUtterance)?.token else { return }
         Task { @MainActor in self.didStart(id) }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, willSpeakRangeOfSpeechString characterRange: NSRange,
                                        utterance: AVSpeechUtterance) {
-        let id = ObjectIdentifier(utterance)
+        guard let id = (utterance as? TokenUtterance)?.token else { return }
         let location = characterRange.location
         Task { @MainActor in self.willSpeak(id, location: location) }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        let id = ObjectIdentifier(utterance)
+        guard let id = (utterance as? TokenUtterance)?.token else { return }
         Task { @MainActor in self.didFinish(id) }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        let id = ObjectIdentifier(utterance)
+        guard let id = (utterance as? TokenUtterance)?.token else { return }
         Task { @MainActor in self.didFinish(id) }
     }
 }
@@ -1390,5 +1438,80 @@ struct ReadAloudFollowPrompt: View {
         }
         .frame(maxWidth: .infinity)
         .animation(.easeOut(duration: 0.2), value: visible)
+    }
+}
+
+/// 书架底部的迷你播放条（参考 legado）：退出阅读页后继续朗读时显示；点按回到那本书
+struct ReadAloudMiniBar: View {
+    @ObservedObject var speech: ReadAloudController
+    let onOpen: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button(action: onOpen) {
+                HStack(spacing: 10) {
+                    Group {
+                        if let cover = speech.coverImage {
+                            Image(uiImage: cover).resizable().scaledToFill()
+                        } else {
+                            Image(systemName: "book.closed.fill")
+                                .font(.system(size: 16))
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .background(Color.secondary.opacity(0.15))
+                        }
+                    }
+                    .frame(width: 36, height: 48)
+                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(speech.bookTitle)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        Text(speech.chapterTitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Button {
+                if speech.state == .playing { speech.pause() } else { speech.resume() }
+            } label: {
+                Image(systemName: speech.state == .playing ? "pause.fill" : "play.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Button {
+                speech.skipChapter(forward: true)
+            } label: {
+                Image(systemName: "forward.end.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 36, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!speech.canSkip(forward: true))
+            Button {
+                speech.stop()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 32, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 6)
+        .padding(.vertical, 6)
+        .glassPanel(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+        .padding(.horizontal, 14)
     }
 }

@@ -67,7 +67,7 @@ final class ReaderViewModel: ObservableObject {
     @Published var showSettings = false
     @Published var showSearch = false
     @Published var showReadAloud = false
-    let speech = ReadAloudController()
+    var speech: ReadAloudController { .shared }
     /// 听书正在读的句子
     private var speechMark: (chapter: Int, range: NSRange)?
     /// 高亮、书签变化或选中变化时递增：只重画当前可见页
@@ -517,7 +517,7 @@ final class ReaderViewModel: ObservableObject {
 
     /// 页面变了（翻页、滚动、目录跳转）：朗读位置不在这一页就暂停跟读，在就恢复
     private func noteSpeechFollow(at page: PagePosition) {
-        guard speech.isActive, let spot = speechSpot else {
+        guard speech.isActive, speech.vm === self, let spot = speechSpot else {
             if speechFollowSuspended { speechFollowSuspended = false }
             return
         }
@@ -540,6 +540,13 @@ final class ReaderViewModel: ObservableObject {
         isSpeechJumping = false
         reloadToken += 1
         return true
+    }
+
+    /// 重新打开阅读页（沿用后台朗读的模型时）：收起菜单、面板与选择
+    func prepareForDisplay() {
+        if showMenu { showMenu = false }
+        if showReadAloud { showReadAloud = false }
+        if selection != nil { selection = nil }
     }
 
     func clearSpeechMark() {

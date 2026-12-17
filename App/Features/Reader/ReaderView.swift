@@ -13,7 +13,8 @@ struct ReaderView: View {
     init(book: Book, settings: ReaderSettings, onClose: @escaping () -> Void) {
         self.settings = settings
         self.onClose = onClose
-        _vm = StateObject(wrappedValue: ReaderViewModel(book: book))
+        // 这本书正在后台朗读：沿用那个模型，打开就停在读到的位置
+        _vm = StateObject(wrappedValue: ReadAloudController.shared.readerModel(for: book) ?? ReaderViewModel(book: book))
     }
 
     private var systemDark: Bool { colorScheme == .dark }
@@ -89,11 +90,16 @@ struct ReaderView: View {
         .persistentSystemOverlays(.hidden)
         .onAppear {
             vm.attach(modelContext)
+            vm.prepareForDisplay()
+            // 后台在读另一本书：打开这本时停掉，免得两本书的朗读控制混在一起
+            if vm.speech.isActive, vm.speech.vm !== vm { vm.speech.stop() }
             vm.speech.screenBaseline = { [settings] in settings.keepScreenOn }
+            vm.speech.setReaderVisible(true)
             applyScreenSettings()
         }
         .onDisappear {
-            vm.speech.stop()
+            // 退出阅读页不停止朗读（书架底部有迷你播放条，锁屏也能控制）
+            vm.speech.setReaderVisible(false)
             restoreScreenSettings()
         }
         .onReceive(NotificationCenter.default.publisher(for: BookCloser.willClose)) { _ in

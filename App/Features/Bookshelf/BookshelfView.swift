@@ -38,6 +38,7 @@ struct BookshelfView: View {
     @State private var errorMessage: String?
     @State private var searchText = ""
     @State private var isImporting = false
+    @ObservedObject private var speech = ReadAloudController.shared
 
     private var filter: ShelfFilter { ShelfFilter(rawValue: filterRaw) ?? .all }
 
@@ -82,6 +83,14 @@ struct BookshelfView: View {
                 }
             }
             .navigationTitle("书架")
+            .overlay(alignment: .bottom) {
+                if speech.isActive, openBook == nil {
+                    ReadAloudMiniBar(speech: speech) { openSpeakingBook() }
+                        .padding(.bottom, Self.miniBarBottom)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(.easeOut(duration: 0.22), value: speech.isActive)
             .overlay {
                 if isImporting {
                     ProgressView("正在导入…")
@@ -236,6 +245,20 @@ struct BookshelfView: View {
         }
     }
 
+    /// iOS 26 的搜索框在底部，迷你播放条放在它上面
+    private static var miniBarBottom: CGFloat {
+        if #available(iOS 26, *) { return 64 }
+        return 10
+    }
+
+    private func openSpeakingBook() {
+        guard let id = speech.bookID, let book = books.first(where: { $0.id == id }) else {
+            speech.stop()
+            return
+        }
+        open(book)
+    }
+
     private func closeReader() {
         var transaction = Transaction()
         transaction.disablesAnimations = true
@@ -271,6 +294,7 @@ struct BookshelfView: View {
     }
 
     private func delete(_ book: Book) {
+        if speech.bookID == book.id { speech.stop() }
         BookTransitionCenter.shared.forget(book.id)
         ShelfInfoCache.forget(book.id)
         BookStorage.delete(id: book.id)
