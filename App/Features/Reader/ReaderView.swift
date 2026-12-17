@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ReaderView: View {
     @Environment(\.dismiss) private var dismiss
@@ -25,12 +26,10 @@ struct ReaderView: View {
                         .id(settings.pageTurn)
                         .ignoresSafeArea()
                 }
-                if vm.showMenu {
-                    ReaderMenu(vm: vm, settings: settings) { dismiss() }
-                        .transition(.opacity)
-                }
+                ReaderMenu(vm: vm, settings: settings) { dismiss() }
+                    .allowsHitTesting(vm.showMenu)
             }
-            .animation(.easeInOut(duration: 0.2), value: vm.showMenu)
+            .animation(.easeOut(duration: 0.22), value: vm.showMenu)
             .onAppear { vm.configure(geometry: geometry, style: settings.layoutStyle) }
             .onChange(of: geometry) { _, newValue in
                 vm.configure(geometry: newValue, style: settings.layoutStyle)
@@ -39,6 +38,9 @@ struct ReaderView: View {
                 vm.configure(geometry: geometry, style: newValue)
             }
         }
+        .background { InteractivePopEnabler().frame(width: 0, height: 0) }
+        .toolbar(.hidden, for: .navigationBar)
+        .navigationBarBackButtonHidden(true)
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         .sheet(isPresented: $vm.showTOC) {
@@ -51,6 +53,59 @@ struct ReaderView: View {
     }
 }
 
+/// 隐藏导航栏后系统会关闭边缘返回手势，这里重新打开；离开阅读页时恢复
+struct InteractivePopEnabler: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) { controller.enable() }
+    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) { controller.restore() }
+
+    final class Controller: UIViewController {
+        private weak var gesture: UIGestureRecognizer?
+        private var savedDelegate: UIGestureRecognizerDelegate?
+        private var didReplaceDelegate = false
+        private var disabledContentPop = false
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            enable()
+        }
+
+        func enable() {
+            guard let navigationController, navigationController.viewControllers.count > 1,
+                  let popGesture = navigationController.interactivePopGestureRecognizer else { return }
+            if !didReplaceDelegate {
+                savedDelegate = popGesture.delegate
+                popGesture.delegate = nil
+                didReplaceDelegate = true
+            }
+            popGesture.isEnabled = true
+            gesture = popGesture
+            #if compiler(>=6.2)
+            // iOS 26 的整屏右滑返回会和向后翻页冲突，阅读页只保留左边缘返回
+            if #available(iOS 26.0, *), let contentPop = navigationController.interactiveContentPopGestureRecognizer,
+               contentPop.isEnabled {
+                contentPop.isEnabled = false
+                disabledContentPop = true
+            }
+            #endif
+        }
+
+        func restore() {
+            if didReplaceDelegate, let gesture {
+                gesture.delegate = savedDelegate
+            }
+            #if compiler(>=6.2)
+            if disabledContentPop, #available(iOS 26.0, *) {
+                navigationController?.interactiveContentPopGestureRecognizer?.isEnabled = true
+            }
+            #endif
+            savedDelegate = nil
+            didReplaceDelegate = false
+            disabledContentPop = false
+        }
+    }
+}
+
 struct ReaderMenu: View {
     @ObservedObject var vm: ReaderViewModel
     @ObservedObject var settings: ReaderSettings
@@ -58,70 +113,107 @@ struct ReaderMenu: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 4) {
-                Button(action: onClose) {
-                    Image(systemName: "chevron.left")
-                        .font(.title3.weight(.semibold))
-                        .frame(width: 44, height: 44)
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(vm.book.title).font(.headline).lineLimit(1)
-                    Text(vm.currentChapterTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer()
+            if vm.showMenu {
+                topBar
+                    .transition(.move(edge: .top).combined(with: .opacity))
             }
-            .padding(.horizontal, 8)
-            .padding(.bottom, 6)
-            .background(.ultraThinMaterial)
-
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture { vm.showMenu = false }
-
-            VStack(spacing: 16) {
-                HStack {
-                    Button("上一章") { vm.jump(toChapter: vm.position.chapter - 1) }
-                        .disabled(vm.position.chapter == 0)
-                    Spacer()
-                    Text(String(format: "%.1f%%", vm.progress(of: vm.position) * 100))
-                        .font(.footnote.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("下一章") { vm.jump(toChapter: vm.position.chapter + 1) }
-                        .disabled(vm.position.chapter >= vm.chapters.count - 1)
-                }
-                HStack {
-                    menuButton("目录", icon: "list.bullet") {
-                        vm.showMenu = false
-                        vm.showTOC = true
-                    }
-                    menuButton(settings.theme == .night ? "日间" : "夜间",
-                               icon: settings.theme == .night ? "sun.max" : "moon") {
-                        settings.toggleNight()
-                    }
-                    menuButton("设置", icon: "textformat.size") {
-                        vm.showMenu = false
-                        vm.showSettings = true
-                    }
-                }
+            if vm.showMenu {
+                bottomPanel
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 14)
-            .padding(.bottom, 8)
-            .background(.ultraThinMaterial)
         }
         .environment(\.colorScheme, settings.theme.isDark ? .dark : .light)
     }
 
+    private var topBar: some View {
+        GlassGroup(spacing: 10) {
+            HStack(spacing: 10) {
+                Button(action: onClose) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 17, weight: .semibold))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .glassPanel(in: Circle(), interactive: true)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(vm.book.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(vm.currentChapterTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                .padding(.horizontal, 16)
+                .frame(height: 44)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .glassPanel(in: Capsule())
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 6)
+    }
+
+    private var bottomPanel: some View {
+        VStack(spacing: 14) {
+            HStack(spacing: 12) {
+                Button {
+                    vm.jump(toChapter: vm.position.chapter - 1)
+                } label: {
+                    Image(systemName: "backward.end.fill").frame(width: 36, height: 30)
+                }
+                .disabled(vm.position.chapter == 0)
+
+                VStack(spacing: 2) {
+                    Text("\(vm.position.chapter + 1) / \(vm.chapters.count) 章")
+                        .font(.footnote.weight(.medium).monospacedDigit())
+                    Text(String(format: "全书 %.1f%%", vm.progress(of: vm.position) * 100))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+
+                Button {
+                    vm.jump(toChapter: vm.position.chapter + 1)
+                } label: {
+                    Image(systemName: "forward.end.fill").frame(width: 36, height: 30)
+                }
+                .disabled(vm.position.chapter >= vm.chapters.count - 1)
+            }
+            .buttonStyle(.plain)
+
+            HStack {
+                menuButton("目录", icon: "list.bullet") {
+                    vm.showMenu = false
+                    vm.showTOC = true
+                }
+                menuButton(settings.theme.isDark ? "日间" : "夜间",
+                           icon: settings.theme.isDark ? "sun.max" : "moon") {
+                    settings.toggleNight()
+                }
+                menuButton("设置", icon: "textformat.size") {
+                    vm.showMenu = false
+                    vm.showSettings = true
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 16)
+        .glassPanel(in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+    }
+
     private func menuButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 4) {
-                Image(systemName: icon).font(.title3)
+            VStack(spacing: 5) {
+                Image(systemName: icon).font(.system(size: 19))
                 Text(title).font(.caption)
             }
             .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
         }
-        .foregroundStyle(.primary)
+        .buttonStyle(.plain)
     }
 }
 

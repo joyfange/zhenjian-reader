@@ -13,13 +13,13 @@ struct PagedReaderView: UIViewControllerRepresentable {
         let controller: UIPageViewController
         switch style {
         case .curl:
-            controller = UIPageViewController(
+            controller = ReaderPageController(
                 transitionStyle: .pageCurl,
                 navigationOrientation: .horizontal,
                 options: [.spineLocation: NSNumber(value: UIPageViewController.SpineLocation.min.rawValue)])
             controller.isDoubleSided = false
         case .slide:
-            controller = UIPageViewController(transitionStyle: .scroll, navigationOrientation: .horizontal, options: nil)
+            controller = ReaderPageController(transitionStyle: .scroll, navigationOrientation: .horizontal, options: nil)
         }
         controller.dataSource = context.coordinator
         controller.delegate = context.coordinator
@@ -112,6 +112,21 @@ struct PagedReaderView: UIViewControllerRepresentable {
     }
 }
 
+/// 让翻页手势给系统左边缘返回手势让路，实现 legado 式「边缘右滑退出」
+final class ReaderPageController: UIPageViewController {
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard let popGesture = navigationController?.interactivePopGestureRecognizer else { return }
+        var recognizers = gestureRecognizers
+        for subview in view.subviews {
+            if let scrollView = subview as? UIScrollView { recognizers.append(scrollView.panGestureRecognizer) }
+        }
+        for recognizer in recognizers where recognizer is UIPanGestureRecognizer {
+            recognizer.require(toFail: popGesture)
+        }
+    }
+}
+
 /// 单页：顶部章节名、CoreText 正文、底部时间电量与页码
 final class PageContentViewController: UIViewController {
     let content: PageContent
@@ -139,7 +154,7 @@ final class PageContentViewController: UIViewController {
         let frame = geometry.textFrame
 
         let textView = CoreTextPageView(frame: frame)
-        textView.text = content.text
+        textView.framesetter = content.framesetter
         textView.range = content.range
         view.addSubview(textView)
 

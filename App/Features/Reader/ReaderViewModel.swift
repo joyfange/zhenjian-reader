@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import CoreText
 
 struct PagePosition: Equatable, Hashable {
     var chapter: Int
@@ -8,12 +9,13 @@ struct PagePosition: Equatable, Hashable {
 
 struct ChapterLayout {
     let text: NSAttributedString
+    let framesetter: CTFramesetter
     let pages: [NSRange]
 }
 
 struct PageContent {
     let position: PagePosition
-    let text: NSAttributedString
+    let framesetter: CTFramesetter
     let range: NSRange
     let chapterTitle: String
     let pageLabel: String
@@ -37,13 +39,24 @@ final class ReaderViewModel: ObservableObject {
     private(set) var style: LayoutStyle = .default
     private var cache: [Int: ChapterLayout] = [:]
 
+    private let isEPUB: Bool
+    private let contentRoot: URL
+
     init(book: Book) {
         self.book = book
-        let text = BookStorage.loadText(for: book.id)
-        let ns = text as NSString
-        source = ns
-        let loaded = BookStorage.loadChapters(for: book.id).filter { NSMaxRange(NSRange(location: $0.start, length: $0.length)) <= ns.length }
-        chapters = loaded.isEmpty ? [Chapter(title: book.title, start: 0, length: ns.length)] : loaded
+        isEPUB = book.format == "epub"
+        contentRoot = BookStorage.contentDirectory(for: book.id)
+        let loaded = BookStorage.loadChapters(for: book.id)
+        if isEPUB {
+            source = ""
+            let valid = loaded.filter { $0.href != nil }
+            chapters = valid.isEmpty ? [Chapter(title: book.title, start: 0, length: 0, href: nil)] : valid
+        } else {
+            let ns = BookStorage.loadText(for: book.id) as NSString
+            source = ns
+            let valid = loaded.filter { $0.start >= 0 && $0.length >= 0 && NSMaxRange(NSRange(location: $0.start, length: $0.length)) <= ns.length }
+            chapters = valid.isEmpty ? [Chapter(title: book.title, start: 0, length: ns.length)] : valid
+        }
     }
 
     var currentChapterTitle: String { chapters[position.chapter].title }
@@ -77,9 +90,21 @@ final class ReaderViewModel: ObservableObject {
     func layout(for index: Int) -> ChapterLayout {
         if let cached = cache[index] { return cached }
         let chapter = chapters[index]
-        let raw = source.substring(with: NSRange(location: chapter.start, length: chapter.length))
-        let text = ChapterTypesetter.make(title: chapter.title, raw: raw, style: style)
-        let layout = ChapterLayout(text: text, pages: Paginator.paginate(text, size: geometry.textFrame.size))
+        let text: NSAttributedString
+        if isEPUB {
+            if let href = chapter.href {
+                text = HTMLAttributedConverter.convert(fileURL: contentRoot.appending(path: href), style: style,
+                                                       maxImageSize: geometry.textFrame.size)
+            } else {
+                text = ChapterTypesetter.make(title: chapter.title, raw: "无法读取本章内容", style: style)
+            }
+        } else {
+            let raw = source.substring(with: NSRange(location: chapter.start, length: chapter.length))
+            text = ChapterTypesetter.make(title: chapter.title, raw: raw, style: style)
+        }
+        let framesetter = CTFramesetterCreateWithAttributedString(text as CFAttributedString)
+        let pages = Paginator.paginate(framesetter, length: text.length, size: geometry.textFrame.size)
+        let layout = ChapterLayout(text: text, framesetter: framesetter, pages: pages)
         if cache.count > 6 {
             cache = cache.filter { abs($0.key - index) <= 2 }
         }
@@ -116,7 +141,7 @@ final class ReaderViewModel: ObservableObject {
     func content(for p: PagePosition) -> PageContent {
         let layout = layout(for: p.chapter)
         let range = p.page < layout.pages.count ? layout.pages[p.page] : NSRange(location: 0, length: 0)
-        return PageContent(position: p, text: layout.text, range: range,
+        return PageContent(position: p, framesetter: layout.framesetter, range: range,
                            chapterTitle: chapters[p.chapter].title,
                            pageLabel: "\(p.page + 1)/\(layout.pages.count)",
                            progress: progress(of: p))

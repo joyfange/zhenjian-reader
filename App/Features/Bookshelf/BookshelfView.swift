@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import SwiftData
 import UniformTypeIdentifiers
 
@@ -21,7 +22,7 @@ struct BookshelfView: View {
     }
 
     static var importTypes: [UTType] {
-        var types: [UTType] = [.plainText, .text]
+        var types: [UTType] = [.plainText, .text, .epub]
         if let txt = UTType(filenameExtension: "txt") { types.append(txt) }
         return types
     }
@@ -33,10 +34,10 @@ struct BookshelfView: View {
                     ContentUnavailableView {
                         Label("书架空空", systemImage: "books.vertical")
                     } description: {
-                        Text("从「文件」导入 TXT 小说，开始阅读")
+                        Text("从「文件」导入 TXT 或 EPUB，开始阅读")
                     } actions: {
                         Button("导入书籍") { importing = true }
-                            .buttonStyle(.borderedProminent)
+                            .glassProminentButtonStyle()
                     }
                 } else if gridMode {
                     gridView
@@ -45,6 +46,9 @@ struct BookshelfView: View {
                 }
             }
             .navigationTitle("书架")
+            .navigationDestination(item: $openBook) { book in
+                ReaderView(book: book, settings: settings)
+            }
             .searchable(text: $searchText, prompt: "搜索书架")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -70,9 +74,6 @@ struct BookshelfView: View {
             }
         }
         .onOpenURL { url in importFiles([url]) }
-        .fullScreenCover(item: $openBook) { book in
-            ReaderView(book: book, settings: settings)
-        }
         .alert("导入失败", isPresented: Binding(
             get: { errorMessage != nil },
             set: { if !$0 { errorMessage = nil } })) {
@@ -148,7 +149,7 @@ struct BookGridCell: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            BookCoverView(title: book.title, author: book.author)
+            BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
                 .aspectRatio(0.72, contentMode: .fit)
             Text(book.title)
                 .font(.subheadline)
@@ -166,7 +167,7 @@ struct BookListRow: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            BookCoverView(title: book.title, author: book.author)
+            BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
                 .frame(width: 50, height: 70)
             VStack(alignment: .leading, spacing: 4) {
                 Text(book.title).font(.headline).lineLimit(1)
@@ -188,10 +189,11 @@ struct BookListRow: View {
     }
 }
 
-/// 没有封面时按书名生成的渐变封面
+/// 书籍封面：有图用图，没有时按书名生成渐变封面
 struct BookCoverView: View {
     let title: String
     let author: String
+    var coverPath: String? = nil
 
     static let palettes: [[Color]] = [
         [Color(red: 0.36, green: 0.27, blue: 0.55), Color(red: 0.58, green: 0.42, blue: 0.70)],
@@ -202,10 +204,29 @@ struct BookCoverView: View {
         [Color(red: 0.42, green: 0.32, blue: 0.22), Color(red: 0.68, green: 0.54, blue: 0.38)],
     ]
 
+    private var coverImage: UIImage? {
+        guard let url = BookStorage.coverURL(relativePath: coverPath) else { return nil }
+        return ReaderImageCache.image(at: url.path)
+    }
+
     var body: some View {
+        Group {
+            if let image = coverImage {
+                Color.clear
+                    .overlay(Image(uiImage: image).resizable().scaledToFill())
+                    .clipped()
+            } else {
+                generated
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .shadow(color: .black.opacity(0.18), radius: 4, x: 0, y: 3)
+    }
+
+    private var generated: some View {
         let seed = title.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xFFFF }
         let colors = Self.palettes[seed % Self.palettes.count]
-        ZStack(alignment: .topLeading) {
+        return ZStack(alignment: .topLeading) {
             LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
             Rectangle()
                 .fill(Color.white.opacity(0.18))
@@ -227,7 +248,5 @@ struct BookCoverView: View {
             }
             .padding(EdgeInsets(top: 12, leading: 13, bottom: 10, trailing: 8))
         }
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .shadow(color: .black.opacity(0.18), radius: 4, x: 0, y: 3)
     }
 }

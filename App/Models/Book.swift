@@ -17,6 +17,8 @@ final class Book {
     var chapterCount: Int
     var currentChapterTitle: String
     var fileSize: Int
+    /// 封面图片路径，相对 Books 目录
+    var coverPath: String?
 
     init(id: UUID = UUID(), title: String, author: String, format: String, chapterCount: Int, fileSize: Int) {
         self.id = id
@@ -31,6 +33,7 @@ final class Book {
         self.chapterCount = chapterCount
         self.currentChapterTitle = ""
         self.fileSize = fileSize
+        self.coverPath = nil
     }
 
     var progressLabel: String {
@@ -43,4 +46,6 @@ struct Chapter: Codable, Hashable {
     var title: String
     var start: Int
     var length: Int
+    /// EPUB 章节文件，相对书籍解压目录
+    var href: String? = nil
 }
