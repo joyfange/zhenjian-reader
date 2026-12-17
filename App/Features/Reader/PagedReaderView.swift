@@ -300,7 +300,7 @@ final class CoverPager: ReaderPagerController, UIGestureRecognizerDelegate {
         guard let incoming, let current else { return }
         isAnimating = true
         let width = self.width
-        let moving = incoming.forward ? current.view : incoming.page.view
+        let moving: UIView = incoming.forward ? current.view : incoming.page.view
         let targetX: CGFloat
         if incoming.forward {
             targetX = commit ? -width : 0
