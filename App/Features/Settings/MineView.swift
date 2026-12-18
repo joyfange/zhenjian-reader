@@ -6,11 +6,8 @@ struct MineView: View {
     @EnvironmentObject private var settings: ReaderSettings
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var rules = ReplaceRuleStore.shared
-    @ObservedObject private var stats = ReadingStatsStore.shared
     @AppStorage(AppAppearance.key) private var appearanceRaw = 0
     @AppStorage(WebDAVConfig.autoKey) private var autoBackup = false
-    @Query private var books: [Book]
-    @Query private var annotations: [Annotation]
 
     @State private var showReaderSettings = false
     @State private var storage = 0
@@ -18,62 +15,49 @@ struct MineView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    header
-                    appCard
-                    overviewCard
+            ScrollView(showsIndicators: false) {
+                // 参照 legado-ios「我的」：大标题 + 分组标题 + 每项一条独立的圆角玻璃长条，项间距 8
+                VStack(alignment: .leading, spacing: 24) {
+                    Text("我的")
+                        .font(.largeTitle.bold())
+                        .padding(.top, 12)
+                        .padding(.bottom, -10)
                     section("阅读") {
-                        actionRow("阅读设置", icon: "textformat.size", tint: .orange, detail: "字体、排版、主题") {
-                            showReaderSettings = true
-                        }
-                        menuRow("界面外观", icon: "circle.lefthalf.filled", tint: .indigo,
+                        actionRow("阅读设置", icon: "textformat.size") { showReaderSettings = true }
+                        menuRow("界面外观", icon: "circle.lefthalf.filled",
                                 value: AppAppearance(rawValue: appearanceRaw)?.title ?? "跟随系统") {
                             Picker("界面外观", selection: $appearanceRaw) {
                                 ForEach(AppAppearance.allCases) { Text($0.title).tag($0.rawValue) }
                             }
                         }
-                        menuRow("繁简转换", icon: "character.book.closed", tint: .teal,
-                                value: settings.chineseConversion.title, last: true) {
+                        menuRow("繁简转换", icon: "character.book.closed", value: settings.chineseConversion.title) {
                             Picker("繁简转换", selection: $settings.chineseConversion) {
                                 ForEach(ChineseConversion.allCases) { Text($0.title).tag($0) }
                             }
                         }
                     }
                     section("规则") {
-                        linkRow("替换净化", icon: "wand.and.stars", tint: .purple,
-                                detail: rules.isEnabled ? "\(rules.rules.filter(\.isEnabled).count) 条启用" : "已关闭", last: true) {
+                        linkRow("替换净化", icon: "text.badge.checkmark",
+                                value: rules.isEnabled ? "\(rules.rules.filter(\.isEnabled).count) 条启用" : "已关闭") {
                             ReplaceRulesView(bookTitle: nil)
                         }
                     }
-                    section("书籍与数据") {
-                        linkRow("局域网传书", icon: "wifi", tint: .blue, detail: "电脑拖书进来") { WiFiTransferView() }
-                        linkRow("备份与恢复", icon: "externaldrive.badge.icloud", tint: .cyan,
-                                detail: autoBackup ? "每天自动" : "文件、WebDAV") { BackupView() }
-                        infoRow("书籍占用", icon: "internaldrive", tint: .gray,
-                                value: ByteCountFormatter.string(fromByteCount: Int64(storage), countStyle: .file))
-                        actionRow("清除临时文件", icon: "trash", tint: .red, detail: nil, last: true) { clearCache() }
+                    section("文件与存储") {
+                        linkRow("局域网传书", icon: "wifi", value: nil) { WiFiTransferView() }
+                        linkRow("备份与恢复", icon: "externaldrive.badge.icloud", value: autoBackup ? "每天自动" : nil) { BackupView() }
+                        settingRow("书籍占用", icon: "internaldrive",
+                                   value: ByteCountFormatter.string(fromByteCount: Int64(storage), countStyle: .file), chevron: false)
+                        actionRow("清除临时文件", icon: "trash") { clearCache() }
                     }
                     section("关于") {
-                        linkRow("关于枕间阅读", icon: "info.circle", tint: .blue, detail: AboutView.version) { AboutView() }
-                        linkRow("开源许可", icon: "doc.text", tint: .green, detail: nil, last: true) { AcknowledgementsView() }
+                        linkRow("关于枕间阅读", icon: "info.circle", value: AboutView.version) { AboutView() }
+                        linkRow("开源许可", icon: "doc.text", value: nil) { AcknowledgementsView() }
                     }
-                    Text("所有书籍和数据只保存在这台设备上")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 4)
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 20)
                 .padding(.bottom, 100)
                 .frame(maxWidth: 720)
                 .frame(maxWidth: .infinity)
-            }
-            .background(alignment: .top) {
-                LinearGradient(colors: [Color.accentColor.opacity(colorScheme == .dark ? 0.18 : 0.12), .clear],
-                               startPoint: .top, endPoint: .bottom)
-                    .frame(height: 320)
-                    .ignoresSafeArea(edges: .top)
             }
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showReaderSettings) {
@@ -92,152 +76,75 @@ struct MineView: View {
         }
     }
 
-    // MARK: 头部
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("我的").font(.largeTitle.bold())
-            Text("按照你的方式阅读").font(.subheadline).foregroundStyle(.secondary)
-        }
-        .padding(.top, 12)
-        .padding(.horizontal, 4)
-    }
-
-    private var appCard: some View {
-        NavigationLink {
-            AboutView()
-        } label: {
-            HStack(spacing: 16) {
-                AppBadge(size: 60)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("枕间阅读").font(.title3.weight(.semibold))
-                    Text("安静地读完每一本书").font(.footnote).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
-                    .background(Color.secondary.opacity(0.12), in: Circle())
-            }
-            .padding(16)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .glassPanel(in: RoundedRectangle(cornerRadius: 22, style: .continuous), interactive: true)
-    }
-
-    private var overviewCard: some View {
-        HStack(spacing: 0) {
-            metric(ReadingStatsStore.format(stats.todaySeconds), "今日", icon: "sun.max.fill", tint: .orange)
-            divider
-            metric("\(stats.streak) 天", "连续", icon: "flame.fill", tint: .red)
-            divider
-            metric("\(books.count) 本", "书架", icon: "books.vertical.fill", tint: .blue)
-            divider
-            metric("\(annotations.count)", "笔记", icon: "highlighter", tint: .pink)
-        }
-        .padding(.vertical, 16)
-        .glassPanel(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-    }
-
-    private var divider: some View {
-        Rectangle().fill(Color.secondary.opacity(0.2)).frame(width: 0.5, height: 34)
-    }
-
-    private func metric(_ value: String, _ label: String, icon: String, tint: Color) -> some View {
-        VStack(spacing: 5) {
-            Image(systemName: icon).font(.system(size: 13)).foregroundStyle(tint)
-            Text(value).font(.subheadline.weight(.semibold).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.5)
-            Text(label).font(.caption2).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 4)
-    }
-
-    // MARK: 设置行
+    // MARK: 分组与长条
 
     private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
             Text(title)
-                .font(.footnote.weight(.semibold))
+                .font(.body)
                 .foregroundStyle(.secondary)
-                .padding(.leading, 6)
-            VStack(spacing: 0, content: content)
-                .glassPanel(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .padding(.leading, 4)
+            VStack(spacing: 8, content: content)
         }
     }
 
-    private func rowLabel(_ title: String, icon: String, tint: Color, trailing: String?, pill: Bool = false,
-                          chevron: Bool, last: Bool) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 14) {
-                Image(systemName: icon)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 32, height: 32)
-                    .background(tint.gradient, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                Text(title).foregroundStyle(.primary)
-                Spacer(minLength: 8)
-                if let trailing {
-                    if pill {
-                        HStack(spacing: 3) {
-                            Text(trailing)
-                            Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
-                        }
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color.secondary.opacity(0.12), in: Capsule())
-                    } else {
-                        Text(trailing).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+    /// 一条独立的玻璃长条：图标、标题、右侧值（可选描边胶囊）、箭头
+    private func settingRow(_ title: String, icon: String, value: String?, pill: Bool = false, chevron: Bool = true) -> some View {
+        HStack(spacing: 18) {
+            MineRowIcon(systemName: icon)
+                .frame(width: 26, height: 24)
+            Text(title)
+                .font(.body)
+                .foregroundStyle(.primary)
+            Spacer(minLength: 8)
+            if let value {
+                Text(value)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, pill ? 10 : 0)
+                    .padding(.vertical, pill ? 4 : 0)
+                    .overlay {
+                        if pill { Capsule().strokeBorder(Color.secondary.opacity(0.35), lineWidth: 0.5) }
                     }
-                }
-                if chevron {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
-            if !last {
-                Rectangle().fill(Color.secondary.opacity(0.18)).frame(height: 0.5).padding(.leading, 60)
+            if chevron {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Color.secondary.opacity(0.65))
             }
         }
-        .contentShape(Rectangle())
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+        .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .glassPanel(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
-    private func linkRow<Destination: View>(_ title: String, icon: String, tint: Color, detail: String?, last: Bool = false,
+    private func linkRow<Destination: View>(_ title: String, icon: String, value: String?,
                                             @ViewBuilder destination: @escaping () -> Destination) -> some View {
         NavigationLink(destination: destination) {
-            rowLabel(title, icon: icon, tint: tint, trailing: detail, chevron: true, last: last)
+            settingRow(title, icon: icon, value: value)
         }
         .buttonStyle(.plain)
     }
 
-    private func actionRow(_ title: String, icon: String, tint: Color, detail: String?, last: Bool = false,
-                           action: @escaping () -> Void) -> some View {
+    private func actionRow(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            rowLabel(title, icon: icon, tint: tint, trailing: detail, chevron: true, last: last)
+            settingRow(title, icon: icon, value: nil)
         }
         .buttonStyle(.plain)
     }
 
-    private func menuRow<Content: View>(_ title: String, icon: String, tint: Color, value: String, last: Bool = false,
+    private func menuRow<Content: View>(_ title: String, icon: String, value: String,
                                         @ViewBuilder content: () -> Content) -> some View {
         let items = content()
         return Menu {
             items
         } label: {
-            rowLabel(title, icon: icon, tint: tint, trailing: value, pill: true, chevron: false, last: last)
+            settingRow(title, icon: icon, value: value, pill: true)
         }
         .buttonStyle(.plain)
-    }
-
-    private func infoRow(_ title: String, icon: String, tint: Color, value: String) -> some View {
-        rowLabel(title, icon: icon, tint: tint, trailing: value, chevron: false, last: false)
     }
 
     private func clearCache() {
@@ -249,6 +156,30 @@ struct MineView: View {
             try? FileManager.default.removeItem(at: url)
         }
         message = freed > 0 ? "已清除 \(ByteCountFormatter.string(fromByteCount: Int64(freed), countStyle: .file))" : "没有需要清除的临时文件"
+    }
+}
+
+/// 「我的」行图标：墨色为主、暖棕点缀（参照 legado-ios 的双色线性图标）
+struct MineRowIcon: View {
+    let systemName: String
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var detail: Color {
+        colorScheme == .dark ? Color(red: 0.82, green: 0.67, blue: 0.52) : Color(red: 0.73, green: 0.57, blue: 0.42)
+    }
+
+    var body: some View {
+        if systemName == "textformat.size" {
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                Text("A").font(.system(size: 24, weight: .light)).foregroundStyle(.primary)
+                Text("A").font(.system(size: 13, weight: .medium)).foregroundStyle(detail)
+            }
+        } else {
+            Image(systemName: systemName)
+                .font(.system(size: 20, weight: .regular))
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(Color.primary, detail)
+        }
     }
 }
 

@@ -264,7 +264,7 @@ struct BookshelfView: View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 140), spacing: 16, alignment: .top)],
                   alignment: .leading, spacing: 20) {
             ForEach(shownBooks) { book in
-                Button {
+                let cell = Button {
                     tap(book)
                 } label: {
                     BookGridCell(book: book)
@@ -272,7 +272,17 @@ struct BookshelfView: View {
                         .overlay(alignment: .topLeading) { pinMark(book).padding(4) }
                 }
                 .buttonStyle(.plain)
-                .contextMenu { if !selecting { bookMenu(book) } }
+                if selecting {
+                    cell
+                } else {
+                    // 长按预览只显示封面：不带书名那块透明底板
+                    cell.contextMenu {
+                        bookMenu(book)
+                    } preview: {
+                        BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
+                            .frame(width: 180, height: 250)
+                    }
+                }
             }
         }
         .padding(.top, 4)
@@ -281,7 +291,7 @@ struct BookshelfView: View {
     private var listView: some View {
         LazyVStack(spacing: 12) {
             ForEach(shownBooks) { book in
-                Button {
+                let cell = Button {
                     tap(book)
                 } label: {
                     BookListCard(book: book)
@@ -289,7 +299,13 @@ struct BookshelfView: View {
                         .overlay(alignment: .topLeading) { pinMark(book).padding(6) }
                 }
                 .buttonStyle(.plain)
-                .contextMenu { if !selecting { bookMenu(book) } }
+                // 长按预览的底板裁成卡片的圆角
+                .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 22, style: .continuous))
+                if selecting {
+                    cell
+                } else {
+                    cell.contextMenu { bookMenu(book) }
+                }
             }
         }
     }
