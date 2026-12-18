@@ -54,7 +54,7 @@ struct ReaderView: View {
                 Color(uiColor: palette.backgroundColor).ignoresSafeArea()
                 if vm.isConfigured {
                     PagedReaderView(vm: vm, style: settings.pageTurn)
-                        .id(settings.pageTurn)
+                        .id("\(settings.pageTurn.rawValue)-\(vm.isVertical)")
                         .ignoresSafeArea()
                         .onAppear {
                             DispatchQueue.main.async { BookTransitionCenter.shared.readerReady = true }

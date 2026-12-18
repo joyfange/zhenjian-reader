@@ -213,6 +213,14 @@ struct ReaderSettingsSheet: View {
                     }
                 }
             }
+            if !isEPUB {
+                Toggle("竖排", isOn: $settings.verticalText)
+                Text(settings.pageTurn == .scroll
+                     ? "滚动翻页时保持横排，换成其他翻页方式后生效。"
+                     : "文字从上到下成列、从右往左排，翻页方向随之反过来：点左侧或向右滑翻到下一页。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 

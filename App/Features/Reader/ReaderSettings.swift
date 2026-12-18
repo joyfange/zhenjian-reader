@@ -152,6 +152,8 @@ struct LayoutStyle: Hashable {
     var conversion: ChineseConversion = .off
     /// 替换规则版本：规则一改就重新排版
     var replaceRevision = 0
+    /// 竖排（从右往左成列）；只用于 TXT，滚动翻页时不生效
+    var vertical = false
 
     static let `default` = LayoutStyle()
 
@@ -207,6 +209,7 @@ final class ReaderSettings: ObservableObject {
     @Published var useSystemBrightness: Bool { didSet { save(useSystemBrightness, Keys.useSystemBrightness) } }
     @Published var brightness: Double { didSet { save(brightness, Keys.brightness) } }
     @Published var chineseConversion: ChineseConversion { didSet { save(chineseConversion.rawValue, Keys.chineseConversion) } }
+    @Published var verticalText: Bool { didSet { save(verticalText, Keys.verticalText) } }
 
     private enum Keys {
         static let fontSize = "reader.fontSize"
@@ -214,6 +217,7 @@ final class ReaderSettings: ObservableObject {
         static let paragraphSpacing = "reader.paragraphSpacing"
         static let letterSpacing = "reader.letterSpacing"
         static let indent = "reader.indent"
+        static let verticalText = "reader.verticalText"
         static let justified = "reader.justified"
         static let boldText = "reader.boldText"
         static let margin = "reader.margin"
@@ -253,6 +257,7 @@ final class ReaderSettings: ObservableObject {
         _paragraphSpacing = Published(initialValue: double(Keys.paragraphSpacing, 10))
         _letterSpacing = Published(initialValue: double(Keys.letterSpacing, 0))
         _indent = Published(initialValue: d.object(forKey: Keys.indent) as? Int ?? 2)
+        _verticalText = Published(initialValue: d.bool(forKey: Keys.verticalText))
         _justified = Published(initialValue: bool(Keys.justified, true))
         _boldText = Published(initialValue: bool(Keys.boldText, false))
         _margin = Published(initialValue: double(Keys.margin, 24))
@@ -314,7 +319,8 @@ final class ReaderSettings: ObservableObject {
                     fontDesign: fontDesign, customFontName: customFontName, titleCentered: titleCentered,
                     titleSizeDelta: titleSizeDelta, titleBold: titleBold, publisherStyles: publisherStyles,
                     palette: effectivePalette(systemDark: systemDark),
-                    conversion: chineseConversion, replaceRevision: replaceRevision)
+                    conversion: chineseConversion, replaceRevision: replaceRevision,
+                    vertical: verticalText && pageTurn != .scroll)
     }
 
     /// 选择主题：同时记住它是日间还是夜间主题

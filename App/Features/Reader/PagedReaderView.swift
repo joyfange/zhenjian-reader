@@ -131,10 +131,11 @@ class ReaderPagerController: UIViewController {
         }
         let x = recognizer.location(in: view).x
         let width = max(view.bounds.width, 1)
+        // 竖排从右往左读：点左侧下一页、右侧上一页
         if x < width * 0.3 {
-            turn(forward: false)
+            turn(forward: vm.isVertical)
         } else if x > width * 0.7 {
-            turn(forward: true)
+            turn(forward: !vm.isVertical)
         } else {
             vm.showMenu = true
         }
@@ -175,12 +176,17 @@ final class PageViewPager: ReaderPagerController, UIPageViewControllerDataSource
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    /// 竖排（从右往左）：平移时左右对调；仿真把书脊放到右边
+    private var rightToLeft = false
+
     override func viewDidLoad() {
         super.viewDidLoad()
+        rightToLeft = vm.isVertical
         if curl {
+            let spine: UIPageViewController.SpineLocation = rightToLeft ? .max : .min
             pageController = UIPageViewController(
                 transitionStyle: .pageCurl, navigationOrientation: .horizontal,
-                options: [.spineLocation: NSNumber(value: UIPageViewController.SpineLocation.min.rawValue)])
+                options: [.spineLocation: NSNumber(value: spine.rawValue)])
             pageController.isDoubleSided = false
         } else {
             pageController = UIPageViewController(transitionStyle: .scroll, navigationOrientation: .horizontal, options: nil)
@@ -219,7 +225,10 @@ final class PageViewPager: ReaderPagerController, UIPageViewControllerDataSource
         let next = forward ? vm.position(after: current.content.position) : vm.position(before: current.content.position)
         guard let target = next else { return }
         isTurning = true
-        pageController.setViewControllers([makePage(target)], direction: forward ? .forward : .reverse, animated: true) { [weak self] _ in
+        // 平移竖排时数据源前后对调，动画方向也随之对调
+        let swapped = rightToLeft && !curl
+        let direction: UIPageViewController.NavigationDirection = (forward != swapped) ? .forward : .reverse
+        pageController.setViewControllers([makePage(target)], direction: direction, animated: true) { [weak self] _ in
             DispatchQueue.main.async {
                 self?.isTurning = false
                 self?.vm.didShow(target)
@@ -229,16 +238,18 @@ final class PageViewPager: ReaderPagerController, UIPageViewControllerDataSource
 
     func pageViewController(_ pageViewController: UIPageViewController,
                             viewControllerBefore viewController: UIViewController) -> UIViewController? {
-        guard let page = viewController as? PageContentViewController,
-              let target = vm.position(before: page.content.position) else { return nil }
-        return makePage(target)
+        guard let page = viewController as? PageContentViewController else { return nil }
+        let swapped = rightToLeft && !curl
+        let target = swapped ? vm.position(after: page.content.position) : vm.position(before: page.content.position)
+        return target.map { makePage($0) }
     }
 
     func pageViewController(_ pageViewController: UIPageViewController,
                             viewControllerAfter viewController: UIViewController) -> UIViewController? {
-        guard let page = viewController as? PageContentViewController,
-              let target = vm.position(after: page.content.position) else { return nil }
-        return makePage(target)
+        guard let page = viewController as? PageContentViewController else { return nil }
+        let swapped = rightToLeft && !curl
+        let target = swapped ? vm.position(before: page.content.position) : vm.position(after: page.content.position)
+        return target.map { makePage($0) }
     }
 
     func pageViewController(_ pageViewController: UIPageViewController, didFinishAnimating finished: Bool,
@@ -312,12 +323,14 @@ final class CoverPager: ReaderPagerController, UIGestureRecognizerDelegate {
     }
 
     private var width: CGFloat { max(view.bounds.width, 1) }
+    /// 横排 1；竖排（从右往左读）-1：所有水平位移取反
+    private var sign: CGFloat { vm.isVertical ? -1 : 1 }
 
     private func applyShadow(_ view: UIView, on: Bool) {
         view.layer.shadowColor = UIColor.black.cgColor
         view.layer.shadowOpacity = on ? 0.28 : 0
         view.layer.shadowRadius = 10
-        view.layer.shadowOffset = CGSize(width: 2, height: 0)
+        view.layer.shadowOffset = CGSize(width: 2 * sign, height: 0)
         view.layer.shadowPath = on ? UIBezierPath(rect: view.bounds).cgPath : nil
     }
 
@@ -332,7 +345,7 @@ final class CoverPager: ReaderPagerController, UIGestureRecognizerDelegate {
             if animated { applyShadow(current.view, on: true) }
         } else {
             embed(page)
-            page.view.transform = CGAffineTransform(translationX: -width, y: 0)
+            page.view.transform = CGAffineTransform(translationX: -width * sign, y: 0)
             if animated { applyShadow(page.view, on: true) }
         }
         incoming = (page, forward, target)
@@ -350,23 +363,24 @@ final class CoverPager: ReaderPagerController, UIGestureRecognizerDelegate {
         return abs(velocity.x) > abs(velocity.y)
     }
 
+    /// 以下 dx、速度都换算成「横排方向」：竖排时左右取反
     @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
-        let dx = gesture.translation(in: view).x
+        let dx = gesture.translation(in: view).x * sign
         switch gesture.state {
         case .began:
             if vm.showMenu { vm.showMenu = false }
-            let forward = gesture.velocity(in: view).x < 0
+            let forward = gesture.velocity(in: view).x * sign < 0
             _ = prepare(forward: forward)
         case .changed:
             guard animated, let incoming, let current else { return }
             if incoming.forward {
-                current.view.transform = CGAffineTransform(translationX: min(0, dx), y: 0)
+                current.view.transform = CGAffineTransform(translationX: min(0, dx) * sign, y: 0)
             } else {
-                incoming.page.view.transform = CGAffineTransform(translationX: -width + max(0, dx), y: 0)
+                incoming.page.view.transform = CGAffineTransform(translationX: (-width + max(0, dx)) * sign, y: 0)
             }
         case .ended, .cancelled, .failed:
             guard let incoming else { return }
-            let velocity = gesture.velocity(in: view).x
+            let velocity = gesture.velocity(in: view).x * sign
             let commit: Bool
             if gesture.state != .ended {
                 commit = false
@@ -413,10 +427,11 @@ final class CoverPager: ReaderPagerController, UIGestureRecognizerDelegate {
             completion()
             return
         }
-        let distance = abs(moving.transform.tx - targetX)
+        let finalX = targetX * sign
+        let distance = abs(moving.transform.tx - finalX)
         let duration = max(0.12, min(0.3, Double(distance / width) * 0.3))
         UIView.animate(withDuration: duration, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
-            moving.transform = CGAffineTransform(translationX: targetX, y: 0)
+            moving.transform = CGAffineTransform(translationX: finalX, y: 0)
         } completion: { _ in
             completion()
         }
@@ -670,6 +685,7 @@ final class PageContentViewController: UIViewController {
         textView.framesetter = content.framesetter
         textView.range = content.range
         textView.highlights = content.highlights
+        textView.vertical = content.vertical
         view.addSubview(textView)
         self.textView = textView
 

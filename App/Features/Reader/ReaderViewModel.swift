@@ -51,6 +51,7 @@ struct PageContent {
     let progress: Double
     var highlights: [PageHighlight] = []
     var isBookmarked = false
+    var vertical = false
 }
 
 @MainActor
@@ -162,6 +163,8 @@ final class ReaderViewModel: ObservableObject {
     }
 
     var isTXT: Bool { !isEPUB }
+    /// 当前是竖排（列从右往左，翻页方向随之反过来）
+    var isVertical: Bool { style.vertical }
 
     /// TXT 全文（目录规则预览用）
     var sourceText: String { source as String }
@@ -218,8 +221,11 @@ final class ReaderViewModel: ObservableObject {
     var currentChapterTitle: String { chapters[position.chapter].title }
 
     /// 尺寸或排版参数变化时重新分页，并保持当前阅读位置
-    func configure(geometry newGeometry: PageGeometry, style newStyle: LayoutStyle) {
+    func configure(geometry newGeometry: PageGeometry, style requestedStyle: LayoutStyle) {
         guard newGeometry.size.width > 0, newGeometry.size.height > 0 else { return }
+        var newStyle = requestedStyle
+        // 竖排只用于 TXT
+        if isEPUB { newStyle.vertical = false }
         if isConfigured && newGeometry == geometry && newStyle == style { return }
 
         let anchorChapter: Int
@@ -276,7 +282,7 @@ final class ReaderViewModel: ObservableObject {
             text = ChapterTypesetter.make(title: chapter.title, raw: raw, style: style)
         }
         let framesetter = CTFramesetterCreateWithAttributedString(text as CFAttributedString)
-        let pages = Paginator.paginate(framesetter, length: text.length, size: geometry.textFrame.size)
+        let pages = Paginator.paginate(framesetter, length: text.length, size: geometry.textFrame.size, vertical: style.vertical)
         let layout = ChapterLayout(text: text, framesetter: framesetter, pages: pages, backgroundImagePath: background)
         if cache.count > 6 {
             cache = cache.filter { abs($0.key - index) <= 2 }
@@ -329,7 +335,8 @@ final class ReaderViewModel: ObservableObject {
                            pageLabel: "\(p.page + 1)/\(layout.pages.count)",
                            progress: progress(of: p),
                            highlights: highlights,
-                           isBookmarked: bookmarked)
+                           isBookmarked: bookmarked,
+                           vertical: style.vertical)
     }
 
     /// 翻页完成后记录进度

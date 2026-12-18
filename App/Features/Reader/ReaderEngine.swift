@@ -73,7 +73,12 @@ enum ChapterTypesetter {
         let body = lines.map { prefix + $0 }.joined(separator: "\n")
         var attrs = attributes(font: bodyFont, paragraph: bodyParagraph, color: textColor)
         attrs[.kern] = style.kern
+        let bodyStart = result.length
         result.append(NSAttributedString(string: body, attributes: attrs))
+        if style.vertical {
+            VerticalText.prepare(result, bodyStart: bodyStart, indent: prefix.utf16.count,
+                                 advance: CGFloat(style.fontSize) + style.kern)
+        }
         return result
     }
 
@@ -89,7 +94,7 @@ enum ChapterTypesetter {
 
 /// CoreText 分页：逐帧排版，取每帧可见范围作为一页
 enum Paginator {
-    static func paginate(_ framesetter: CTFramesetter, length: Int, size: CGSize) -> [NSRange] {
+    static func paginate(_ framesetter: CTFramesetter, length: Int, size: CGSize, vertical: Bool = false) -> [NSRange] {
         guard length > 0, size.width > 10, size.height > 10 else {
             return [NSRange(location: 0, length: length)]
         }
@@ -97,7 +102,8 @@ enum Paginator {
         var pages: [NSRange] = []
         var location = 0
         while location < length {
-            let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: location, length: 0), path, nil)
+            let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: location, length: 0), path,
+                                                 vertical ? VerticalText.frameAttributes : nil)
             var visible = CTFrameGetVisibleStringRange(frame).length
             // 单个元素比整页还大时强制前进，避免死循环或丢内容
             if visible <= 0 { visible = 1 }
@@ -114,6 +120,8 @@ final class CoreTextPageView: UIView {
     var framesetter: CTFramesetter?
     var range = NSRange(location: 0, length: 0)
     var highlights: [PageHighlight] = []
+    /// 竖排：列从右往左排
+    var vertical = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -129,22 +137,32 @@ final class CoreTextPageView: UIView {
         context.textMatrix = .identity
         context.translateBy(x: 0, y: bounds.height)
         context.scaleBy(x: 1, y: -1)
-        let path = CGPath(rect: bounds, transform: nil)
-        let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: range.location, length: range.length), path, nil)
+        let frame = makeFrame(framesetter)
+        if vertical {
+            PageDecorationPainter.drawVerticalHighlights(highlights, in: frame, context: context)
+            CTFrameDraw(frame, context)
+            return
+        }
         PageDecorationPainter.drawBackgrounds(in: frame, pageRange: range, bounds: bounds, context: context)
         PageDecorationPainter.drawHighlights(highlights, in: frame, context: context)
         CTFrameDraw(frame, context)
         drawImages(in: frame, context: context)
     }
 
+    private func makeFrame(_ framesetter: CTFramesetter) -> CTFrame {
+        let path = CGPath(rect: bounds, transform: nil)
+        return CTFramesetterCreateFrame(framesetter, CFRange(location: range.location, length: range.length), path,
+                                        vertical ? VerticalText.frameAttributes : nil)
+    }
+
     /// 视图坐标里一点对应的字符位置（章节排版文本里的偏移）
     func stringIndex(at point: CGPoint) -> Int? {
         guard let framesetter, range.length > 0 else { return nil }
-        let path = CGPath(rect: bounds, transform: nil)
-        let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: range.location, length: range.length), path, nil)
+        let frame = makeFrame(framesetter)
         guard let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else { return nil }
         var origins = [CGPoint](repeating: .zero, count: lines.count)
         CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
+        if vertical { return VerticalText.stringIndex(at: point, lines: lines, origins: origins, height: bounds.height) }
         let y = bounds.height - point.y
         var best: (index: Int, distance: CGFloat)?
         for (index, line) in lines.enumerated() {
@@ -167,9 +185,8 @@ final class CoreTextPageView: UIView {
 
     /// 视图坐标里一点落在哪张插图上（返回图片文件路径）
     func imagePath(at point: CGPoint) -> String? {
-        guard let framesetter, range.length > 0 else { return nil }
-        let path = CGPath(rect: bounds, transform: nil)
-        let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: range.location, length: range.length), path, nil)
+        guard let framesetter, range.length > 0, !vertical else { return nil }
+        let frame = makeFrame(framesetter)
         guard let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else { return nil }
         var origins = [CGPoint](repeating: .zero, count: lines.count)
         CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
@@ -195,9 +212,8 @@ final class CoreTextPageView: UIView {
 
     /// 插图在视图坐标里的位置（打开大图时从这里放大）
     func imageRect(for imagePath: String) -> CGRect? {
-        guard let framesetter, range.length > 0 else { return nil }
-        let path = CGPath(rect: bounds, transform: nil)
-        let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: range.location, length: range.length), path, nil)
+        guard let framesetter, range.length > 0, !vertical else { return nil }
+        let frame = makeFrame(framesetter)
         guard let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else { return nil }
         var origins = [CGPoint](repeating: .zero, count: lines.count)
         CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
@@ -358,6 +374,36 @@ enum PageDecorationPainter {
         }
     }
 
+    /// 竖排高亮：每列里被选中的部分画一块底色，有笔记的在左侧加虚线
+    static func drawVerticalHighlights(_ highlights: [PageHighlight], in frame: CTFrame, context: CGContext) {
+        guard !highlights.isEmpty, let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else { return }
+        var origins = [CGPoint](repeating: .zero, count: lines.count)
+        CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
+        context.saveGState()
+        defer { context.restoreGState() }
+        for (index, line) in lines.enumerated() {
+            let cfRange = CTLineGetStringRange(line)
+            let lineRange = NSRange(location: cfRange.location, length: cfRange.length)
+            for highlight in highlights {
+                let overlap = NSIntersectionRange(lineRange, highlight.range)
+                guard overlap.length > 0,
+                      let rect = VerticalText.rect(of: overlap, line: line, origin: origins[index]) else { continue }
+                context.setFillColor(highlight.color.cgColor)
+                context.addPath(UIBezierPath(roundedRect: rect, cornerRadius: 2).cgPath)
+                context.fillPath()
+                if highlight.underline {
+                    context.setStrokeColor(highlight.color.withAlphaComponent(1).cgColor)
+                    context.setLineWidth(1.2)
+                    context.setLineDash(phase: 0, lengths: [3, 2])
+                    context.move(to: CGPoint(x: rect.minX, y: rect.minY))
+                    context.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+                    context.strokePath()
+                    context.setLineDash(phase: 0, lengths: [])
+                }
+            }
+        }
+    }
+
     /// 高亮：每行里被选中的部分画一块底色，有笔记的再加虚线下划线
     static func drawHighlights(_ highlights: [PageHighlight], in frame: CTFrame, context: CGContext) {
         guard !highlights.isEmpty, let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else { return }
@@ -454,5 +500,99 @@ enum PageDecorationPainter {
             context.addLine(to: CGPoint(x: end.x + dx, y: end.y + dy))
             context.strokePath()
         }
+    }
+}
+
+
+// MARK: - 竖排
+
+/// 竖排排版：CoreText 竖排帧（列从右往左），汉字与标点用竖排字形，英文数字随列侧躺。
+/// 坐标约定（CoreText，y 向上）：一列的基线在 origin.x，列宽向右为 ascent、向左为 descent；
+/// 列从 origin.y 开始向下排，行内偏移 CTLineGetOffsetForStringIndex 沿列向下增长。
+enum VerticalText {
+    static let frameAttributes: CFDictionary = [
+        kCTFrameProgressionAttributeName as String: NSNumber(value: CTFrameProgression.rightToLeft.rawValue)
+    ] as CFDictionary
+
+    private static let verticalFormsKey = NSAttributedString.Key(kCTVerticalFormsAttributeName as String)
+    private static let delegateKey = NSAttributedString.Key(kCTRunDelegateAttributeName as String)
+
+    /// 给整章加竖排字形；段首缩进的全角空格换成等宽的占位（字符不变，偏移不变），避免列首空白被吞掉
+    static func prepare(_ text: NSMutableAttributedString, bodyStart: Int, indent: Int, advance: CGFloat) {
+        let full = NSRange(location: 0, length: text.length)
+        guard full.length > 0 else { return }
+        text.addAttribute(verticalFormsKey, value: true, range: full)
+        guard indent > 0, advance > 0 else { return }
+        let string = text.string as NSString
+        var location = bodyStart
+        while location < string.length {
+            let paragraph = string.paragraphRange(for: NSRange(location: location, length: 0))
+            var index = paragraph.location
+            let end = min(paragraph.location + indent, NSMaxRange(paragraph))
+            while index < end, string.character(at: index) == 0x3000 {
+                if let delegate = SpacerRun.delegate(advance: advance) {
+                    text.removeAttribute(verticalFormsKey, range: NSRange(location: index, length: 1))
+                    text.addAttribute(delegateKey, value: delegate, range: NSRange(location: index, length: 1))
+                }
+                index += 1
+            }
+            let next = NSMaxRange(paragraph)
+            if next <= location { break }
+            location = next
+        }
+    }
+
+    /// 一列里某段文字的矩形（CoreText 坐标）
+    static func rect(of range: NSRange, line: CTLine, origin: CGPoint) -> CGRect? {
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        _ = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+        let start = CTLineGetOffsetForStringIndex(line, range.location, nil)
+        let end = CTLineGetOffsetForStringIndex(line, NSMaxRange(range), nil)
+        guard end > start else { return nil }
+        return CGRect(x: origin.x - descent - 1, y: origin.y - end, width: ascent + descent + 2, height: end - start)
+    }
+
+    /// 视图坐标里一点落在哪个字上
+    static func stringIndex(at point: CGPoint, lines: [CTLine], origins: [CGPoint], height: CGFloat) -> Int? {
+        let x = point.x
+        let y = height - point.y
+        var best: (index: Int, distance: CGFloat)?
+        for (index, line) in lines.enumerated() {
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            _ = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+            let right = origins[index].x + ascent
+            let left = origins[index].x - descent
+            let distance: CGFloat = x > right ? x - right : (x < left ? left - x : 0)
+            if best == nil || distance < best!.distance { best = (index, distance) }
+        }
+        guard let best, best.distance < 40 else { return nil }
+        let line = lines[best.index]
+        let lineRange = CTLineGetStringRange(line)
+        let along = max(0, origins[best.index].y - y)
+        var index = CTLineGetStringIndexForPosition(line, CGPoint(x: along, y: 0))
+        if index == kCFNotFound { return nil }
+        index = min(max(index, lineRange.location), max(lineRange.location + lineRange.length - 1, lineRange.location))
+        return index
+    }
+}
+
+/// 竖排段首缩进的占位：沿列方向占一个字宽，列宽方向居中且不撑宽
+final class SpacerRunMetrics {
+    let advance: CGFloat
+    init(advance: CGFloat) { self.advance = advance }
+}
+
+enum SpacerRun {
+    static func delegate(advance: CGFloat) -> CTRunDelegate? {
+        var callbacks = CTRunDelegateCallbacks(
+            version: CFIndex(kCTRunDelegateVersion1),
+            dealloc: { ref in Unmanaged<SpacerRunMetrics>.fromOpaque(ref).release() },
+            getAscent: { ref in Unmanaged<SpacerRunMetrics>.fromOpaque(ref).takeUnretainedValue().advance * 0.4 },
+            getDescent: { ref in Unmanaged<SpacerRunMetrics>.fromOpaque(ref).takeUnretainedValue().advance * 0.4 },
+            getWidth: { ref in Unmanaged<SpacerRunMetrics>.fromOpaque(ref).takeUnretainedValue().advance })
+        let metrics = Unmanaged.passRetained(SpacerRunMetrics(advance: advance)).toOpaque()
+        return CTRunDelegateCreate(&callbacks, metrics)
     }
 }
