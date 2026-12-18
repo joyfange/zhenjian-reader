@@ -12,6 +12,8 @@ final class ReadingStatsStore: ObservableObject {
     struct Day: Codable {
         var read: [String: Int] = [:]
         var listen: [String: Int] = [:]
+        /// 按小时（"0"…"23"）累计的秒数；旧数据没有这一项
+        var hours: [String: Int]? = nil
 
         var readTotal: Int { read.values.reduce(0, +) }
         var listenTotal: Int { listen.values.reduce(0, +) }
@@ -109,6 +111,9 @@ final class ReadingStatsStore: ObservableObject {
         } else {
             day.read[book.uuidString, default: 0] += value
         }
+        var hours = day.hours ?? [:]
+        hours[String(Calendar.current.component(.hour, from: Date())), default: 0] += value
+        day.hours = hours
         days[key] = day
         dirty = true
         if Date().timeIntervalSince(lastSave) > 60 { save() }
@@ -192,6 +197,64 @@ final class ReadingStatsStore: ObservableObject {
         dirty = true
         save()
     }
+
+    /// 最长连续阅读天数
+    var longestStreak: Int {
+        let calendar = Calendar.current
+        let dates = days.filter { $0.value.total >= 60 }.keys.compactMap(Self.date).map { calendar.startOfDay(for: $0) }.sorted()
+        var best = 0
+        var current = 0
+        var previous: Date?
+        for date in dates {
+            if let previous, let next = calendar.date(byAdding: .day, value: 1, to: previous), calendar.isDate(next, inSameDayAs: date) {
+                current += 1
+            } else {
+                current = 1
+            }
+            best = max(best, current)
+            previous = date
+        }
+        return best
+    }
+
+    /// 某段日期（含两端）的汇总
+    struct Summary {
+        var read = 0
+        var listen = 0
+        var activeDays = 0
+        var books: [UUID: Int] = [:]
+        var hours = [Int](repeating: 0, count: 24)
+        var total: Int { read + listen }
+    }
+
+    func summary(from start: Date, to end: Date) -> Summary {
+        var result = Summary()
+        let startKey = Self.key(start)
+        let endKey = Self.key(end)
+        for (key, day) in days where key >= startKey && key <= endKey {
+            result.read += day.readTotal
+            result.listen += day.listenTotal
+            if day.total >= 60 { result.activeDays += 1 }
+            for (id, value) in day.read { if let uuid = UUID(uuidString: id) { result.books[uuid, default: 0] += value } }
+            for (id, value) in day.listen { if let uuid = UUID(uuidString: id) { result.books[uuid, default: 0] += value } }
+            for (hour, value) in day.hours ?? [:] {
+                if let index = Int(hour), (0..<24).contains(index) { result.hours[index] += value }
+            }
+        }
+        return result
+    }
+
+    /// 某天读了哪些书
+    func books(on date: Date) -> [UUID: Int] {
+        guard let day = days[Self.key(date)] else { return [:] }
+        var result: [UUID: Int] = [:]
+        for (id, value) in day.read { if let uuid = UUID(uuidString: id) { result[uuid, default: 0] += value } }
+        for (id, value) in day.listen { if let uuid = UUID(uuidString: id) { result[uuid, default: 0] += value } }
+        return result
+    }
+
+    /// 最早有记录的日期
+    var firstDate: Date? { days.keys.min().flatMap(Self.date) }
 
     static func format(_ seconds: Int) -> String {
         let minutes = seconds / 60
