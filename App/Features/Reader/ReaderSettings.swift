@@ -148,6 +148,10 @@ struct LayoutStyle: Hashable {
     /// EPUB 使用书内样式
     var publisherStyles: Bool = true
     var palette: ReaderPalette = ReaderTheme.paper.presetPalette
+    /// 繁简转换
+    var conversion: ChineseConversion = .off
+    /// 替换规则版本：规则一改就重新排版
+    var replaceRevision = 0
 
     static let `default` = LayoutStyle()
 
@@ -202,6 +206,7 @@ final class ReaderSettings: ObservableObject {
     @Published var keepScreenOn: Bool { didSet { save(keepScreenOn, Keys.keepScreenOn) } }
     @Published var useSystemBrightness: Bool { didSet { save(useSystemBrightness, Keys.useSystemBrightness) } }
     @Published var brightness: Double { didSet { save(brightness, Keys.brightness) } }
+    @Published var chineseConversion: ChineseConversion { didSet { save(chineseConversion.rawValue, Keys.chineseConversion) } }
 
     private enum Keys {
         static let fontSize = "reader.fontSize"
@@ -232,6 +237,7 @@ final class ReaderSettings: ObservableObject {
         static let keepScreenOn = "reader.keepScreenOn"
         static let useSystemBrightness = "reader.useSystemBrightness"
         static let brightness = "reader.brightness"
+        static let chineseConversion = "reader.chineseConversion"
     }
 
     init() {
@@ -270,6 +276,7 @@ final class ReaderSettings: ObservableObject {
         _keepScreenOn = Published(initialValue: bool(Keys.keepScreenOn, true))
         _useSystemBrightness = Published(initialValue: bool(Keys.useSystemBrightness, true))
         _brightness = Published(initialValue: double(Keys.brightness, 0.6))
+        _chineseConversion = Published(initialValue: ChineseConversion(rawValue: d.integer(forKey: Keys.chineseConversion)) ?? .off)
         // 导入的字体被删除时回到系统字体
         if let name = customFontName, UIFont(name: name, size: 12) == nil { customFontName = nil }
         if let path = customImagePath, !FileManager.default.fileExists(atPath: CustomThemeImage.url(for: path).path) {
@@ -301,12 +308,13 @@ final class ReaderSettings: ObservableObject {
         palette(for: effectiveTheme(systemDark: systemDark))
     }
 
-    func layoutStyle(systemDark: Bool) -> LayoutStyle {
+    func layoutStyle(systemDark: Bool, replaceRevision: Int = 0) -> LayoutStyle {
         LayoutStyle(fontSize: fontSize, lineSpacing: lineSpacing, paragraphSpacing: paragraphSpacing,
                     letterSpacing: letterSpacing, indent: indent, justified: justified, boldText: boldText,
                     fontDesign: fontDesign, customFontName: customFontName, titleCentered: titleCentered,
                     titleSizeDelta: titleSizeDelta, titleBold: titleBold, publisherStyles: publisherStyles,
-                    palette: effectivePalette(systemDark: systemDark))
+                    palette: effectivePalette(systemDark: systemDark),
+                    conversion: chineseConversion, replaceRevision: replaceRevision)
     }
 
     /// 选择主题：同时记住它是日间还是夜间主题

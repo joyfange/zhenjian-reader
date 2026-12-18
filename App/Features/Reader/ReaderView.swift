@@ -5,6 +5,7 @@ import SwiftData
 struct ReaderView: View {
     @ObservedObject var settings: ReaderSettings
     @StateObject private var vm: ReaderViewModel
+    @ObservedObject private var replaceRules = ReplaceRuleStore.shared
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.modelContext) private var modelContext
     @State private var originalBrightness: CGFloat?
@@ -35,7 +36,7 @@ struct ReaderView: View {
                 verticalMargin: CGFloat(settings.verticalMargin),
                 showHeader: settings.showHeader,
                 showFooter: settings.showFooter)
-            let style = settings.layoutStyle(systemDark: systemDark)
+            let style = settings.layoutStyle(systemDark: systemDark, replaceRevision: replaceRules.revision)
             ZStack {
                 Color(uiColor: palette.backgroundColor).ignoresSafeArea()
                 if vm.isConfigured {
@@ -349,6 +350,7 @@ struct TOCView: View {
     @ObservedObject var vm: ReaderViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var tab = 0
+    @State private var showRules = false
 
     private var bookmarks: [Annotation] { vm.annotations.filter(\.isBookmark) }
     private var highlights: [Annotation] { vm.annotations.filter { !$0.isBookmark } }
@@ -376,6 +378,16 @@ struct TOCView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") { dismiss() }
                 }
+                if vm.isTXT && tab == 0 {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("目录规则") { showRules = true }
+                    }
+                }
+            }
+            .sheet(isPresented: $showRules) {
+                TOCRulePicker(vm: vm) { dismiss() }
+                    .presentationDetents([.large])
+                    .glassSheetBackground()
             }
         }
     }

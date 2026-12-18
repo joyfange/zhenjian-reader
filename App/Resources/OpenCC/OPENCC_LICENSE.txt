@@ -1,0 +1,2 @@
+繁简转换词典来自 OpenCC（https://github.com/BYVoid/OpenCC），Apache License 2.0。
+已预处理为「词\t译文」格式，只保留第一个译文。

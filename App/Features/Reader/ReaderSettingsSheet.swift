@@ -8,6 +8,7 @@ struct ReaderSettingsSheet: View {
     let isEPUB: Bool
     let systemDark: Bool
 
+    @ObservedObject private var replaceRules = ReplaceRuleStore.shared
     @State private var fonts: [ImportedFont] = []
     @State private var photoItem: PhotosPickerItem?
     @State private var message: String?
@@ -21,6 +22,7 @@ struct ReaderSettingsSheet: View {
                     titleCard
                     themeCard
                     pageTurnCard
+                    textProcessingCard
                     displayCard
                 }
                 .padding(.horizontal, 16)
@@ -211,6 +213,39 @@ struct ReaderSettingsSheet: View {
                     }
                 }
             }
+        }
+    }
+
+    // MARK: 文字处理
+
+    private var textProcessingCard: some View {
+        SettingsCard(title: "文字处理") {
+            HStack {
+                Text("繁简转换")
+                Spacer()
+                Picker("繁简转换", selection: $settings.chineseConversion) {
+                    ForEach(ChineseConversion.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+            }
+            NavigationLink {
+                ReplaceRulesView(bookTitle: nil)
+            } label: {
+                HStack {
+                    Text("替换净化")
+                    Spacer()
+                    Text(replaceRules.isEnabled ? "\(replaceRules.rules.filter(\.isEnabled).count) 条启用" : "已关闭")
+                        .foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
     }
 

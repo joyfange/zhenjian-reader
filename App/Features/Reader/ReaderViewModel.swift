@@ -56,8 +56,13 @@ struct PageContent {
 @MainActor
 final class ReaderViewModel: ObservableObject {
     let book: Book
-    let chapters: [Chapter]
+    /// 显示用的章节（章节名已做替换净化与繁简转换）
+    private(set) var chapters: [Chapter]
+    /// 存储里的原始章节
+    private var rawChapters: [Chapter]
     private let source: NSString
+    /// 替换净化 + 繁简转换
+    private var processor = TextProcessor.none
 
     @Published private(set) var position = PagePosition(chapter: 0, page: 0)
     @Published private(set) var isConfigured = false
@@ -98,13 +103,68 @@ final class ReaderViewModel: ObservableObject {
         if isEPUB {
             source = ""
             let valid = loaded.filter { $0.href != nil }
-            chapters = valid.isEmpty ? [Chapter(title: book.title, start: 0, length: 0, href: nil)] : valid
+            rawChapters = valid.isEmpty ? [Chapter(title: book.title, start: 0, length: 0, href: nil)] : valid
         } else {
             let ns = BookStorage.loadText(for: book.id) as NSString
             source = ns
             let valid = loaded.filter { $0.start >= 0 && $0.length >= 0 && NSMaxRange(NSRange(location: $0.start, length: $0.length)) <= ns.length }
-            chapters = valid.isEmpty ? [Chapter(title: book.title, start: 0, length: ns.length)] : valid
+            rawChapters = valid.isEmpty ? [Chapter(title: book.title, start: 0, length: ns.length)] : valid
         }
+        chapters = rawChapters
+    }
+
+    var isTXT: Bool { !isEPUB }
+
+    /// TXT 全文（目录规则预览用）
+    var sourceText: String { source as String }
+
+    private func rebuildDisplayChapters() {
+        guard !processor.isIdentity else {
+            chapters = rawChapters
+            return
+        }
+        chapters = rawChapters.map { chapter in
+            var copy = chapter
+            copy.title = processor.title(chapter.title)
+            return copy
+        }
+    }
+
+    /// 换一种目录规则重新分章（仅 TXT）：保存新目录，跳到原来读到的那一章
+    func replaceChapters(_ newChapters: [Chapter]) {
+        guard !isEPUB, !newChapters.isEmpty else { return }
+        if speech.vm === self { speech.stop() }
+        // 估算当前页在全文里的位置
+        let old = rawChapters[min(position.chapter, rawChapters.count - 1)]
+        let layoutLength = max(layout(for: position.chapter).text.length, 1)
+        let ratio = min(max(Double(offset(of: position)) / Double(layoutLength), 0), 1)
+        let absolute = old.start + Int(Double(old.length) * ratio)
+        try? BookStorage.saveChapters(newChapters, for: book.id)
+        rawChapters = newChapters
+        rebuildDisplayChapters()
+        book.chapterCount = newChapters.count
+        cache.removeAll()
+        resolvedHighlights.removeAll()
+        searchMark = nil
+        selection = nil
+        let target = newChapters.lastIndex(where: { $0.start <= absolute }) ?? 0
+        let pages = layout(for: target).pages
+        let local = Double(absolute - newChapters[target].start) / Double(max(newChapters[target].length, 1))
+        let approx = Int(local * Double(layout(for: target).text.length))
+        let page = pages.lastIndex(where: { $0.location <= approx }) ?? 0
+        didShow(PagePosition(chapter: target, page: page))
+        reloadToken += 1
+    }
+
+    /// 去掉正文开头和章节名相同的那一行（处理前先去掉，免得章节名改写后正文里又多出一行原标题）
+    private static func dropLeadingTitle(_ raw: String, title: String) -> String {
+        let trimSet = ChapterTypesetter.trimSet
+        let cleanTitle = title.trimmingCharacters(in: trimSet)
+        guard !cleanTitle.isEmpty else { return raw }
+        guard let first = raw.firstIndex(where: { !$0.isWhitespace && $0 != "\u{3000}" }) else { return raw }
+        let lineEnd = raw[first...].firstIndex(of: "\n") ?? raw.endIndex
+        guard raw[first..<lineEnd].trimmingCharacters(in: trimSet) == cleanTitle else { return raw }
+        return String(raw[lineEnd...])
     }
 
     var currentChapterTitle: String { chapters[position.chapter].title }
@@ -126,6 +186,8 @@ final class ReaderViewModel: ObservableObject {
 
         geometry = newGeometry
         style = newStyle
+        processor = ReplaceRuleStore.shared.processor(bookTitle: book.title, conversion: newStyle.conversion)
+        rebuildDisplayChapters()
         cache.removeAll()
         resolvedHighlights.removeAll()
         selection = nil
@@ -147,13 +209,22 @@ final class ReaderViewModel: ObservableObject {
             if let href = chapter.href {
                 let converted = HTMLAttributedConverter.convert(fileURL: contentRoot.appending(path: href), style: style,
                                                                 maxImageSize: geometry.textFrame.size)
-                text = converted.text
+                if processor.isIdentity {
+                    text = converted.text
+                } else {
+                    let processed = NSMutableAttributedString(attributedString: converted.text)
+                    processor.content(processed)
+                    text = processed
+                }
                 background = converted.backgroundImagePath
             } else {
                 text = ChapterTypesetter.make(title: chapter.title, raw: "无法读取本章内容", style: style)
             }
         } else {
-            let raw = source.substring(with: NSRange(location: chapter.start, length: chapter.length))
+            var raw = source.substring(with: NSRange(location: chapter.start, length: chapter.length))
+            if !processor.isIdentity {
+                raw = processor.content(Self.dropLeadingTitle(raw, title: rawChapters[index].title))
+            }
             text = ChapterTypesetter.make(title: chapter.title, raw: raw, style: style)
         }
         let framesetter = CTFramesetterCreateWithAttributedString(text as CFAttributedString)
@@ -618,11 +689,13 @@ final class ReaderViewModel: ObservableObject {
         let source = self.source
         let root = contentRoot
         let isEPUB = self.isEPUB
+        let processor = self.processor
         return await Task.detached(priority: .userInitiated) {
             var hits: [SearchHit] = []
             for (index, chapter) in chapters.enumerated() {
                 if Task.isCancelled || hits.count >= limit { break }
-                let text = Self.plainText(of: chapter, source: source, root: root, isEPUB: isEPUB) as NSString
+                let plain = Self.plainText(of: chapter, source: source, root: root, isEPUB: isEPUB)
+                let text = (processor.isIdentity ? plain : processor.content(plain)) as NSString
                 var searchRange = NSRange(location: 0, length: text.length)
                 var occurrence = 0
                 while hits.count < limit {

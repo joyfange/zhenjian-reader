@@ -28,6 +28,64 @@ enum TXTChapterParser {
 
     static let trimSet = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{3000}"))
 
+    /// 目录页手动选择的规则（参考 legado 的 TXT 目录规则，正则为自写）。自动识别只用上面几组，避免宽松规则误判。
+    struct TOCRule: Identifiable, Hashable {
+        let name: String
+        let example: String
+        let pattern: String
+        var id: String { name }
+    }
+
+    private static let digits = "0-9０-９零〇一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟"
+    private static let space = #"[ \t\u3000]"#
+
+    static let tocRules: [TOCRule] = [
+        TOCRule(name: "第X章 / 节 / 回 / 卷", example: "第一章 标题、第12回",
+                pattern: blank + "第[\(digits)]{1,9}[章节回卷集部篇幕话]" + #"[^\n]{0,40}$"#),
+        TOCRule(name: "第X章（含序章、番外）", example: "楔子、第一章、番外一",
+                pattern: ruleSets[0].patterns.map { "(?:\($0))" }.joined(separator: "|")),
+        TOCRule(name: "卷 + 章", example: "第一卷 第三章 标题",
+                pattern: blank + "(?:第[\(digits)]{1,6}[卷部]\(space)*)?第[\(digits)]{1,9}[章节回]" + #"[^\n]{0,40}$"#),
+        TOCRule(name: "章 + 序号（无「第」）", example: "章一 标题、卷三：标题",
+                pattern: blank + "[章卷][\(digits)]{1,8}(?:\(space)|[:：、.．])" + #"[^\n]{0,30}$"#),
+        TOCRule(name: "纯数字标题", example: "1、12、0012 单独一行",
+                pattern: blank + "[0-9０-９]{1,5}\(space)*$"),
+        TOCRule(name: "数字 + 分隔符 + 标题", example: "1、标题　12. 标题",
+                pattern: ruleSets[2].patterns[0]),
+        TOCRule(name: "中文数字 + 分隔符 + 标题", example: "一、标题　十二．标题",
+                pattern: blank + "[零〇一二两三四五六七八九十百千]{1,6}[、.．:：]\(space)*" + #"[^\n]{1,30}$"#),
+        TOCRule(name: "正文 + 序号 + 标题", example: "正文 12 标题",
+                pattern: ruleSets[3].patterns[0]),
+        TOCRule(name: "Chapter / Part / Section", example: "Chapter 1、Part IV",
+                pattern: blank + #"(?i:chapter|part|section|episode|book|volume)[ \t]*[0-9IVXLC]{1,6}\b[^\n]{0,40}$"#),
+        TOCRule(name: "特殊符号 + 标题", example: "【第一章】、☆标题、◆ 12",
+                pattern: blank + #"[【〔〖「『〈［\[☆★◆◇●○■□§][^\n]{1,30}$"#),
+        TOCRule(name: "括号序号 + 标题", example: "（一）标题、(12) 标题",
+                pattern: blank + "[（(][\(digits)]{1,6}[)）]" + #"[^\n]{0,30}$"#),
+        TOCRule(name: "书名 + 序号", example: "某某书 12、某某书（十二）",
+                pattern: blank + #"[^\n\s]{2,15}?"# + "\(space)*[（(]?[\(digits)]{1,6}[)）]?\(space)*$"),
+    ]
+
+    /// 用一条正则分章；命中不到 2 处返回 nil
+    static func parse(_ text: String, pattern: String) -> [Chapter]? {
+        let ns = text as NSString
+        guard let regex = try? NSRegularExpression(pattern: "^(?:" + pattern + ")", options: [.anchorsMatchLines]) else { return nil }
+        let ranges = regex.matches(in: text, options: [], range: NSRange(location: 0, length: ns.length))
+            .map(\.range).filter { $0.length > 0 }
+        guard ranges.count >= 2 else { return nil }
+        return chapters(ns, ranges)
+    }
+
+    /// 某条正则在全文里能命中几处（目录规则列表里预览用）
+    static func count(_ text: String, pattern: String) -> Int {
+        guard let regex = try? NSRegularExpression(pattern: "^(?:" + pattern + ")", options: [.anchorsMatchLines]) else { return 0 }
+        return regex.numberOfMatches(in: text, options: [], range: NSRange(location: 0, length: (text as NSString).length))
+    }
+
+    static func isValid(_ pattern: String) -> Bool {
+        !pattern.isEmpty && (try? NSRegularExpression(pattern: "^(?:" + pattern + ")", options: [.anchorsMatchLines])) != nil
+    }
+
     static func parse(_ text: String) -> [Chapter] {
         let ns = text as NSString
         let full = NSRange(location: 0, length: ns.length)
@@ -40,7 +98,10 @@ enum TXTChapterParser {
         }
 
         guard best.count >= 3 else { return splitBySize(ns) }
+        return chapters(ns, best)
+    }
 
+    private static func chapters(_ ns: NSString, _ best: [NSRange]) -> [Chapter] {
         var chapters: [Chapter] = []
         if best[0].location > 0 {
             let preface = ns.substring(with: NSRange(location: 0, length: best[0].location))
