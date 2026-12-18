@@ -48,6 +48,8 @@ struct BookshelfView: View {
     @State private var showNewGroup = false
     @State private var newGroupName = ""
     @State private var confirmBatchDelete = false
+    /// 长按弹出菜单的那本书
+    @State private var menuBookID: UUID?
 
     private var filter: ShelfFilter { ShelfFilter(rawValue: filterRaw) ?? .all }
     private var sort: ShelfSort { ShelfSort(rawValue: sortRaw) ?? .recent }
@@ -354,29 +356,73 @@ struct BookshelfView: View {
         .glassPanel(in: Capsule(), interactive: true)
     }
 
-    /// 一本书：轻点打开（批量管理时轻点选中）；长按直接弹出菜单，不做系统长按菜单的放大预览
-    @ViewBuilder
+    /// 一本书：轻点打开（批量管理时轻点选中）；长按在书的下方弹出菜单（不放大书、不遮住书）。
+    /// 不用 Menu / contextMenu 包住封面：它们会把封面放进系统的预览层，开书动画就找不到封面在屏幕上的位置。
     private func shelfItem<Label: View>(_ book: Book, @ViewBuilder label: () -> Label) -> some View {
-        let content = label()
-        if selecting {
-            Button {
-                tap(book)
-            } label: {
-                content
+        label()
+            .contentShape(Rectangle())
+            .onTapGesture { tap(book) }
+            .onLongPressGesture(minimumDuration: 0.4) {
+                guard !selecting else { return }
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                menuBookID = book.id
             }
-            .buttonStyle(.plain)
-        } else {
+            .popover(isPresented: Binding(get: { menuBookID == book.id },
+                                          set: { if !$0, menuBookID == book.id { menuBookID = nil } }),
+                     attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+                bookPopover(book)
+                    .presentationCompactAdaptation(.popover)
+            }
+    }
+
+    /// 长按菜单（弹出层）：先收起菜单再执行，避免弹出层还在时删书或跳转
+    private func bookPopover(_ book: Book) -> some View {
+        let finished = ShelfFilter.finished.contains(book)
+        let pinned = shelfStore.pinned.contains(book.id)
+        return VStack(spacing: 0) {
+            popoverRow("书籍详情", icon: "info.circle") { detailBook = book }
+            Divider()
+            popoverRow(pinned ? "取消置顶" : "置顶", icon: pinned ? "pin.slash" : "pin") { shelfStore.togglePin(book.id) }
+            Divider()
             Menu {
-                bookMenu(book)
+                groupMenu(for: [book.id])
             } label: {
-                content
-            } primaryAction: {
-                open(book)
+                popoverLabel("移到分组", icon: "folder", trailing: "chevron.right")
             }
-            .menuStyle(.button)
             .buttonStyle(.plain)
-            .menuIndicator(.hidden)
+            Divider()
+            popoverRow(finished ? "标为在读" : "标为已读完", icon: finished ? "book" : "checkmark.circle") {
+                BookActions.setFinished(book, !finished)
+            }
+            Divider()
+            popoverRow("删除", icon: "trash", role: .destructive) { delete(book) }
         }
+        .frame(width: 230)
+    }
+
+    private func popoverRow(_ title: String, icon: String, role: ButtonRole? = nil, action: @escaping () -> Void) -> some View {
+        Button(role: role) {
+            menuBookID = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { action() }
+        } label: {
+            popoverLabel(title, icon: icon, trailing: nil)
+                .foregroundStyle(role == .destructive ? Color.red : Color.primary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func popoverLabel(_ title: String, icon: String, trailing: String?) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon).font(.system(size: 16)).frame(width: 22)
+            Text(title).font(.body)
+            Spacer(minLength: 0)
+            if let trailing {
+                Image(systemName: trailing).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .contentShape(Rectangle())
     }
 
     private func tap(_ book: Book) {
@@ -419,13 +465,19 @@ struct BookshelfView: View {
 
     @ViewBuilder
     private func groupMenu(for ids: [UUID]) -> some View {
-        Button { shelfStore.setGroup(nil, for: ids); if selecting { endSelecting() } } label: { Label("不分组", systemImage: "tray") }
+        Button { shelfStore.setGroup(nil, for: ids); menuBookID = nil; if selecting { endSelecting() } } label: { Label("不分组", systemImage: "tray") }
         ForEach(shelfStore.groups) { group in
-            Button { shelfStore.setGroup(group.id, for: ids); if selecting { endSelecting() } } label: { Label(group.name, systemImage: "folder") }
+            Button { shelfStore.setGroup(group.id, for: ids); menuBookID = nil; if selecting { endSelecting() } } label: { Label(group.name, systemImage: "folder") }
         }
         Button {
             groupTargets = ids
-            showNewGroup = true
+            if menuBookID != nil {
+                // 先收起长按菜单，再弹出新建分组
+                menuBookID = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showNewGroup = true }
+            } else {
+                showNewGroup = true
+            }
         } label: { Label("新建分组…", systemImage: "folder.badge.plus") }
     }
 
