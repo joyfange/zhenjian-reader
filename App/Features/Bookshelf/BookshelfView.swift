@@ -119,7 +119,7 @@ struct BookshelfView: View {
             }
             .navigationTitle("书架")
             .navigationDestination(item: $detailBook) { book in
-                BookDetailView(book: book)
+                BookDetailView(book: book).hidesRootTabBar()
             }
             .overlay {
                 if isImporting {

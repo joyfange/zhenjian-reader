@@ -35,7 +35,7 @@ struct ReaderSettingsSheet: View {
     var body: some View {
         Group {
             if embedded {
-                content.themePage(.settings)
+                content.themePage(.settings).hidesRootTabBar()
             } else {
                 NavigationStack { content }
             }

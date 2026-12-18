@@ -1102,21 +1102,50 @@ struct ThemedSurfaceModifier: ViewModifier {
     }
 }
 
-/// 液态玻璃层（iOS 26）或毛玻璃（更早系统）；关闭时不画
+/// 液态玻璃层（iOS 26）或毛玻璃（更早系统）；关闭时不画。
+/// 卡片（非交互）的玻璃画在内容后面的独立图层里，并按形状裁掉外圈阴影：内容不进玻璃层，
+/// 滚动和弹出菜单时不会出现文字、按钮错位跳动或叠在别的卡片上（参照 legado 的 ThemeSystemGlassFill）。
+/// 只有可点的圆形 / 胶囊按钮（interactive）才把玻璃直接加在内容上，保留按下时的玻璃反馈。
 private struct GlassLayer: ViewModifier {
     let enabled: Bool
     let interactive: Bool
     let shape: AnyShape
 
     func body(content: Content) -> some View {
+        if interactive {
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                content.glassEffect(enabled ? Glass.regular.interactive() : Glass.identity, in: shape)
+            } else {
+                content.background(enabled ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color.clear), in: shape)
+            }
+            #else
+            content.background(enabled ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color.clear), in: shape)
+            #endif
+        } else {
+            content.background {
+                if enabled { GlassBackdrop(shape: shape) }
+            }
+        }
+    }
+}
+
+/// 卡片后面的一层玻璃
+private struct GlassBackdrop: View {
+    let shape: AnyShape
+
+    var body: some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            content.glassEffect(enabled ? (interactive ? Glass.regular.interactive() : Glass.regular) : Glass.identity, in: shape)
+            Color.clear
+                .glassEffect(.regular, in: shape)
+                .clipShape(shape)
+                .allowsHitTesting(false)
         } else {
-            content.background(enabled ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color.clear), in: shape)
+            shape.fill(.ultraThinMaterial).allowsHitTesting(false)
         }
         #else
-        content.background(enabled ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color.clear), in: shape)
+        shape.fill(.ultraThinMaterial).allowsHitTesting(false)
         #endif
     }
 }

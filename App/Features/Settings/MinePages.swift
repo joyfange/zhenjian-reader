@@ -57,6 +57,7 @@ struct MinePage<Content: View>: View {
         .themePage(.settings)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .hidesRootTabBar()
     }
 }
 

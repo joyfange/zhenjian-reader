@@ -39,7 +39,7 @@ struct LibrarySearchView: View {
                         Section("书籍") {
                             ForEach(matchedBooks) { book in
                                 NavigationLink {
-                                    BookDetailView(book: book)
+                                    BookDetailView(book: book).hidesRootTabBar()
                                 } label: {
                                     HStack(spacing: 12) {
                                         BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)

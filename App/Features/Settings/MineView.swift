@@ -128,7 +128,9 @@ struct MineView: View {
 
     private func linkRow<Destination: View>(_ title: String, icon: String, value: String?,
                                             @ViewBuilder destination: @escaping () -> Destination) -> some View {
-        NavigationLink(destination: destination) {
+        NavigationLink {
+            destination().hidesRootTabBar()
+        } label: {
             settingRow(title, icon: icon, value: value)
         }
         .buttonStyle(.plain)

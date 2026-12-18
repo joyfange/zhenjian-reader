@@ -4,7 +4,8 @@ import UniformTypeIdentifiers
 
 // MARK: - 外观主题（即时生效）
 //
-// 每一项改完马上在设置页里预览；离开设置页时一次性保存并应用到整个 App，拖动滑块时不会反复重建整个界面。
+// 每一项改完马上在设置页里预览，并在停手约 0.3 秒后保存、应用到整个 App（底栏、书架等立即变化）；
+// 拖动滑块时只更新设置页本身，不会每一帧都重建整个界面。
 
 @MainActor
 final class AppearanceLiveModel: ObservableObject {
@@ -28,6 +29,18 @@ final class AppearanceLiveModel: ObservableObject {
         change(&value)
         guard value != draft else { return }
         draft = value
+        scheduleCommit()
+    }
+
+    private var pendingCommit: Task<Void, Never>?
+
+    private func scheduleCommit() {
+        pendingCommit?.cancel()
+        pendingCommit = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled else { return }
+            self?.commit()
+        }
     }
 
     func custom(_ change: (inout ThemeCustomization) -> Void) {
@@ -44,6 +57,8 @@ final class AppearanceLiveModel: ObservableObject {
 
     /// 保存并应用到整个 App
     func commit() {
+        pendingCommit?.cancel()
+        pendingCommit = nil
         AppThemeStore.shared.save(draft)
     }
 
@@ -257,6 +272,7 @@ struct AppearancePage<Content: View>: View {
         .environment(\.appTheme, model.draft)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .hidesRootTabBar()
         .onDisappear { model.commit() }
     }
 }
@@ -1042,7 +1058,7 @@ struct AppearanceTabBarPage: View {
                         iconRow(key: "search", symbol: "magnifyingglass", state: state)
                     }
                 }
-                Text("关闭搜索按钮后，可以在书架顶部搜索（书架 › 顶部样式）。下滑收起底栏需要 iOS 26，经典底栏不收起。")
+                Text("关闭搜索按钮后，可以在书架顶部搜索（书架 › 顶部样式）。设置页面不显示底栏，返回书架等主页面即可看到变化；下滑收起底栏需要 iOS 26，经典底栏不收起。")
                     .font(.themed(.footnote)).foregroundStyle(.secondary).padding(.horizontal, 6)
             }
         }
@@ -1247,7 +1263,7 @@ struct AppearanceColorsPage: View {
                                         get: { model.settings.fontPostScriptName ?? "" },
                                         set: { value in model.custom { $0.fontPostScriptName = value.isEmpty ? nil : value } }
                                     ))
-                Text("界面字体用于书架、笔记、统计、我的等页面；字体在「我的 › 字体管理」导入。")
+                Text("界面字体用于书架、笔记、统计、我的等页面，回到主页面切换一次标签后生效；字体在「我的 › 字体管理」导入。")
                     .font(.themed(.footnote)).foregroundStyle(.secondary).padding(.horizontal, 6)
             }
         }

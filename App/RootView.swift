@@ -121,10 +121,9 @@ struct RootView: View {
     private var appTheme: AppTheme { themeStore.theme }
     private var classicBar: Bool { !appTheme.isStandard && appTheme.customization.classicTabBar }
     private var showsSearch: Bool { appTheme.isStandard || appTheme.customization.showsSearchTab }
-    /// 搜索按钮、界面字体变化时整体重建标签栏（系统标签栏不会自己增删标签）
-    private var tabsIdentity: String {
-        "\(showsSearch)|\(ThemeFontRuntime.name ?? "")"
-    }
+    @ObservedObject private var tabBarVisibility = RootTabBarVisibility.shared
+    /// 界面字体：已应用到各页面的字体。换字体后在切换标签或回到前台时重建一次页面（不在设置页里重建，免得退回上一级）
+    @State private var appliedFont: String? = ThemeFontRuntime.name
 
     var body: some View {
         content
@@ -133,9 +132,13 @@ struct RootView: View {
 
     private var content: some View {
         tabs
-            .id(tabsIdentity)
+            .id(appliedFont ?? "")
+            .onChange(of: tab) { _, _ in applyFontIfNeeded() }
+            .onChange(of: showsSearch) { _, shows in
+                if !shows, tab == .search { tab = .bookshelf }
+            }
             .overlay(alignment: .bottom) {
-                if classicBar {
+                if classicBar, tabBarVisibility.hiddenCount == 0 {
                     ClassicTabBar(selection: $tab, tabs: visibleTabs) { item in tabIcon(item) }
                 }
             }
@@ -168,6 +171,7 @@ struct RootView: View {
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
+                    applyFontIfNeeded()
                     BackupManager.autoBackupIfNeeded(context: context)
                 } else {
                     ReadingStatsStore.shared.save()
@@ -175,6 +179,11 @@ struct RootView: View {
             }
             .task { BackupManager.autoBackupIfNeeded(context: context) }
             .task { await handleLaunch() }
+    }
+
+    private func applyFontIfNeeded() {
+        let name = ThemeFontRuntime.name
+        if name != appliedFont { appliedFont = name }
     }
 
     private var visibleTabs: [RootTab] {
@@ -189,11 +198,11 @@ struct RootView: View {
                 Tab(value: RootTab.notes) { NotesView().modifier(ClassicTabContent(classic: classicBar)) } label: { tabLabel(.notes) }
                 Tab(value: RootTab.stats) { StatsView().modifier(ClassicTabContent(classic: classicBar)) } label: { tabLabel(.stats) }
                 Tab(value: RootTab.mine) { MineView().modifier(ClassicTabContent(classic: classicBar)) } label: { tabLabel(.mine) }
-                if showsSearch {
-                    Tab(value: RootTab.search, role: .search) {
-                        LibrarySearchView().modifier(ClassicTabContent(classic: classicBar))
-                    } label: { tabLabel(.search) }
-                }
+                // 用 hidden 而不是 if 增删：标签栏结构不变，开关「显示搜索按钮」立即生效且不重置各页面
+                Tab(value: RootTab.search, role: .search) {
+                    LibrarySearchView().modifier(ClassicTabContent(classic: classicBar))
+                } label: { tabLabel(.search) }
+                .hidden(!showsSearch)
             }
             .modifier(TabBarMinimizeModifier(enabled: !appTheme.isStandard && appTheme.customization.tabBarMinimizesOnScroll))
         } else {
@@ -272,13 +281,39 @@ struct RootView: View {
 /// 经典底栏：隐藏系统标签栏，底部留出自绘底栏的位置
 struct ClassicTabContent: ViewModifier {
     let classic: Bool
+    @ObservedObject private var visibility = RootTabBarVisibility.shared
 
     func body(content: Content) -> some View {
         content
             .toolbar(classic ? .hidden : .automatic, for: .tabBar)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if classic { Color.clear.frame(height: ClassicTabBar.height) }
+                if classic, visibility.hiddenCount == 0 { Color.clear.frame(height: ClassicTabBar.height) }
             }
+    }
+}
+
+/// 二级页面不显示底栏（参照 legado：推入设置、详情等页面时隐藏底栏，内容不被悬浮底栏挡住）
+@MainActor
+final class RootTabBarVisibility: ObservableObject {
+    static let shared = RootTabBarVisibility()
+    @Published private(set) var hiddenCount = 0
+
+    func push() { hiddenCount += 1 }
+    func pop() { hiddenCount = max(0, hiddenCount - 1) }
+}
+
+private struct HidesRootTabBarModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .toolbar(.hidden, for: .tabBar)
+            .onAppear { RootTabBarVisibility.shared.push() }
+            .onDisappear { RootTabBarVisibility.shared.pop() }
+    }
+}
+
+extension View {
+    func hidesRootTabBar() -> some View {
+        modifier(HidesRootTabBarModifier())
     }
 }
 
