@@ -13,6 +13,17 @@ struct ChapterLayout {
     let framesetter: CTFramesetter
     let pages: [NSRange]
     var backgroundImagePath: String? = nil
+    /// EPUB 元素锚点在排版文本里的位置
+    var anchors: [String: Int] = [:]
+}
+
+/// EPUB 书内目录的一项（可能指向某章中间的锚点、可能有层级）
+struct NavEntry: Identifiable {
+    let id: Int
+    let title: String
+    let level: Int
+    let chapter: Int
+    let fragment: String?
 }
 
 /// 画在页面上的高亮（章节排版文本里的范围）
@@ -239,6 +250,7 @@ final class ReaderViewModel: ObservableObject {
         let chapter = chapters[index]
         let text: NSAttributedString
         var background: String?
+        var anchors: [String: Int] = [:]
         if isEPUB {
             if let href = chapter.href {
                 let converted = HTMLAttributedConverter.convert(fileURL: contentRoot.appending(path: href), style: style,
@@ -251,6 +263,7 @@ final class ReaderViewModel: ObservableObject {
                     text = processed
                 }
                 background = converted.backgroundImagePath
+                anchors = converted.anchors.mapValues { min($0, text.length) }
             } else {
                 text = ChapterTypesetter.make(title: chapter.title, raw: "无法读取本章内容", style: style)
             }
@@ -263,7 +276,8 @@ final class ReaderViewModel: ObservableObject {
         }
         let framesetter = CTFramesetterCreateWithAttributedString(text as CFAttributedString)
         let pages = Paginator.paginate(framesetter, length: text.length, size: geometry.textFrame.size, vertical: style.vertical)
-        let layout = ChapterLayout(text: text, framesetter: framesetter, pages: pages, backgroundImagePath: background)
+        let layout = ChapterLayout(text: text, framesetter: framesetter, pages: pages, backgroundImagePath: background,
+                                   anchors: anchors)
         if cache.count > 6 {
             cache = cache.filter { abs($0.key - index) <= 2 }
             resolvedHighlights = resolvedHighlights.filter { abs($0.key - index) <= 2 }
@@ -346,6 +360,52 @@ final class ReaderViewModel: ObservableObject {
         let page = pages.lastIndex(where: { $0.location <= offset }) ?? 0
         didShow(PagePosition(chapter: index, page: page))
         reloadToken += 1
+    }
+
+    // MARK: - EPUB 书内目录（带锚点、层级）
+
+    /// 书内目录：只有比章节列表更细（有锚点、层级或条目数不同）时才有内容，否则目录页仍显示章节
+    private(set) lazy var navEntries: [NavEntry] = loadNavEntries()
+
+    private func loadNavEntries() -> [NavEntry] {
+        guard book.format == "epub", let package = try? EPUBParser.parse(root: contentRoot), !package.toc.isEmpty else { return [] }
+        var chapterOfHref: [String: Int] = [:]
+        for (index, chapter) in chapters.enumerated() {
+            if let href = chapter.href, chapterOfHref[href] == nil { chapterOfHref[href] = index }
+        }
+        var result: [NavEntry] = []
+        for entry in package.toc {
+            guard let chapter = chapterOfHref[entry.href] else { continue }
+            let title = processor.isIdentity ? entry.title : processor.title(entry.title)
+            result.append(NavEntry(id: result.count, title: title, level: min(entry.level, 4), chapter: chapter, fragment: entry.fragment))
+        }
+        let finer = result.count != chapters.count || result.contains { $0.level > 0 || $0.fragment != nil }
+        return finer ? result : []
+    }
+
+    func jump(to entry: NavEntry) {
+        let offset = entry.fragment.flatMap { layout(for: entry.chapter).anchors[$0] } ?? 0
+        jump(toChapter: entry.chapter, offset: offset)
+    }
+
+    /// 当前读到的书内目录项：同一章里按锚点位置判断
+    var currentNavID: Int? {
+        let chapter = position.chapter
+        let offset = self.offset(of: position)
+        let anchors = cache[chapter]?.anchors ?? [:]
+        var current: Int?
+        for entry in navEntries {
+            if entry.chapter < chapter {
+                current = entry.id
+            } else if entry.chapter == chapter {
+                let start = entry.fragment.flatMap { anchors[$0] } ?? 0
+                if start > offset { break }
+                current = entry.id
+            } else {
+                break
+            }
+        }
+        return current
     }
 
     // MARK: - 书签、高亮、笔记

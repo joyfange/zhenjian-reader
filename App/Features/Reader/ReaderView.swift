@@ -425,7 +425,44 @@ struct TOCView: View {
         }
     }
 
+    @ViewBuilder
     private var chapterList: some View {
+        if vm.navEntries.isEmpty {
+            spineList
+        } else {
+            navList
+        }
+    }
+
+    private var navList: some View {
+        ScrollViewReader { proxy in
+            let currentID = vm.currentNavID
+            List(vm.navEntries) { entry in
+                Button {
+                    vm.jump(to: entry)
+                    dismiss()
+                } label: {
+                    HStack {
+                        Text(entry.title)
+                            .font(entry.level == 0 ? .body : .subheadline)
+                            .foregroundStyle(entry.id == currentID ? Color.accentColor : (entry.level == 0 ? Color.primary : Color.secondary))
+                            .lineLimit(1)
+                        Spacer()
+                    }
+                    .padding(.leading, CGFloat(entry.level) * 16)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(Color.clear)
+                .id(entry.id)
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .onAppear { if let currentID { proxy.scrollTo(currentID, anchor: .center) } }
+        }
+    }
+
+    private var spineList: some View {
         ScrollViewReader { proxy in
             List(vm.chapters.indices, id: \.self) { index in
                 Button {

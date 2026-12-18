@@ -113,6 +113,8 @@ struct EPUBChapterContent {
     let text: NSAttributedString
     /// body 的背景图（整页铺满显示在本章第一页）
     let backgroundImagePath: String?
+    /// 元素 id（及 <a name>）在正文里的位置：目录里带锚点的条目跳到这里
+    var anchors: [String: Int] = [:]
 }
 
 /// 元素的计算样式（可继承部分 + 本元素部分）
@@ -197,6 +199,7 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
     private var pendingSpace = false
     private var pendingLineBreak = false
     private var listCounters: [Int] = []
+    private var anchors: [String: Int] = [:]
     private var imageCount = 0
     private var lastImage: (path: String, range: NSRange)?
     /// 当前段落在 output 里的起点（<br> 拆段时用）
@@ -290,6 +293,9 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         let classes = (attrs["class"] ?? "").split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" }).map(String.init)
         let element = CSSElement(tag: tag, classes: classes, id: attrs["id"])
         path.append(element)
+        for key in ["id", "name"] {
+            if let anchor = attrs[key], !anchor.isEmpty, anchors[anchor] == nil { anchors[anchor] = output.length }
+        }
 
         let parentStyle = frames.last?.style ?? ComputedStyle(fontSize: baseSize)
         let computed = compute(tag: tag, attrs: attrs, parent: parentStyle)
@@ -988,7 +994,9 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
             let replacement = imageString(path: lastImage.path, size: size, inline: false, computed: base)
             return EPUBChapterContent(text: replacement, backgroundImagePath: bodyBackground)
         }
-        return EPUBChapterContent(text: output, backgroundImagePath: bodyBackground)
+        let length = output.length
+        return EPUBChapterContent(text: output, backgroundImagePath: bodyBackground,
+                                  anchors: anchors.mapValues { min($0, length) })
     }
 
     private func plainTextFallback(_ data: Data) -> NSAttributedString {

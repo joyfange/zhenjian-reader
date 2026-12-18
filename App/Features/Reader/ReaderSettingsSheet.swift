@@ -121,7 +121,7 @@ struct ReaderSettingsSheet: View {
                        minus: { settings.paragraphSpacing = max(0, settings.paragraphSpacing - 2) },
                        plus: { settings.paragraphSpacing = min(60, settings.paragraphSpacing + 2) })
             StepperRow(title: "字距", value: String(format: "%.2f", settings.letterSpacing),
-                       minus: { settings.letterSpacing = max(0, (settings.letterSpacing - 0.05) * 100).rounded() / 100 },
+                       minus: { settings.letterSpacing = max(0, ((settings.letterSpacing - 0.05) * 100).rounded() / 100) },
                        plus: { settings.letterSpacing = min(0.5, ((settings.letterSpacing + 0.05) * 100).rounded() / 100) })
             StepperRow(title: "首行缩进", value: "\(settings.indent) 字",
                        minus: { settings.indent = max(0, settings.indent - 1) },

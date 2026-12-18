@@ -40,6 +40,9 @@ final class ReadAloudController: NSObject, ObservableObject {
     @Published private(set) var chapter = 0
     @Published private(set) var segmentIndex = 0
     @Published private(set) var segmentCount = 0
+    /// 正在读的位置占本章的比例（进度条用，跟到句子）
+    @Published private(set) var chapterFraction: Double = 0
+    private var chapterLength = 0
     /// 定时：0 关闭，-1 读完本章停止，其余为剩余秒数倒计时
     @Published private(set) var sleepMode = 0
     @Published private(set) var sleepRemaining = 0
@@ -258,13 +261,32 @@ final class ReadAloudController: NSObject, ObservableObject {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
-    /// 拖动段落进度条：从第 index 段读起
-    func seek(toSegment index: Int) {
-        guard let vm, !segments.isEmpty else { return }
+    /// 拖动进度条：从本章 fraction 处所在的那一句读起（不必退回段首）
+    func seek(toFraction fraction: Double) {
+        guard let vm, !segments.isEmpty, chapterLength > 0 else { return }
         self.vm = vm
         resetQueue()
-        nextIndex = min(max(index, 0), segments.count - 1)
+        let text = vm.speechText(chapter: chapter)
+        let offset = min(max(Int(Double(chapterLength) * fraction), 0), max(chapterLength - 1, 0))
+        nextIndex = segments.firstIndex { NSMaxRange($0) > offset } ?? (segments.count - 1)
+        let paragraph = segments[nextIndex]
+        if paragraph.location < offset {
+            // 往回找句子开头：上一个句末标点之后
+            var location = offset
+            while location > paragraph.location, !Self.isSentenceEnd(text.character(at: location - 1)) { location -= 1 }
+            while location < NSMaxRange(paragraph), Self.isSkippable(text.character(at: location)) { location += 1 }
+            let rest = NSRange(location: location, length: NSMaxRange(paragraph) - location)
+            if location > paragraph.location, rest.length > 0 { segments[nextIndex] = rest }
+        }
+        noteProgress(segments[nextIndex].location)
         begin()
+    }
+
+    private static func isSentenceEnd(_ character: unichar) -> Bool {
+        switch character {
+        case 0x3002, 0xFF01, 0xFF1F, 0xFF1B, 0x2026, 0x21, 0x3F, 0x3B, 0x2E: return true // 。！？；… ! ? ; .
+        default: return false
+        }
     }
 
     func skipChapter(forward: Bool) {
@@ -315,9 +337,18 @@ final class ReadAloudController: NSObject, ObservableObject {
     private func load(chapter index: Int) {
         guard let vm else { return }
         chapter = index
-        segments = Self.segments(in: vm.speechText(chapter: index))
+        let text = vm.speechText(chapter: index)
+        chapterLength = text.length
+        segments = Self.segments(in: text)
         segmentCount = segments.count
         segmentIndex = 0
+        chapterFraction = 0
+    }
+
+    private func noteProgress(_ offset: Int) {
+        guard chapterLength > 0 else { return }
+        let value = min(max(Double(offset) / Double(chapterLength), 0), 1)
+        if abs(value - chapterFraction) > 0.001 { chapterFraction = value }
     }
 
     private func resetQueue() {
@@ -499,17 +530,22 @@ final class ReadAloudController: NSObject, ObservableObject {
         if chapter != item.chapter, let vm {
             // 跨章时进度条显示正在读的那章
             chapter = item.chapter
-            segments = Self.segments(in: vm.speechText(chapter: item.chapter))
+            let text = vm.speechText(chapter: item.chapter)
+            chapterLength = text.length
+            segments = Self.segments(in: text)
         }
         segmentIndex = item.segment
         segmentCount = item.segmentCount
+        noteProgress(item.segmentRange.location)
         if !readerVisible, let id = vm?.book.id { ReadingStatsStore.shared.noteListening(id) }
         vm?.setSpeechMark(chapter: item.chapter, range: item.segmentRange, follow: followsPage)
         updateNowPlaying()
     }
 
     fileprivate func willSpeak(_ id: Int, location: Int) {
-        guard followsPage, let item = pending[id] else { return }
+        guard let item = pending[id] else { return }
+        if item.chapter == chapter { noteProgress(item.base + location) }
+        guard followsPage else { return }
         vm?.followSpeech(chapter: item.chapter, offset: item.base + location)
     }
 
@@ -728,8 +764,8 @@ struct ReadAloudPanel: View {
     private var mainPage: some View {
         VStack(spacing: 14) {
             header
-            ReadAloudScrubBar(index: speech.segmentIndex, count: speech.segmentCount,
-                              enabled: speech.isActive && speech.segmentCount > 1) { speech.seek(toSegment: $0) }
+            ReadAloudScrubBar(progress: speech.chapterFraction,
+                              enabled: speech.isActive && speech.segmentCount > 0) { speech.seek(toFraction: $0) }
             transport
             rateCard
             settingsCard
@@ -1108,16 +1144,14 @@ struct ReadAloudMorePage: View {
 
 /// 段落进度：拖动松手后从那一段读起，两端是「章节开始」「章节结尾」
 struct ReadAloudScrubBar: View {
-    let index: Int
-    let count: Int
+    let progress: Double
     let enabled: Bool
-    let onSeek: (Int) -> Void
+    let onSeek: (Double) -> Void
     @State private var scrub: Double?
 
     private var fraction: Double {
         if let scrub { return scrub }
-        guard count > 1 else { return 0 }
-        return Double(min(max(index, 0), count - 1)) / Double(count - 1)
+        return min(max(progress, 0), 1)
     }
 
     var body: some View {
@@ -1142,8 +1176,8 @@ struct ReadAloudScrubBar: View {
                         scrub = min(max(Double((value.location.x - knob / 2) / travel), 0), 1)
                     }
                     .onEnded { _ in
-                        guard enabled, let scrub, count > 1 else { self.scrub = nil; return }
-                        onSeek(Int((scrub * Double(count - 1)).rounded()))
+                        guard enabled, let scrub else { self.scrub = nil; return }
+                        onSeek(scrub)
                         self.scrub = nil
                     })
             }

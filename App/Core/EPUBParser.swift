@@ -18,6 +18,8 @@ struct EPUBTOCEntry {
     let title: String
     let href: String      // 相对书籍根目录，不含锚点
     let level: Int
+    /// 锚点（# 后面的部分）
+    var fragment: String? = nil
 }
 
 struct EPUBPackage {
@@ -105,7 +107,8 @@ enum EPUBParser {
                 if let link = li.descendant(where: { $0.name == "a" || $0.name == "span" }) {
                     let title = clean(link.allText)
                     if let target = link.attributes["href"], !title.isEmpty {
-                        result.append(EPUBTOCEntry(title: title, href: resolve(stripFragment(decodePath(target)), against: dir), level: level))
+                        result.append(EPUBTOCEntry(title: title, href: resolve(stripFragment(decodePath(target)), against: dir), level: level,
+                                                   fragment: fragment(of: decodePath(target))))
                     }
                 }
                 for sub in li.children where sub.name == "ol" || sub.name == "ul" { walk(sub, level: level + 1) }
@@ -124,7 +127,8 @@ enum EPUBParser {
             for point in node.all("navpoint") {
                 let title = clean(point.first("navlabel")?.allText ?? "")
                 if let src = point.first("content")?.attributes["src"], !title.isEmpty {
-                    result.append(EPUBTOCEntry(title: title, href: resolve(stripFragment(decodePath(src)), against: dir), level: level))
+                    result.append(EPUBTOCEntry(title: title, href: resolve(stripFragment(decodePath(src)), against: dir), level: level,
+                                               fragment: fragment(of: decodePath(src))))
                 }
                 walk(point, level: level + 1)
             }
@@ -175,6 +179,12 @@ enum EPUBParser {
 
     static func decodePath(_ path: String) -> String {
         path.removingPercentEncoding ?? path
+    }
+
+    static func fragment(of path: String) -> String? {
+        guard let index = path.firstIndex(of: "#") else { return nil }
+        let value = String(path[path.index(after: index)...])
+        return value.isEmpty ? nil : value
     }
 
     static func stripFragment(_ path: String) -> String {

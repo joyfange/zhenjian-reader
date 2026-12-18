@@ -678,6 +678,8 @@ final class ScrollPager: ReaderPagerController, UITableViewDataSource, UITableVi
     override func turn(forward: Bool) {
         let maxY = max(table.contentSize.height - table.bounds.height, 0)
         let target = min(max(table.contentOffset.y + (forward ? rowHeight : -rowHeight), 0), maxY)
+        guard abs(target - table.contentOffset.y) > 0.5 else { return }
+        isScrollAnimating = true
         table.setContentOffset(CGPoint(x: 0, y: target), animated: true)
     }
 
@@ -704,11 +706,42 @@ final class ScrollPager: ReaderPagerController, UITableViewDataSource, UITableVi
             vm.didShow(position)
             updateLabels(position)
         }
+        shiftWindowIfNeeded(force: false)
+    }
+
+    /// 拖动、惯性滚动、翻页动画进行中改偏移会打断滚动（画面跳一下、惯性被掐断）：
+    /// 这时先不平移窗口，等滚动停下再平移；只有滚到窗口最边上才立即平移
+    private func shiftWindowIfNeeded(force: Bool) {
+        guard !isAdjusting, !rows.isEmpty else { return }
+        let y = table.contentOffset.y
+        let index = min(max(Int((y + rowHeight * 0.5) / rowHeight), 0), rows.count - 1)
+        let position = rows[index]
         let last = max(vm.chapters.count - 1, 0)
         let wanted = max(position.chapter - 1, 0)...min(position.chapter + 1, last)
-        if wanted != windowChapters {
-            shiftWindow(anchorIndex: index, offset: y)
-        }
+        guard wanted != windowChapters else { return }
+        let scrolling = table.isDragging || table.isDecelerating || isScrollAnimating
+        let atEdge = index == 0 || index == rows.count - 1
+        if scrolling && !atEdge && !force { return }
+        shiftWindow(anchorIndex: index, offset: y)
+    }
+
+    private var isScrollAnimating = false
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        isScrollAnimating = false
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { shiftWindowIfNeeded(force: true) }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        shiftWindowIfNeeded(force: true)
+    }
+
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        isScrollAnimating = false
+        shiftWindowIfNeeded(force: true)
     }
 
     /// 跨章：重建前后各一章的窗口，调整偏移让画面不动
