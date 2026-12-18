@@ -81,41 +81,21 @@ final class ReaderViewModel: ObservableObject {
     }() {
         didSet {
             UserDefaults.standard.set(autoPageSeconds, forKey: "reader.autoPageSeconds")
-            if autoPaging { scheduleAutoPage() }
         }
     }
-    /// 每加一，翻页容器往后翻一页
-    @Published private(set) var turnToken = 0
-    private var autoTimer: Timer?
-
     func startAutoPage() {
         if speech.isActive, speech.vm === self { speech.stop() }
         autoPaging = true
         showMenu = false
-        scheduleAutoPage()
     }
 
     func stopAutoPage() {
-        autoTimer?.invalidate()
-        autoTimer = nil
         if autoPaging { autoPaging = false }
     }
 
-    private func scheduleAutoPage() {
-        autoTimer?.invalidate()
-        autoTimer = Timer.scheduledTimer(withTimeInterval: autoPageSeconds, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.autoPageTick() }
-        }
-    }
-
-    private func autoPageTick() {
-        // 菜单、面板、选择打开时先不翻
-        guard autoPaging, !showMenu, selection == nil, !showTOC, !showSettings, !showSearch, !showReadAloud else { return }
-        guard position(after: position) != nil else {
-            stopAutoPage()
-            return
-        }
-        turnToken += 1
+    /// 菜单、面板、选择打开时自动阅读暂停
+    var autoPagePaused: Bool {
+        showMenu || selection != nil || showTOC || showSettings || showSearch || showReadAloud
     }
     @Published var showTOC = false
     @Published var showSettings = false

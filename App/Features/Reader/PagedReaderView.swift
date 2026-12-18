@@ -17,15 +17,12 @@ struct PagedReaderView: UIViewControllerRepresentable {
         }
         controller.lastToken = vm.reloadToken
         controller.lastDecorationToken = vm.decorationToken
-        controller.lastTurnToken = vm.turnToken
+        controller.setAutoReading(vm.autoPaging)
         return controller
     }
 
     func updateUIViewController(_ controller: ReaderPagerController, context: Context) {
-        if controller.lastTurnToken != vm.turnToken {
-            controller.lastTurnToken = vm.turnToken
-            controller.turn(forward: true)
-        }
+        controller.setAutoReading(vm.autoPaging)
         if controller.lastToken != vm.reloadToken {
             controller.lastToken = vm.reloadToken
             controller.lastDecorationToken = vm.decorationToken
@@ -44,7 +41,6 @@ class ReaderPagerController: UIViewController {
     let vm: ReaderViewModel
     var lastToken = -1
     var lastDecorationToken = -1
-    var lastTurnToken = -1
 
     init(vm: ReaderViewModel) {
         self.vm = vm
@@ -95,6 +91,94 @@ class ReaderPagerController: UIViewController {
     /// 排版或位置变了：回到 vm.position
     func reload() {
         view.backgroundColor = vm.style.palette.backgroundColor
+        resetAutoReading()
+    }
+
+    // MARK: 自动阅读（参照 legado：下一页从上往下逐行盖过当前页，盖满即翻到下一页）
+
+    private var autoLink: CADisplayLink?
+    private var autoLastStamp: CFTimeInterval = 0
+    private var autoProgress: CGFloat = 0
+    private var autoOverlay: UIView?
+    private var autoTarget: PagePosition?
+
+    func setAutoReading(_ on: Bool) {
+        if on, autoLink == nil {
+            let link = CADisplayLink(target: AutoReadProxy(self), selector: #selector(AutoReadProxy.step(_:)))
+            link.add(to: .main, forMode: .common)
+            autoLink = link
+            autoLastStamp = 0
+        } else if !on, let link = autoLink {
+            link.invalidate()
+            autoLink = nil
+            resetAutoReading()
+        }
+    }
+
+    /// 用户自己翻页、重新排版时：收起正在盖过来的下一页，从头计时
+    func resetAutoReading() {
+        autoOverlay?.removeFromSuperview()
+        autoOverlay = nil
+        autoTarget = nil
+        autoProgress = 0
+        autoLastStamp = 0
+    }
+
+    fileprivate func autoStep(_ link: CADisplayLink) {
+        guard vm.autoPaging else {
+            setAutoReading(false)
+            return
+        }
+        let elapsed = autoLastStamp == 0 ? 0 : min(link.timestamp - autoLastStamp, 0.1)
+        autoLastStamp = link.timestamp
+        guard !vm.autoPagePaused, elapsed > 0, view.window != nil else { return }
+        advanceAutoReading(by: CGFloat(elapsed) / CGFloat(max(vm.autoPageSeconds, 1)))
+    }
+
+    /// 前进一段（fraction：一屏的几分之几）。分页模式：下一页从顶部往下盖；子类（滚动）改为平滑滚动
+    func advanceAutoReading(by fraction: CGFloat) {
+        guard let current = currentAutoPosition() else { return }
+        if autoOverlay == nil {
+            guard let next = vm.position(after: current) else {
+                vm.stopAutoPage()
+                return
+            }
+            let page = makePage(next)
+            let clip = UIView(frame: CGRect(x: 0, y: 0, width: view.bounds.width, height: 0))
+            clip.clipsToBounds = true
+            clip.isUserInteractionEnabled = false
+            clip.backgroundColor = vm.style.palette.backgroundColor
+            page.loadViewIfNeeded()
+            page.view.frame = view.bounds
+            clip.addSubview(page.view)
+            let line = UIView(frame: CGRect(x: 0, y: 0, width: view.bounds.width, height: 1))
+            line.backgroundColor = vm.style.palette.textColor.withAlphaComponent(0.35)
+            line.tag = 9_001
+            clip.addSubview(line)
+            view.addSubview(clip)
+            autoOverlay = clip
+            autoTarget = next
+            autoProgress = 0
+        }
+        autoProgress = min(autoProgress + fraction, 1)
+        let height = view.bounds.height * autoProgress
+        autoOverlay?.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: height)
+        autoOverlay?.viewWithTag(9_001)?.frame = CGRect(x: 0, y: max(height - 1, 0), width: view.bounds.width, height: 1)
+        guard autoProgress >= 1, let target = autoTarget else { return }
+        let overlay = autoOverlay
+        autoOverlay = nil
+        autoTarget = nil
+        autoProgress = 0
+        showDirectly(target)
+        overlay?.removeFromSuperview()
+    }
+
+    /// 当前显示的页（自动阅读从这里往后）
+    func currentAutoPosition() -> PagePosition? { vm.position }
+
+    /// 不带动画直接换到某页（自动阅读盖满时）
+    func showDirectly(_ target: PagePosition) {
+        vm.didShow(target)
     }
 
     func turn(forward: Bool) {}
@@ -220,7 +304,23 @@ final class PageViewPager: ReaderPagerController, UIPageViewControllerDataSource
         pageController.setViewControllers([makePage(position)], direction: .forward, animated: false)
     }
 
+    override func currentAutoPosition() -> PagePosition? {
+        guard !isTurning else { return nil }
+        return (pageController?.viewControllers?.first as? PageContentViewController)?.content.position
+    }
+
+    override func showDirectly(_ target: PagePosition) {
+        pageController.setViewControllers([makePage(target)], direction: .forward, animated: false)
+        vm.didShow(target)
+    }
+
+    func pageViewController(_ pageViewController: UIPageViewController,
+                            willTransitionTo pendingViewControllers: [UIViewController]) {
+        resetAutoReading()
+    }
+
     override func turn(forward: Bool) {
+        resetAutoReading()
         guard !isTurning, let current = pageController.viewControllers?.first as? PageContentViewController else { return }
         let next = forward ? vm.position(after: current.content.position) : vm.position(before: current.content.position)
         guard let target = next else { return }
@@ -353,8 +453,19 @@ final class CoverPager: ReaderPagerController, UIGestureRecognizerDelegate {
     }
 
     override func turn(forward: Bool) {
+        resetAutoReading()
         guard !isAnimating, incoming == nil, prepare(forward: forward) else { return }
         finish(commit: true)
+    }
+
+    override func currentAutoPosition() -> PagePosition? {
+        guard !isAnimating, incoming == nil else { return nil }
+        return current?.content.position
+    }
+
+    override func showDirectly(_ target: PagePosition) {
+        show(target)
+        vm.didShow(target)
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -369,6 +480,7 @@ final class CoverPager: ReaderPagerController, UIGestureRecognizerDelegate {
         switch gesture.state {
         case .began:
             if vm.showMenu { vm.showMenu = false }
+            resetAutoReading()
             let forward = gesture.velocity(in: view).x * sign < 0
             _ = prepare(forward: forward)
         case .changed:
@@ -551,6 +663,18 @@ final class ScrollPager: ReaderPagerController, UITableViewDataSource, UITableVi
         isAdjusting = false
     }
 
+    /// 滚动模式的自动阅读：平滑向下滚，速度为每屏 N 秒
+    override func advanceAutoReading(by fraction: CGFloat) {
+        guard !table.isDragging, !table.isDecelerating else { return }
+        let maxY = max(table.contentSize.height - table.bounds.height, 0)
+        guard table.contentOffset.y < maxY - 0.5 else {
+            vm.stopAutoPage()
+            return
+        }
+        let target = min(table.contentOffset.y + rowHeight * fraction, maxY)
+        table.contentOffset = CGPoint(x: 0, y: target)
+    }
+
     override func turn(forward: Bool) {
         let maxY = max(table.contentSize.height - table.bounds.height, 0)
         let target = min(max(table.contentOffset.y + (forward ? rowHeight : -rowHeight), 0), maxY)
@@ -725,5 +849,23 @@ final class PageContentViewController: UIViewController {
             right.text = "\(content.pageLabel)  " + String(format: "%.1f%%", content.progress * 100)
             view.addSubview(right)
         }
+    }
+}
+
+
+/// CADisplayLink 会强引用 target：用弱引用中转，避免阅读页关掉后控制器不释放
+private final class AutoReadProxy: NSObject {
+    weak var owner: ReaderPagerController?
+
+    init(_ owner: ReaderPagerController) {
+        self.owner = owner
+    }
+
+    @objc func step(_ link: CADisplayLink) {
+        guard let owner else {
+            link.invalidate()
+            return
+        }
+        MainActor.assumeIsolated { owner.autoStep(link) }
     }
 }

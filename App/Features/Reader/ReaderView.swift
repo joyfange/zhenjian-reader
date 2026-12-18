@@ -731,7 +731,7 @@ struct AutoPageBar: View {
                     } label: {
                         Image(systemName: "minus").frame(width: 26, height: 26).contentShape(Rectangle())
                     }
-                    Text("每页 \(Int(vm.autoPageSeconds)) 秒")
+                    Text("每屏 \(Int(vm.autoPageSeconds)) 秒")
                         .font(.footnote.monospacedDigit())
                         .frame(minWidth: 70)
                     Button {
