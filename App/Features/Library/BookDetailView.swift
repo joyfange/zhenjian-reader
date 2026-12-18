@@ -65,6 +65,8 @@ struct BookDetailView: View {
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 90)
+            .frame(maxWidth: 680)
+            .frame(maxWidth: .infinity)
         }
         .background(alignment: .top) { backdrop }
         .navigationTitle("")

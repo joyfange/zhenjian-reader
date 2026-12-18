@@ -60,6 +60,8 @@ struct StatsView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 100)
+                .frame(maxWidth: 720)
+                .frame(maxWidth: .infinity)
             }
             .toolbar(.hidden, for: .navigationBar)
             .animation(.easeInOut(duration: 0.25), value: period)

@@ -66,6 +66,8 @@ struct MineView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 100)
+                .frame(maxWidth: 720)
+                .frame(maxWidth: .infinity)
             }
             .background(alignment: .top) {
                 LinearGradient(colors: [Color.accentColor.opacity(colorScheme == .dark ? 0.18 : 0.12), .clear],
@@ -255,16 +257,12 @@ struct AppBadge: View {
     let size: CGFloat
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-                .fill(LinearGradient(colors: [Color(red: 0.36, green: 0.42, blue: 0.95), Color(red: 0.55, green: 0.33, blue: 0.85)],
-                                     startPoint: .topLeading, endPoint: .bottomTrailing))
-            Image(systemName: "book.pages.fill")
-                .font(.system(size: size * 0.46, weight: .semibold))
-                .foregroundStyle(.white)
-        }
-        .frame(width: size, height: size)
-        .shadow(color: Color(red: 0.4, green: 0.35, blue: 0.9).opacity(0.3), radius: size * 0.12, y: size * 0.06)
+        Image("AppLogo")
+            .resizable()
+            .scaledToFill()
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: size * 0.225, style: .continuous))
+            .shadow(color: Color(red: 0.15, green: 0.15, blue: 0.45).opacity(0.3), radius: size * 0.12, y: size * 0.06)
     }
 }
 

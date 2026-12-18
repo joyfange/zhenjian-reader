@@ -79,12 +79,14 @@ struct RootView: View {
     @AppStorage(AppAppearance.key) private var appearanceRaw = 0
     @Query private var books: [Book]
     @State private var tab: RootTab = .bookshelf
+    @AppStorage("app.onboarded") private var onboarded = false
 
     var body: some View {
         tabs
             .overlay(alignment: .bottom) {
                 if speech.isActive, router.openBook == nil {
                     ReadAloudMiniBar(speech: speech) { openSpeakingBook() }
+                        .frame(maxWidth: 560)
                         .padding(.bottom, Self.miniBarBottom)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
@@ -101,6 +103,10 @@ struct RootView: View {
                 .preferredColorScheme(AppAppearance(rawValue: appearanceRaw)?.scheme)
             }
             .preferredColorScheme(AppAppearance(rawValue: appearanceRaw)?.scheme)
+            .sheet(isPresented: Binding(get: { !onboarded && router.openBook == nil }, set: { if !$0 { onboarded = true } })) {
+                OnboardingView { onboarded = true }
+                    .interactiveDismissDisabled()
+            }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
                     BackupManager.autoBackupIfNeeded(context: context)
