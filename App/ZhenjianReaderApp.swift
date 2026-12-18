@@ -11,7 +11,7 @@ struct ZhenjianReaderApp: App {
 
     var body: some Scene {
         WindowGroup {
-            BookshelfView()
+            RootView()
                 .environmentObject(settings)
         }
         .modelContainer(for: [Book.self, Annotation.self])

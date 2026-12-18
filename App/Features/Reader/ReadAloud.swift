@@ -122,6 +122,8 @@ final class ReadAloudController: NSObject, ObservableObject {
         return vm
     }
 
+    var isReaderVisible: Bool { readerVisible }
+
     func setReaderVisible(_ visible: Bool) {
         readerVisible = visible
         applyIdleTimer()
@@ -222,6 +224,7 @@ final class ReadAloudController: NSObject, ObservableObject {
         guard state == .playing else { return }
         synthesizer.pauseSpeaking(at: .word)
         state = .paused
+        ReadingStatsStore.shared.endListening()
         updateNowPlaying()
     }
 
@@ -239,6 +242,7 @@ final class ReadAloudController: NSObject, ObservableObject {
 
     func stop() {
         guard state != .idle else { return }
+        ReadingStatsStore.shared.endListening()
         resetQueue()
         state = .idle
         current = nil
@@ -498,6 +502,7 @@ final class ReadAloudController: NSObject, ObservableObject {
         }
         segmentIndex = item.segment
         segmentCount = item.segmentCount
+        if !readerVisible, let id = vm?.book.id { ReadingStatsStore.shared.noteListening(id) }
         vm?.setSpeechMark(chapter: item.chapter, range: item.segmentRange, follow: followsPage)
         updateNowPlaying()
     }

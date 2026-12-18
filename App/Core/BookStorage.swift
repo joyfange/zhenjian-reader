@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 enum BookStorage {
     static var booksDirectory: URL {
@@ -50,5 +51,62 @@ enum BookStorage {
         try? FileManager.default.removeItem(at: textURL(for: id))
         try? FileManager.default.removeItem(at: tocURL(for: id))
         try? FileManager.default.removeItem(at: contentDirectory(for: id))
+        removeCustomCovers(for: id)
+    }
+
+    /// 自定义封面：Books/<id>.cover-<时间>.jpg，换封面时文件名变化，避免图片缓存显示旧图
+    static func saveCustomCover(_ data: Data, for id: UUID) -> String? {
+        guard let image = UIImage(data: data) else { return nil }
+        let maxSide: CGFloat = 900
+        let scale = min(1, maxSide / max(image.size.width, image.size.height, 1))
+        let size = CGSize(width: max(1, image.size.width * scale), height: max(1, image.size.height * scale))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let resized = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+        guard let jpeg = resized.jpegData(compressionQuality: 0.85) else { return nil }
+        removeCustomCovers(for: id)
+        let name = "\(id.uuidString).cover-\(Int(Date().timeIntervalSince1970)).jpg"
+        do {
+            try jpeg.write(to: booksDirectory.appending(path: name), options: .atomic)
+            return name
+        } catch {
+            return nil
+        }
+    }
+
+    static func removeCustomCovers(for id: UUID) {
+        let prefix = "\(id.uuidString).cover-"
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: booksDirectory.path)) ?? []
+        for name in names where name.hasPrefix(prefix) {
+            try? FileManager.default.removeItem(at: booksDirectory.appending(path: name))
+        }
+    }
+
+    /// 书占用的空间（字节）
+    static func size(of id: UUID) -> Int {
+        var total = 0
+        let manager = FileManager.default
+        for url in [textURL(for: id), tocURL(for: id)] {
+            total += (try? manager.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+        }
+        if let enumerator = manager.enumerator(at: contentDirectory(for: id), includingPropertiesForKeys: [.fileSizeKey]) {
+            for case let url as URL in enumerator {
+                total += (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            }
+        }
+        return total
+    }
+
+    /// 全部书籍占用的空间（字节）
+    static func totalSize() -> Int {
+        var total = 0
+        if let enumerator = FileManager.default.enumerator(at: booksDirectory, includingPropertiesForKeys: [.fileSizeKey]) {
+            for case let url as URL in enumerator {
+                total += (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            }
+        }
+        return total
     }
 }

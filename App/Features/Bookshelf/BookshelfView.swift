@@ -34,11 +34,11 @@ struct BookshelfView: View {
     @Query private var books: [Book]
     @AppStorage("shelf.gridMode") private var gridMode = false
     @AppStorage("shelf.filter") private var filterRaw = ShelfFilter.all.rawValue
-    @State private var openBook: Book?
+    @ObservedObject private var router = AppRouter.shared
+    @State private var detailBook: Book?
     @State private var errorMessage: String?
     @State private var searchText = ""
     @State private var isImporting = false
-    @ObservedObject private var speech = ReadAloudController.shared
 
     private var filter: ShelfFilter { ShelfFilter(rawValue: filterRaw) ?? .all }
 
@@ -83,14 +83,9 @@ struct BookshelfView: View {
                 }
             }
             .navigationTitle("书架")
-            .overlay(alignment: .bottom) {
-                if speech.isActive, openBook == nil {
-                    ReadAloudMiniBar(speech: speech) { openSpeakingBook() }
-                        .padding(.bottom, Self.miniBarBottom)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
+            .navigationDestination(item: $detailBook) { book in
+                BookDetailView(book: book)
             }
-            .animation(.easeOut(duration: 0.22), value: speech.isActive)
             .overlay {
                 if isImporting {
                     ProgressView("正在导入…")
@@ -99,7 +94,6 @@ struct BookshelfView: View {
                         .glassPanel(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 }
             }
-            .searchable(text: $searchText, prompt: "搜索书名或作者")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
@@ -115,13 +109,6 @@ struct BookshelfView: View {
                         Image(systemName: "plus")
                     }
                 }
-            }
-        }
-        .fullScreenCover(item: $openBook) { book in
-            if book.format == "pdf" {
-                PDFReaderView(book: book, settings: settings) { closeReader() }
-            } else {
-                ReaderView(book: book, settings: settings) { closeReader() }
             }
         }
         .onOpenURL { url in importFiles([url]) }
@@ -200,7 +187,7 @@ struct BookshelfView: View {
                     BookGridCell(book: book)
                 }
                 .buttonStyle(.plain)
-                .contextMenu { deleteButton(book) }
+                .contextMenu { bookMenu(book) }
             }
         }
         .padding(.top, 4)
@@ -215,7 +202,7 @@ struct BookshelfView: View {
                     BookListCard(book: book)
                 }
                 .buttonStyle(.plain)
-                .contextMenu { deleteButton(book) }
+                .contextMenu { bookMenu(book) }
             }
         }
     }
@@ -235,35 +222,9 @@ struct BookshelfView: View {
     }
 
     private func open(_ book: Book) {
-        guard openBook == nil else { return }
-        let cover = BookStorage.coverURL(relativePath: book.coverPath).flatMap { ReaderImageCache.image(at: $0.path) }
-        let paper = settings.effectivePalette(systemDark: colorScheme == .dark).backgroundColor
-        BookOpener.open(bookID: book.id, coverImage: cover, paperColor: paper) {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) { openBook = book }
-        }
+        router.open(book, paperColor: settings.paperColor(for: colorScheme))
     }
 
-    /// iOS 26 的搜索框在底部，迷你播放条放在它上面
-    private static var miniBarBottom: CGFloat {
-        if #available(iOS 26, *) { return 64 }
-        return 10
-    }
-
-    private func openSpeakingBook() {
-        guard let id = speech.bookID, let book = books.first(where: { $0.id == id }) else {
-            speech.stop()
-            return
-        }
-        open(book)
-    }
-
-    private func closeReader() {
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) { openBook = nil }
-    }
 
     private func importFiles(_ urls: [URL]) {
         guard !urls.isEmpty, !isImporting else { return }
@@ -293,17 +254,19 @@ struct BookshelfView: View {
         }
     }
 
-    private func delete(_ book: Book) {
-        if speech.bookID == book.id { speech.stop() }
-        BookTransitionCenter.shared.forget(book.id)
-        ShelfInfoCache.forget(book.id)
-        BookStorage.delete(id: book.id)
-        let id = book.id
-        if let notes = try? context.fetch(FetchDescriptor<Annotation>(predicate: #Predicate<Annotation> { $0.bookID == id })) {
-            for note in notes { context.delete(note) }
+    @ViewBuilder
+    private func bookMenu(_ book: Book) -> some View {
+        Button { detailBook = book } label: { Label("书籍详情", systemImage: "info.circle") }
+        Button { BookActions.setFinished(book, !ShelfFilter.finished.contains(book)) } label: {
+            ShelfFilter.finished.contains(book)
+                ? Label("标为在读", systemImage: "book")
+                : Label("标为已读完", systemImage: "checkmark.circle")
         }
-        context.delete(book)
-        try? context.save()
+        deleteButton(book)
+    }
+
+    private func delete(_ book: Book) {
+        BookActions.delete(book, context: context)
     }
 }
 

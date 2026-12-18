@@ -8,6 +8,7 @@ struct ReaderView: View {
     @ObservedObject private var replaceRules = ReplaceRuleStore.shared
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.scenePhase) private var scenePhase
     @State private var originalBrightness: CGFloat?
     private let onClose: () -> Void
 
@@ -23,6 +24,18 @@ struct ReaderView: View {
 
     private func close() {
         if !BookCloser.close() { onClose() }
+    }
+
+    /// 从笔记页、搜索页打开时跳到对应位置
+    private func consumeJump() {
+        guard vm.isConfigured, let jump = AppRouter.shared.takeJump(for: vm.book.id) else { return }
+        vm.attach(modelContext)
+        switch jump {
+        case .annotation(let id):
+            if let annotation = vm.annotations.first(where: { $0.id == id }) { vm.open(annotation) }
+        case .search(let hit, let query):
+            vm.open(hit, query: query)
+        }
     }
 
     var body: some View {
@@ -96,12 +109,26 @@ struct ReaderView: View {
             if vm.speech.isActive, vm.speech.vm !== vm { vm.speech.stop() }
             vm.speech.screenBaseline = { [settings] in settings.keepScreenOn }
             vm.speech.setReaderVisible(true)
+            ReadingStatsStore.shared.resetListeningMark()
+            ReadingStatsStore.shared.beginReading(vm.book.id)
             applyScreenSettings()
+            consumeJump()
         }
         .onDisappear {
             // 退出阅读页不停止朗读（书架底部有迷你播放条，锁屏也能控制）
             vm.speech.setReaderVisible(false)
+            ReadingStatsStore.shared.endReading()
             restoreScreenSettings()
+        }
+        .onChange(of: vm.isConfigured) { _, configured in
+            if configured { consumeJump() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                ReadingStatsStore.shared.beginReading(vm.book.id)
+            } else {
+                ReadingStatsStore.shared.endReading()
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: BookCloser.willClose)) { _ in
             // 合书动画一开始就把亮度慢慢调回系统值，免得回到书架后才突然变亮

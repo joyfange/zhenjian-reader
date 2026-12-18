@@ -292,6 +292,7 @@ final class ReaderViewModel: ObservableObject {
         book.progress = progress(of: p)
         book.lastReadAt = Date()
         book.currentChapterTitle = chapters[p.chapter].title
+        if speech.isReaderVisible { ReadingStatsStore.shared.noteReading(book.id) }
         if !isSpeechJumping { noteSpeechFollow(at: p) }
     }
 
