@@ -16,7 +16,7 @@ struct MinePageSection<Content: View>: View {
         VStack(alignment: .leading, spacing: 8) {
             if let title {
                 Text(title)
-                    .font(.footnote.weight(.semibold))
+                    .font(.themed(.footnote).weight(.semibold))
                     .foregroundStyle(.secondary)
                     .padding(.leading, 6)
             }
@@ -25,7 +25,7 @@ struct MinePageSection<Content: View>: View {
                 .glassPanel(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             if let footer {
                 Text(footer)
-                    .font(.caption)
+                    .font(.themed(.caption))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6)
             }
@@ -80,13 +80,13 @@ struct OptionListPage<Value: Hashable>: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(option.title).foregroundStyle(.primary)
                                 if let detail = option.detail {
-                                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                                    Text(detail).font(.themed(.caption)).foregroundStyle(.secondary)
                                 }
                             }
                             Spacer()
                             if selection == option.value {
                                 Image(systemName: "checkmark")
-                                    .font(.body.weight(.semibold))
+                                    .font(.themed(.body).weight(.semibold))
                                     .foregroundStyle(Color.accentColor)
                             }
                         }
@@ -138,7 +138,7 @@ struct FontManagerView: View {
             .glassPanel(in: RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true)
             if !fonts.isEmpty {
                 Text("长按字体可以删除。字体文件只保存在本机。")
-                    .font(.caption)
+                    .font(.themed(.caption))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6)
             }
@@ -170,12 +170,12 @@ struct FontManagerView: View {
                         .font(fontName.map { Font.custom($0, size: 15) } ?? .system(size: 15))
                         .foregroundStyle(.secondary)
                     if let detail {
-                        Text(detail).font(.caption2).foregroundStyle(.tertiary)
+                        Text(detail).font(.themed(.caption2)).foregroundStyle(.tertiary)
                     }
                 }
                 Spacer()
                 if selected {
-                    Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(Color.accentColor)
+                    Image(systemName: "checkmark").font(.themed(.body).weight(.semibold)).foregroundStyle(Color.accentColor)
                 }
             }
             .padding(.vertical, 10)
@@ -223,7 +223,7 @@ struct ReadAloudSettingsView: View {
                     Text("语速")
                     Slider(value: $speech.speed, in: ReadAloudController.speedRange, step: 0.05)
                     Text(String(format: "%.2f×", speech.speed))
-                        .font(.callout.monospacedDigit())
+                        .font(.themed(.callout).monospacedDigit())
                         .foregroundStyle(.secondary)
                         .frame(width: 52, alignment: .trailing)
                 }
@@ -251,7 +251,7 @@ struct ReadAloudSettingsView: View {
                         Text("对白音调")
                         Slider(value: $speech.dialoguePitch, in: 0.7...1.5, step: 0.05)
                         Text(String(format: "%.2f", speech.dialoguePitch))
-                            .font(.callout.monospacedDigit())
+                            .font(.themed(.callout).monospacedDigit())
                             .foregroundStyle(.secondary)
                             .frame(width: 44, alignment: .trailing)
                     }
@@ -263,7 +263,7 @@ struct ReadAloudSettingsView: View {
                     Text("段间停顿")
                     Slider(value: $speech.paragraphPause, in: 0...1.5, step: 0.05)
                     Text(String(format: "%.2f 秒", speech.paragraphPause))
-                        .font(.callout.monospacedDigit())
+                        .font(.themed(.callout).monospacedDigit())
                         .foregroundStyle(.secondary)
                         .frame(width: 62, alignment: .trailing)
                 }
@@ -286,7 +286,7 @@ struct ReadAloudSettingsView: View {
             Spacer()
             Text(value).foregroundStyle(.secondary).lineLimit(1)
             Image(systemName: "chevron.right")
-                .font(.caption.weight(.medium))
+                .font(.themed(.caption).weight(.medium))
                 .foregroundStyle(Color.secondary.opacity(0.65))
         }
         .frame(minHeight: 50)
@@ -319,7 +319,7 @@ struct VoicePickerPage: View {
                 }
             }
             Text("想要更自然的声音：系统设置 › 辅助功能 › 朗读内容 › 声音 › 中文，下载「增强」或「高级」语音。")
-                .font(.caption)
+                .font(.themed(.caption))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 6)
         }
@@ -335,7 +335,7 @@ struct VoicePickerPage: View {
                 Text(title).foregroundStyle(.primary)
                 Spacer()
                 if selection == id {
-                    Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(Color.accentColor)
+                    Image(systemName: "checkmark").font(.themed(.body).weight(.semibold)).foregroundStyle(Color.accentColor)
                 }
             }
             .frame(minHeight: 48)
@@ -567,11 +567,11 @@ struct StorageView: View {
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(book.title).lineLimit(1)
-                                Text(book.format.uppercased()).font(.caption2).foregroundStyle(.secondary)
+                                Text(book.format.uppercased()).font(.themed(.caption2)).foregroundStyle(.secondary)
                             }
                             Spacer()
                             Text(format(sizes[book.id] ?? 0))
-                                .font(.callout.monospacedDigit())
+                                .font(.themed(.callout).monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
                         .frame(minHeight: 50)
@@ -656,7 +656,7 @@ struct OtherSettingsView: View {
                         Spacer()
                         Text(LaunchPreferences.tabTitle(launchTab)).foregroundStyle(.secondary)
                         Image(systemName: "chevron.right")
-                            .font(.caption.weight(.medium))
+                            .font(.themed(.caption).weight(.medium))
                             .foregroundStyle(Color.secondary.opacity(0.65))
                     }
                     .frame(minHeight: 50)
@@ -703,8 +703,8 @@ struct PrivacyView: View {
 
     private func item(_ title: String, _ detail: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.subheadline.weight(.semibold))
-            Text(detail).font(.footnote).foregroundStyle(.secondary)
+            Text(title).font(.themed(.subheadline).weight(.semibold))
+            Text(detail).font(.themed(.footnote)).foregroundStyle(.secondary)
         }
     }
 }

@@ -47,7 +47,7 @@ struct LibrarySearchView: View {
                                         VStack(alignment: .leading, spacing: 3) {
                                             Text(book.title).lineLimit(1)
                                             Text(book.author.isEmpty ? book.progressLabel : "\(book.author) · \(book.progressLabel)")
-                                                .font(.caption)
+                                                .font(.themed(.caption))
                                                 .foregroundStyle(.secondary)
                                                 .lineLimit(1)
                                         }
@@ -78,9 +78,9 @@ struct LibrarySearchView: View {
                                     open(result.id, hit: hit)
                                 } label: {
                                     VStack(alignment: .leading, spacing: 4) {
-                                        Text(hit.chapterTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                        Text(hit.chapterTitle).font(.themed(.caption)).foregroundStyle(.secondary).lineLimit(1)
                                         highlighted(hit.snippet, keyword: searchedQuery)
-                                            .font(.subheadline)
+                                            .font(.themed(.subheadline))
                                             .lineLimit(3)
                                     }
                                     .contentShape(Rectangle())
@@ -112,7 +112,7 @@ struct LibrarySearchView: View {
         if recent.isEmpty {
             Section {
                 Text("可以搜书名、作者，也可以在所有书的正文里找一句话。")
-                    .font(.subheadline)
+                    .font(.themed(.subheadline))
                     .foregroundStyle(.secondary)
             }
         } else {
@@ -130,7 +130,7 @@ struct LibrarySearchView: View {
                 HStack {
                     Text("最近搜索")
                     Spacer()
-                    Button("清除") { recentRaw = "" }.font(.caption)
+                    Button("清除") { recentRaw = "" }.font(.themed(.caption))
                 }
             }
         }

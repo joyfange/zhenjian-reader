@@ -121,12 +121,11 @@ struct AppearanceSettingsView: View {
                 link("主题切换", icon: "moon.circle", value: model.draft.displayName) { AppearanceThemeSwitchPage() }
             }
             AppearanceGroup {
-                link("阅读界面", icon: "doc.text",
-                     value: settings.bindReaderTheme ? "跟随外观" : readerSettings.effectiveTheme(systemDark: colorScheme == .dark).name) {
+                link("阅读界面", icon: "doc.text", value: settings.readerBarStyle.title) {
                     AppearanceReaderPage()
                 }
                 link("Tab 栏", icon: "rectangle.bottomthird.inset.filled",
-                     value: settings.showsSearchTab ? "图标与文字" : "无搜索按钮") { AppearanceTabBarPage() }
+                     value: settings.showTabLabels ? "图标与文字" : "仅图标") { AppearanceTabBarPage() }
                 link("书架", icon: "books.vertical",
                      value: "\(settings.shelfColumns) 列 · \(Int(settings.coverWidth.rounded())) pt") { AppearanceShelfPage() }
                 link("默认封面", icon: "book.closed",
@@ -163,7 +162,7 @@ struct AppearanceSettingsView: View {
             }
             if let message = model.message {
                 Text(message)
-                    .font(.footnote)
+                    .font(.themed(.footnote))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6)
             }
@@ -275,7 +274,7 @@ struct AppearanceGroup<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let title {
-                Text(title).font(.footnote).foregroundStyle(.secondary).padding(.leading, 4)
+                Text(title).font(.themed(.footnote)).foregroundStyle(.secondary).padding(.leading, 4)
             }
             content
         }
@@ -312,7 +311,7 @@ struct AppearanceRowLabel: View {
                 Text(title).foregroundStyle(.primary)
                 Spacer(minLength: 8)
                 if let value {
-                    Text(value).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    Text(value).font(.themed(.subheadline)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 if chevron {
                     Image(systemName: "chevron.right")
@@ -331,7 +330,7 @@ struct AppearanceTextCard: View {
         AppearanceCard {
             HStack(spacing: 10) {
                 if let icon { Image(systemName: icon).font(.system(size: 17)).foregroundStyle(.secondary) }
-                Text(text).font(.subheadline).foregroundStyle(.secondary)
+                Text(text).font(.themed(.subheadline)).foregroundStyle(.secondary)
             }
         }
     }
@@ -361,7 +360,7 @@ struct AppearanceSliderRow: View {
                 HStack {
                     Text(title).foregroundStyle(.primary)
                     Spacer()
-                    Text(format(value)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(format(value)).font(.themed(.subheadline).monospacedDigit()).foregroundStyle(.secondary)
                 }
                 if let step {
                     Slider(value: $value, in: range, step: step)
@@ -474,7 +473,7 @@ struct AppearanceImageButton: View {
                 Text(title)
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
             }
-            .font(.caption.weight(.medium))
+            .font(.themed(.caption).weight(.medium))
             .foregroundStyle(.tint)
             .padding(.horizontal, 10)
             .frame(height: 28)
@@ -522,12 +521,15 @@ struct AppearanceImageRow: View {
     let title: String
     var buttonTitle = "选择"
     let imageID: String?
+    var leading: AnyView? = nil
+    var dimmed = false
     let onChange: (String?) -> Void
 
     var body: some View {
         AppearanceCard {
             HStack(spacing: 10) {
-                Text(title).foregroundStyle(.primary)
+                if let leading { leading }
+                Text(title).foregroundStyle(dimmed ? .secondary : .primary)
                 Spacer()
                 if let image = ThemeAssetStore.shared.image(for: imageID) {
                     Image(uiImage: image).resizable().scaledToFill()
@@ -555,9 +557,9 @@ struct AppearanceImageSlot: View {
                     Image(uiImage: image).resizable().scaledToFill()
                         .frame(width: 44, height: 62)
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    Text(filledText).font(.subheadline).foregroundStyle(.primary)
+                    Text(filledText).font(.themed(.subheadline)).foregroundStyle(.primary)
                 } else {
-                    Text(emptyText).font(.subheadline).foregroundStyle(.secondary)
+                    Text(emptyText).font(.themed(.subheadline)).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
             }
@@ -883,27 +885,109 @@ struct ThemeColorPresetEditor: View {
 
 // MARK: - 阅读界面
 
-/// 阅读页的配色与背景；开启「绑定阅读主题」时跟随外观主题
 struct AppearanceReaderPage: View {
     @ObservedObject private var model = AppearanceLiveModel.shared
     @EnvironmentObject private var readerSettings: ReaderSettings
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        Group {
-            if model.settings.bindReaderTheme {
-                AppearancePage(title: "阅读界面") {
-                    AppearanceGroup {
-                        AppearanceTextCard(text: "已开启「绑定阅读主题」：阅读页底色和文字跟随外观主题。", icon: "link")
-                        AppearanceToggleRow(title: "绑定阅读主题", isOn: Binding(
-                            get: { model.settings.bindReaderTheme },
-                            set: { on in model.colorTheme { $0.bindReaderTheme = on } }
-                        ))
+        AppearancePage(title: "阅读界面") {
+            AppearanceGroup {
+                AppearancePickerRow(title: "底栏样式", options: ThemeReaderBarStyle.allCases.map { ($0, $0.title) },
+                                    selection: Binding(
+                                        get: { model.settings.readerBarStyle },
+                                        set: { value in model.custom { $0.readerBarStyle = value } }
+                                    ))
+                Text("经典：进度、亮度和一排按钮在一张卡片里；聊天输入框：进度卡片下面是一条像输入框的胶囊（目录、搜索、听书、设置、更多）。")
+                    .font(.themed(.footnote)).foregroundStyle(.secondary).padding(.horizontal, 6)
+            }
+            AppearanceGroup {
+                NavigationLink {
+                    AppearanceReaderToolbarPage()
+                } label: {
+                    AppearanceCard {
+                        HStack(spacing: 8) {
+                            Text("阅读工具栏图标").foregroundStyle(.primary)
+                            Spacer(minLength: 8)
+                            ForEach(ThemeReaderToolbarItem.allCases) { item in
+                                AppearanceToolbarIconPreview(item: item, dark: false, size: 13)
+                            }
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                                .padding(.leading, 4)
+                        }
                     }
                 }
-            } else {
-                ReaderSettingsSheet(settings: readerSettings, isEPUB: true, systemDark: colorScheme == .dark,
-                                    focus: .readerTheme, embedded: true)
+                .buttonStyle(.plain)
+            }
+            AppearanceGroup("阅读页配色") {
+                if model.settings.bindReaderTheme {
+                    AppearanceTextCard(text: "已开启「绑定阅读主题」，阅读页底色和文字跟随外观主题。", icon: "link")
+                } else {
+                    NavigationLink {
+                        ReaderSettingsSheet(settings: readerSettings, isEPUB: true, systemDark: colorScheme == .dark,
+                                            focus: .readerTheme, embedded: true)
+                    } label: {
+                        AppearanceRowLabel(title: "阅读主题与背景", icon: "book",
+                                           value: readerSettings.effectiveTheme(systemDark: colorScheme == .dark).name, chevron: true)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+}
+
+/// 工具栏图标预览：选了图片显示图片，否则系统图标（强调色）
+struct AppearanceToolbarIconPreview: View {
+    @ObservedObject private var model = AppearanceLiveModel.shared
+    let item: ThemeReaderToolbarItem
+    let dark: Bool
+    var size: CGFloat = 22
+
+    var body: some View {
+        if let id = model.settings.readerToolbarIcons?[item.key(dark: dark)], let image = ThemeAssetStore.shared.image(for: id) {
+            Image(uiImage: image).resizable().scaledToFit().frame(width: size + 4, height: size + 4)
+        } else {
+            Image(systemName: item.symbol)
+                .font(.system(size: size))
+                .foregroundStyle(.tint)
+                .frame(minWidth: size + 4)
+        }
+    }
+}
+
+struct AppearanceReaderToolbarPage: View {
+    @ObservedObject private var model = AppearanceLiveModel.shared
+
+    var body: some View {
+        AppearancePage(title: "阅读工具栏图标") {
+            AppearanceGroup {
+                AppearanceSliderRow(title: "图标大小", value: Binding(
+                    get: { model.settings.readerToolbarIconSize },
+                    set: { value in model.custom { $0.readerToolbarIconSize = value.rounded() } }
+                ), range: 12...30, step: 1, format: AppearanceSliderRow.points)
+                Text("调整阅读工具栏图标的显示大小，默认 19 pt")
+                    .font(.themed(.footnote)).foregroundStyle(.secondary).padding(.horizontal, 6)
+            }
+            ForEach(ThemeReaderToolbarItem.allCases) { item in
+                AppearanceGroup(item.title) {
+                    iconRow(item, dark: false)
+                    iconRow(item, dark: true)
+                }
+            }
+        }
+    }
+
+    private func iconRow(_ item: ThemeReaderToolbarItem, dark: Bool) -> some View {
+        AppearanceImageRow(title: dark ? "深色" : "亮色", buttonTitle: "选择图片",
+                           imageID: model.settings.readerToolbarIcons?[item.key(dark: dark)],
+                           leading: AnyView(AppearanceToolbarIconPreview(item: item, dark: dark)), dimmed: dark) { id in
+            model.custom { custom in
+                var icons = custom.readerToolbarIcons ?? [:]
+                icons[item.key(dark: dark)] = id
+                custom.readerToolbarIcons = icons.isEmpty ? nil : icons
             }
         }
     }
@@ -914,8 +998,36 @@ struct AppearanceReaderPage: View {
 struct AppearanceTabBarPage: View {
     @ObservedObject private var model = AppearanceLiveModel.shared
 
+    private let tabs: [(key: String, title: String, symbol: String)] = [
+        ("shelf", "书架", "books.vertical"), ("notes", "笔记", "highlighter"),
+        ("stats", "统计", "chart.bar"), ("mine", "我的", "person"),
+    ]
+
     var body: some View {
         AppearancePage(title: "Tab 栏") {
+            AppearanceGroup {
+                AppearanceToggleRow(title: "显示标签文字", isOn: Binding(
+                    get: { model.settings.showTabLabels },
+                    set: { on in model.custom { $0.showTabLabels = on } }
+                ))
+                AppearanceToggleRow(title: "经典底栏", isOn: Binding(
+                    get: { model.settings.classicTabBar },
+                    set: { on in model.custom { $0.classicTabBar = on } }
+                ))
+            }
+            AppearanceGroup {
+                AppearanceSliderRow(title: "图标大小", value: Binding(
+                    get: { model.settings.tabIconSize },
+                    set: { value in model.custom { $0.tabIconSize = value.rounded() } }
+                ), range: 16...36, step: 1, format: AppearanceSliderRow.points)
+            }
+            ForEach(tabs, id: \.key) { tab in
+                AppearanceGroup(tab.title) {
+                    ForEach(ThemeTabIconState.allCases) { state in
+                        iconRow(key: tab.key, symbol: tab.symbol, state: state)
+                    }
+                }
+            }
             AppearanceGroup("搜索按钮") {
                 AppearanceToggleRow(title: "显示搜索按钮", isOn: Binding(
                     get: { model.settings.showsSearchTab },
@@ -925,8 +1037,33 @@ struct AppearanceTabBarPage: View {
                     get: { model.settings.tabBarMinimizesOnScroll },
                     set: { on in model.custom { $0.tabBarMinimizesOnScroll = on } }
                 ))
-                Text("关闭搜索按钮后，可以在书架顶部搜索。收起底栏需要 iOS 26。")
-                    .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 6)
+                if model.settings.showsSearchTab {
+                    ForEach(ThemeTabIconState.allCases) { state in
+                        iconRow(key: "search", symbol: "magnifyingglass", state: state)
+                    }
+                }
+                Text("关闭搜索按钮后，可以在书架顶部搜索（书架 › 顶部样式）。下滑收起底栏需要 iOS 26，经典底栏不收起。")
+                    .font(.themed(.footnote)).foregroundStyle(.secondary).padding(.horizontal, 6)
+            }
+        }
+    }
+
+    private func iconRow(key: String, symbol: String, state: ThemeTabIconState) -> some View {
+        let id = key + "." + state.rawValue
+        let custom = model.settings
+        let preview: AnyView
+        if let image = ThemeAssetStore.shared.image(for: custom.tabIcon(key, state: state)) {
+            preview = AnyView(Image(uiImage: image).resizable().scaledToFit().frame(width: 24, height: 24).frame(width: 30))
+        } else {
+            preview = AnyView(Image(systemName: symbol).font(.system(size: 20))
+                .foregroundStyle(state.isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary)).frame(width: 30))
+        }
+        return AppearanceImageRow(title: state.title, buttonTitle: "选择图片", imageID: custom.tabStateIcons?[id],
+                                  leading: preview, dimmed: !state.isSelected) { newID in
+            model.custom { value in
+                var icons = value.tabStateIcons ?? [:]
+                icons[id] = newID
+                value.tabStateIcons = icons.isEmpty ? nil : icons
             }
         }
     }
@@ -939,6 +1076,13 @@ struct AppearanceShelfPage: View {
 
     var body: some View {
         AppearancePage(title: "书架设置") {
+            AppearanceGroup {
+                AppearancePickerRow(title: "顶部样式", options: ThemeShelfTopStyle.allCases.map { ($0, $0.title) },
+                                    selection: Binding(
+                                        get: { model.settings.shelfTopStyle },
+                                        set: { value in model.custom { $0.shelfTopStyle = value } }
+                                    ))
+            }
             AppearanceGroup("每行几本（封面模式）") {
                 AppearanceSegmentedCard(options: ThemeCustomization.shelfColumnsRange.map { ($0, "\($0) 列") }, selection: Binding(
                     get: { model.settings.shelfColumns },
@@ -951,7 +1095,25 @@ struct AppearanceShelfPage: View {
                     set: { value in model.custom { $0.coverWidth = value.rounded() } }
                 ), range: ThemeCustomization.coverWidthRange, step: 2, format: AppearanceSliderRow.points)
                 Text("屏幕放不下时会自动缩小封面。")
-                    .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 6)
+                    .font(.themed(.footnote)).foregroundStyle(.secondary).padding(.horizontal, 6)
+            }
+            AppearanceGroup {
+                AppearanceToggleRow(title: "显示标签", isOn: Binding(
+                    get: { model.settings.shelfShowTags },
+                    set: { on in model.custom { $0.shelfShowTags = on } }
+                ))
+                AppearanceSegmentedCard(title: "文字颜色", options: ThemeTagColorStyle.allCases.map { ($0, $0.title) },
+                                        selection: Binding(
+                                            get: { model.settings.shelfTagColor },
+                                            set: { value in model.custom { $0.shelfTagColor = value } }
+                                        ))
+                if model.settings.shelfTagColor == .custom {
+                    AppearanceColorRow(title: "自定义颜色", hex: model.settings.shelfTagCustomColor) { hex in
+                        model.custom { $0.shelfTagCustomColor = hex }
+                    }
+                }
+                Text("标签是列表模式里书名旁的格式标记（TXT、EPUB…）。")
+                    .font(.themed(.footnote)).foregroundStyle(.secondary).padding(.horizontal, 6)
             }
         }
     }
@@ -990,7 +1152,7 @@ struct AppearanceCoverPage: View {
                 }
             }
             Text("没有封面的书使用默认封面；开启「强制使用」后所有书都用默认封面。")
-                .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 6)
+                .font(.themed(.footnote)).foregroundStyle(.secondary).padding(.horizontal, 6)
         }
     }
 }
@@ -1086,7 +1248,7 @@ struct AppearanceColorsPage: View {
                                         set: { value in model.custom { $0.fontPostScriptName = value.isEmpty ? nil : value } }
                                     ))
                 Text("界面字体用于书架、笔记、统计、我的等页面；字体在「我的 › 字体管理」导入。")
-                    .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 6)
+                    .font(.themed(.footnote)).foregroundStyle(.secondary).padding(.horizontal, 6)
             }
         }
         .onAppear { fonts = FontStore.list() }
@@ -1157,10 +1319,10 @@ struct AppearanceBackgroundPage: View {
             AppThemeCanvas()
                 .environment(\.themePageScope, scope)
             VStack(spacing: 5) {
-                Text("背景预览").font(.headline).foregroundStyle(.primary)
+                Text("背景预览").font(.themed(.headline)).foregroundStyle(.primary)
                 Text("\(scope.title) · \(scheme == .dark ? "深色模式" : "亮色模式")")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                Text("弱文字样例").font(.caption).foregroundStyle(.tertiary)
+                    .font(.themed(.subheadline)).foregroundStyle(.secondary)
+                Text("弱文字样例").font(.themed(.caption)).foregroundStyle(.tertiary)
             }
             .padding(.horizontal, 22)
             .padding(.vertical, 14)
@@ -1248,7 +1410,7 @@ struct AppearanceEffectPage: View {
                     set: { value in model.custom { $0.glowIntensity = value } }
                 ), range: 0...1, format: AppearanceSliderRow.percent)
                 Text("透明模式下，卡片和背景图后面的柔光。")
-                    .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 6)
+                    .font(.themed(.footnote)).foregroundStyle(.secondary).padding(.horizontal, 6)
             }
         }
     }
@@ -1308,7 +1470,7 @@ struct AppearanceCardPage: View {
                         }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(dark ? "深色模式" : "浅色模式").foregroundStyle(.primary)
-                            Text(imageID == nil ? "未设置" : "已设置").font(.footnote).foregroundStyle(.secondary)
+                            Text(imageID == nil ? "未设置" : "已设置").font(.themed(.footnote)).foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 0)
                     }
@@ -1331,15 +1493,15 @@ struct AppearanceCardPage: View {
             }
             AppearanceGroup {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("卡片预览").font(.footnote).foregroundStyle(.secondary)
+                    Text("卡片预览").font(.themed(.footnote)).foregroundStyle(.secondary)
                     HStack(spacing: 12) {
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .fill(Color.accentColor.opacity(0.85))
                             .frame(width: 44, height: 60)
                             .overlay(Image(systemName: "book.closed.fill").foregroundStyle(.white))
                         VStack(alignment: .leading, spacing: 5) {
-                            Text("书架列表卡片").font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                            Text("最近阅读 · 第十二章 夜雨").font(.caption).foregroundStyle(.secondary)
+                            Text("书架列表卡片").font(.themed(.subheadline).weight(.semibold)).foregroundStyle(.primary)
+                            Text("最近阅读 · 第十二章 夜雨").font(.themed(.caption)).foregroundStyle(.secondary)
                         }
                         Spacer()
                     }

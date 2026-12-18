@@ -59,6 +59,7 @@ struct BackupView: View {
             .disabled(!config.isComplete)
         }
         .scrollContentBackground(.hidden)
+        .themePage(.settings)
         .navigationTitle("备份与恢复")
         .navigationBarTitleDisplayMode(.inline)
         .disabled(busy != nil)

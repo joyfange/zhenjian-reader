@@ -14,7 +14,7 @@ struct WiFiTransferView: View {
                         .font(.system(size: 40, weight: .semibold))
                         .foregroundStyle(server.isRunning ? Color.accentColor : Color.secondary)
                     if let address = server.address {
-                        Text("在电脑浏览器打开").font(.subheadline).foregroundStyle(.secondary)
+                        Text("在电脑浏览器打开").font(.themed(.subheadline)).foregroundStyle(.secondary)
                         Text(address)
                             .font(.system(.title2, design: .monospaced).weight(.semibold))
                             .textSelection(.enabled)
@@ -22,13 +22,13 @@ struct WiFiTransferView: View {
                         Button {
                             UIPasteboard.general.string = address
                         } label: {
-                            Label("复制地址", systemImage: "doc.on.doc").font(.subheadline)
+                            Label("复制地址", systemImage: "doc.on.doc").font(.themed(.subheadline))
                         }
                         .buttonStyle(.bordered)
                     } else {
-                        Text("没有连接 Wi-Fi").font(.headline)
+                        Text("没有连接 Wi-Fi").font(.themed(.headline))
                         Text("请让手机和电脑连接同一个 Wi-Fi 后再打开这一页。")
-                            .font(.subheadline)
+                            .font(.themed(.subheadline))
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                     }
@@ -50,12 +50,13 @@ struct WiFiTransferView: View {
             if !server.failures.isEmpty {
                 Section("导入失败") {
                     ForEach(Array(server.failures.enumerated()), id: \.offset) { _, text in
-                        Text(text).font(.footnote).foregroundStyle(.red)
+                        Text(text).font(.themed(.footnote)).foregroundStyle(.red)
                     }
                 }
             }
         }
         .scrollContentBackground(.hidden)
+        .themePage(.settings)
         .navigationTitle("局域网传书")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {

@@ -1406,6 +1406,9 @@ struct ReadAloudSpinningCover<Face: View>: View {
 struct ReadAloudMenuButton: View {
     @ObservedObject var vm: ReaderViewModel
     @ObservedObject var speech: ReadAloudController
+    /// 外观主题 › 阅读界面 › 工具栏图标大小与自定义图标
+    var iconSize: CGFloat = 19
+    var customIcon: UIImage? = nil
 
     var body: some View {
         Button {
@@ -1417,9 +1420,14 @@ struct ReadAloudMenuButton: View {
             }
         } label: {
             VStack(spacing: 5) {
-                Image(systemName: speech.isActive ? "waveform" : "speaker.wave.2")
-                    .font(.system(size: 19))
-                    .frame(width: 44, height: 26)
+                Group {
+                    if !speech.isActive, let customIcon {
+                        Image(uiImage: customIcon).resizable().scaledToFit().frame(width: iconSize + 4, height: iconSize + 4)
+                    } else {
+                        Image(systemName: speech.isActive ? "waveform" : "speaker.wave.2").font(.system(size: iconSize))
+                    }
+                }
+                    .frame(width: 44, height: max(26, iconSize + 4))
                     .background {
                         if speech.isActive { Capsule().fill(Color.primary.opacity(0.1)) }
                     }

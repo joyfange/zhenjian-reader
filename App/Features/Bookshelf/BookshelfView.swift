@@ -211,13 +211,18 @@ struct BookshelfView: View {
     private var shelf: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if showsShelfSearch {
+                    shelfSearchField
+                }
                 if searchText.isEmpty, let recent = recentBook {
                     ContinueReadingCard(book: recent) { open(recent) }
                 }
-                filterBar
+                if showsShelfGroups {
+                    filterBar
+                }
                 if shownBooks.isEmpty {
                     Text(searchText.isEmpty ? "这个分类里还没有书" : "没有找到相关的书")
-                        .font(.subheadline)
+                        .font(.themed(.subheadline))
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 40)
@@ -231,6 +236,31 @@ struct BookshelfView: View {
             .padding(.top, 4)
             .padding(.bottom, 24)
         }
+    }
+
+    /// 外观主题 › 书架 › 顶部样式（经典主题保持原样：只有分组）
+    private var showsShelfGroups: Bool { appTheme.isStandard || appTheme.customization.shelfTopStyle.showsGroups }
+    private var showsShelfSearch: Bool { !appTheme.isStandard && appTheme.customization.shelfTopStyle.showsSearch }
+
+    private var shelfSearchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("搜索书名或作者", text: $searchText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 40)
+        .glassPanel(in: Capsule())
     }
 
     private var filterBar: some View {
@@ -250,7 +280,7 @@ struct BookshelfView: View {
                         showNewGroup = true
                     } label: {
                         Image(systemName: "folder.badge.plus")
-                            .font(.subheadline)
+                            .font(.themed(.subheadline))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 9)
                             .contentShape(Capsule())
@@ -351,9 +381,9 @@ struct BookshelfView: View {
             withAnimation(.easeInOut(duration: 0.2)) { action() }
         } label: {
             HStack(spacing: 5) {
-                if let icon { Image(systemName: icon).font(.caption) }
-                Text(title).font(.subheadline.weight(selected ? .semibold : .regular)).lineLimit(1)
-                Text("\(count)").font(.caption.monospacedDigit()).opacity(0.6)
+                if let icon { Image(systemName: icon).font(.themed(.caption)) }
+                Text(title).font(.themed(.subheadline).weight(selected ? .semibold : .regular)).lineLimit(1)
+                Text("\(count)").font(.themed(.caption).monospacedDigit()).opacity(0.6)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 9)
@@ -425,10 +455,10 @@ struct BookshelfView: View {
     private func popoverLabel(_ title: String, icon: String, trailing: String?) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon).font(.system(size: 16)).frame(width: 22)
-            Text(title).font(.body)
+            Text(title).font(.themed(.body))
             Spacer(minLength: 0)
             if let trailing {
-                Image(systemName: trailing).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Image(systemName: trailing).font(.themed(.caption).weight(.semibold)).foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, 16)
@@ -529,7 +559,7 @@ struct BookshelfView: View {
     private func batchItem(_ title: String, icon: String) -> some View {
         VStack(spacing: 4) {
             Image(systemName: icon).font(.system(size: 18))
-            Text(title).font(.caption)
+            Text(title).font(.themed(.caption))
         }
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
@@ -569,12 +599,12 @@ struct BookGridCell: View {
                 .bookTransitionSource(book.id)
                 .frame(maxWidth: .infinity)
             Text(book.title)
-                .font(.subheadline)
+                .font(.themed(.subheadline))
                 .lineLimit(2, reservesSpace: true)
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text(book.progressLabel)
-                .font(.caption2)
+                .font(.themed(.caption2))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
@@ -599,21 +629,21 @@ struct BookListCard: View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     Text(book.title)
-                        .font(.headline)
+                        .font(.themed(.headline))
                         .lineLimit(1)
                     FormatTag(format: book.format)
                 }
                 Text("\(book.author.isEmpty ? "作者未知" : book.author) · \(unreadCount) 章未读")
-                    .font(.subheadline)
+                    .font(.themed(.subheadline))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Text(book.lastReadAt == nil || book.currentChapterTitle.isEmpty ? "尚未开始阅读" : "读至 \(book.currentChapterTitle)")
-                    .font(.subheadline)
+                    .font(.themed(.subheadline))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 if let last = ShelfInfoCache.lastChapterTitle(for: book) {
                     Text(last)
-                        .font(.subheadline)
+                        .font(.themed(.subheadline))
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
                 }
@@ -637,16 +667,16 @@ struct ContinueReadingCard: View {
             BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
                 .frame(width: 52, height: 72)
             VStack(alignment: .leading, spacing: 6) {
-                Text(book.title).font(.headline).lineLimit(1)
+                Text(book.title).font(.themed(.headline)).lineLimit(1)
                 Text(book.currentChapterTitle.isEmpty ? "第 \(book.chapterIndex + 1) 章" : book.currentChapterTitle)
-                    .font(.subheadline)
+                    .font(.themed(.subheadline))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 HStack(spacing: 8) {
                     ProgressView(value: min(max(book.progress, 0), 1))
                         .tint(.primary)
                     Text(String(format: "%.0f%%", book.progress * 100))
-                        .font(.caption.monospacedDigit())
+                        .font(.themed(.caption).monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
             }
@@ -656,7 +686,7 @@ struct ContinueReadingCard: View {
                     Text("继续")
                     Image(systemName: "arrow.right")
                 }
-                .font(.subheadline.weight(.semibold))
+                .font(.themed(.subheadline).weight(.semibold))
                 .padding(.horizontal, 4)
             }
             .glassProminentButtonStyle()
@@ -670,6 +700,7 @@ struct ContinueReadingCard: View {
 
 private struct FormatTag: View {
     let format: String
+    @Environment(\.appTheme) private var appTheme
 
     private var label: (String, Color) {
         switch format {
@@ -682,13 +713,25 @@ private struct FormatTag: View {
         }
     }
 
+    /// 外观主题 › 书架 › 标签文字颜色：彩色 / 文字色 / 自定义
+    private var color: Color {
+        guard !appTheme.isStandard else { return label.1 }
+        switch appTheme.customization.shelfTagColor {
+        case .colorful: return label.1
+        case .text: return .primary
+        case .custom: return AppThemeColor.color(appTheme.customization.shelfTagCustomColor)
+        }
+    }
+
     var body: some View {
-        Text(label.0)
-            .font(.caption2.weight(.semibold))
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .foregroundStyle(label.1)
-            .background(label.1.opacity(0.14), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        if appTheme.isStandard || appTheme.customization.shelfShowTags {
+            Text(label.0)
+                .font(.themed(.caption2).weight(.semibold))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .foregroundStyle(color)
+                .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        }
     }
 }
 
@@ -774,7 +817,7 @@ struct BookCoverView: View {
                 Spacer(minLength: 0)
                 if !author.isEmpty {
                     Text(author)
-                        .font(.caption2)
+                        .font(.themed(.caption2))
                         .foregroundStyle(.white.opacity(0.85))
                         .lineLimit(1)
                 }
@@ -797,7 +840,7 @@ struct ShelfGroupsView: View {
             List {
                 if store.groups.isEmpty {
                     Text("还没有分组。分组可以把书按类别放在一起，书架顶部会出现对应的标签。")
-                        .font(.subheadline)
+                        .font(.themed(.subheadline))
                         .foregroundStyle(.secondary)
                 }
                 ForEach(store.groups) { group in

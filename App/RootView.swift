@@ -65,8 +65,39 @@ enum AppAppearance: Int, CaseIterable, Identifiable {
     }
 }
 
-enum RootTab: Hashable {
+enum RootTab: Hashable, CaseIterable {
     case bookshelf, notes, stats, mine, search
+
+    var title: String {
+        switch self {
+        case .bookshelf: return "书架"
+        case .notes: return "笔记"
+        case .stats: return "统计"
+        case .mine: return "我的"
+        case .search: return "搜索"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .bookshelf: return "books.vertical"
+        case .notes: return "highlighter"
+        case .stats: return "chart.bar"
+        case .mine: return "person"
+        case .search: return "magnifyingglass"
+        }
+    }
+
+    /// 外观主题里 Tab 图标的键
+    var key: String {
+        switch self {
+        case .bookshelf: return "shelf"
+        case .notes: return "notes"
+        case .stats: return "stats"
+        case .mine: return "mine"
+        case .search: return "search"
+        }
+    }
 }
 
 /// 底部玻璃标签栏：书架、笔记、统计、我的 + 搜索
@@ -84,17 +115,37 @@ struct RootView: View {
     @AppStorage(LaunchPreferences.resumeKey) private var resumeLastBook = false
     @State private var launched = false
 
-    @Environment(\.appTheme) private var appTheme
+    @ObservedObject private var themeStore = AppThemeStore.shared
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var appTheme: AppTheme { themeStore.theme }
+    private var classicBar: Bool { !appTheme.isStandard && appTheme.customization.classicTabBar }
+    private var showsSearch: Bool { appTheme.isStandard || appTheme.customization.showsSearchTab }
+    /// 搜索按钮、界面字体变化时整体重建标签栏（系统标签栏不会自己增删标签）
+    private var tabsIdentity: String {
+        "\(showsSearch)|\(ThemeFontRuntime.name ?? "")"
+    }
 
     var body: some View {
+        content
+            .environment(\.appTheme, appTheme)
+    }
+
+    private var content: some View {
         tabs
+            .id(tabsIdentity)
+            .overlay(alignment: .bottom) {
+                if classicBar {
+                    ClassicTabBar(selection: $tab, tabs: visibleTabs) { item in tabIcon(item) }
+                }
+            }
             .modifier(AppThemeChrome())
             .modifier(ThemeLaunchHost())
             .overlay(alignment: .bottom) {
                 if speech.isActive, router.openBook == nil {
                     ReadAloudMiniBar(speech: speech) { openSpeakingBook() }
                         .frame(maxWidth: 560)
-                        .padding(.bottom, Self.miniBarBottom)
+                        .padding(.bottom, classicBar ? ClassicTabBar.height + 8 : Self.miniBarBottom)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
@@ -126,30 +177,62 @@ struct RootView: View {
             .task { await handleLaunch() }
     }
 
+    private var visibleTabs: [RootTab] {
+        showsSearch ? RootTab.allCases : RootTab.allCases.filter { $0 != .search }
+    }
+
     @ViewBuilder
     private var tabs: some View {
         if #available(iOS 18, *) {
             TabView(selection: $tab) {
-                Tab("书架", systemImage: "books.vertical", value: RootTab.bookshelf) { BookshelfView() }
-                Tab("笔记", systemImage: "highlighter", value: RootTab.notes) { NotesView() }
-                Tab("统计", systemImage: "chart.bar", value: RootTab.stats) { StatsView() }
-                Tab("我的", systemImage: "person", value: RootTab.mine) { MineView() }
-                if appTheme.customization.showsSearchTab {
-                    Tab("搜索", systemImage: "magnifyingglass", value: RootTab.search, role: .search) { LibrarySearchView() }
+                Tab(value: RootTab.bookshelf) { BookshelfView().modifier(ClassicTabContent(classic: classicBar)) } label: { tabLabel(.bookshelf) }
+                Tab(value: RootTab.notes) { NotesView().modifier(ClassicTabContent(classic: classicBar)) } label: { tabLabel(.notes) }
+                Tab(value: RootTab.stats) { StatsView().modifier(ClassicTabContent(classic: classicBar)) } label: { tabLabel(.stats) }
+                Tab(value: RootTab.mine) { MineView().modifier(ClassicTabContent(classic: classicBar)) } label: { tabLabel(.mine) }
+                if showsSearch {
+                    Tab(value: RootTab.search, role: .search) {
+                        LibrarySearchView().modifier(ClassicTabContent(classic: classicBar))
+                    } label: { tabLabel(.search) }
                 }
             }
-            .modifier(TabBarMinimizeModifier(enabled: appTheme.customization.tabBarMinimizesOnScroll))
+            .modifier(TabBarMinimizeModifier(enabled: !appTheme.isStandard && appTheme.customization.tabBarMinimizesOnScroll))
         } else {
             TabView(selection: $tab) {
-                BookshelfView().tabItem { Label("书架", systemImage: "books.vertical") }.tag(RootTab.bookshelf)
-                NotesView().tabItem { Label("笔记", systemImage: "highlighter") }.tag(RootTab.notes)
-                StatsView().tabItem { Label("统计", systemImage: "chart.bar") }.tag(RootTab.stats)
-                MineView().tabItem { Label("我的", systemImage: "person") }.tag(RootTab.mine)
-                if appTheme.customization.showsSearchTab {
-                    LibrarySearchView().tabItem { Label("搜索", systemImage: "magnifyingglass") }.tag(RootTab.search)
+                BookshelfView().modifier(ClassicTabContent(classic: classicBar)).tabItem { tabLabel(.bookshelf) }.tag(RootTab.bookshelf)
+                NotesView().modifier(ClassicTabContent(classic: classicBar)).tabItem { tabLabel(.notes) }.tag(RootTab.notes)
+                StatsView().modifier(ClassicTabContent(classic: classicBar)).tabItem { tabLabel(.stats) }.tag(RootTab.stats)
+                MineView().modifier(ClassicTabContent(classic: classicBar)).tabItem { tabLabel(.mine) }.tag(RootTab.mine)
+                if showsSearch {
+                    LibrarySearchView().modifier(ClassicTabContent(classic: classicBar)).tabItem { tabLabel(.search) }.tag(RootTab.search)
                 }
             }
         }
+    }
+
+    /// 标签：经典主题或没改 Tab 栏设置时用系统图标；改了图标、大小或隐藏文字时按外观主题绘制
+    @ViewBuilder
+    private func tabLabel(_ item: RootTab) -> some View {
+        let custom = appTheme.customization
+        let plain = appTheme.isStandard
+            || (custom.showTabLabels && custom.tabIconSize == 24 && custom.tabStateIcons == nil)
+        if plain {
+            Label(item.title, systemImage: item.symbol)
+        } else if custom.showTabLabels {
+            Label { Text(item.title) } icon: { tabIcon(item) }
+        } else {
+            tabIcon(item)
+        }
+    }
+
+    private func tabIcon(_ item: RootTab) -> Image {
+        let custom = appTheme.customization
+        let state = ThemeTabIconState.state(selected: tab == item, dark: colorScheme == .dark)
+        let size = appTheme.isStandard ? 24 : CGFloat(custom.tabIconSize)
+        if !appTheme.isStandard, let id = custom.tabIcon(item.key, state: state),
+           let image = ThemeAssetStore.shared.image(for: id) {
+            return Image(uiImage: TabIconRenderer.fit(image, side: size))
+        }
+        return Image(uiImage: TabIconRenderer.symbol(item.symbol, size: size))
     }
 
     /// 迷你播放条放在标签栏上方
@@ -183,6 +266,72 @@ struct RootView: View {
         }
         router.open(book, paperColor: settings.effectivePalette(systemDark: UITraitCollection.current.userInterfaceStyle == .dark).backgroundColor,
                     fromCover: tab == .bookshelf)
+    }
+}
+
+/// 经典底栏：隐藏系统标签栏，底部留出自绘底栏的位置
+struct ClassicTabContent: ViewModifier {
+    let classic: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .toolbar(classic ? .hidden : .automatic, for: .tabBar)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if classic { Color.clear.frame(height: ClassicTabBar.height) }
+            }
+    }
+}
+
+/// 经典底栏（外观主题 › Tab 栏 › 经典底栏）：不透明材质、顶部细线、图标在上文字在下
+struct ClassicTabBar: View {
+    static let height: CGFloat = 50
+    @Binding var selection: RootTab
+    let tabs: [RootTab]
+    let icon: (RootTab) -> Image
+    @Environment(\.appTheme) private var theme
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(tabs, id: \.self) { item in
+                Button {
+                    selection = item
+                } label: {
+                    VStack(spacing: 2) {
+                        icon(item)
+                        if theme.customization.showTabLabels {
+                            Text(item.title).font(.system(size: 10, weight: .medium))
+                        }
+                    }
+                    .foregroundStyle(selection == item ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.secondary))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(item.title)
+            }
+        }
+        .frame(height: Self.height)
+        .background(.bar, ignoresSafeAreaEdges: .bottom)
+        .overlay(alignment: .top) {
+            Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 0.5)
+        }
+    }
+}
+
+/// Tab 图标：SF 符号按大小渲染（跟随强调色），自定义图片缩放后按原色显示
+enum TabIconRenderer {
+    static func symbol(_ name: String, size: CGFloat) -> UIImage {
+        let config = UIImage.SymbolConfiguration(pointSize: size * 0.78, weight: .regular)
+        return (UIImage(systemName: name, withConfiguration: config) ?? UIImage()).withRenderingMode(.alwaysTemplate)
+    }
+
+    static func fit(_ image: UIImage, side: CGFloat) -> UIImage {
+        let scale = min(side / max(image.size.width, 1), side / max(image.size.height, 1))
+        let target = CGSize(width: max(1, image.size.width * scale), height: max(1, image.size.height * scale))
+        let rendered = UIGraphicsImageRenderer(size: target).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
+        return rendered.withRenderingMode(.alwaysOriginal)
     }
 }
 

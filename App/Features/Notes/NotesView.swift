@@ -113,8 +113,8 @@ struct NotesView: View {
                         BookCoverView(title: group.book.title, author: group.book.author, coverPath: group.book.coverPath)
                             .frame(width: 26, height: 36)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(group.book.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                            Text("\(group.items.count) 条").font(.caption2).foregroundStyle(.secondary)
+                            Text(group.book.title).font(.themed(.subheadline).weight(.semibold)).foregroundStyle(.primary)
+                            Text("\(group.items.count) 条").font(.themed(.caption2)).foregroundStyle(.secondary)
                         }
                     }
                     .textCase(nil)

@@ -72,8 +72,8 @@ struct StatsView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("阅读统计").font(.largeTitle.bold())
-            Text("每一页，都算数").font(.subheadline).foregroundStyle(.secondary)
+            Text("阅读统计").font(.themed(.largeTitle).bold())
+            Text("每一页，都算数").font(.themed(.subheadline)).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 12)
@@ -89,9 +89,9 @@ struct StatsView: View {
         return HStack(spacing: 18) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("今日阅读").font(.subheadline.weight(.medium))
+                    Text("今日阅读").font(.themed(.subheadline).weight(.medium))
                     Text(Date().formatted(.dateTime.month().day().weekday(.abbreviated)))
-                        .font(.caption)
+                        .font(.themed(.caption))
                         .opacity(0.8)
                 }
                 Text(ReadingStatsStore.format(today))
@@ -101,7 +101,7 @@ struct StatsView: View {
                     .minimumScaleFactor(0.6)
                     .contentTransition(.numericText())
                 Text(today >= goal ? "今日目标已完成，真棒" : "距离今日目标还差 \(max(0, (goal - today + 59) / 60)) 分钟")
-                    .font(.caption)
+                    .font(.themed(.caption))
                     .opacity(0.9)
                 Menu {
                     Picker("每日目标", selection: $dailyGoal) {
@@ -109,7 +109,7 @@ struct StatsView: View {
                     }
                 } label: {
                     Label("每日目标 \(dailyGoal) 分钟", systemImage: "target")
-                        .font(.caption.weight(.medium))
+                        .font(.themed(.caption).weight(.medium))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
                         .background(.white.opacity(0.22), in: Capsule())
@@ -123,8 +123,8 @@ struct StatsView: View {
                     .stroke(.white, style: StrokeStyle(lineWidth: 10, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                 VStack(spacing: 0) {
-                    Text("\(Int(ratio * 100))").font(.title2.weight(.bold).monospacedDigit())
-                    Text("%").font(.caption2)
+                    Text("\(Int(ratio * 100))").font(.themed(.title2).weight(.bold).monospacedDigit())
+                    Text("%").font(.themed(.caption2))
                 }
             }
             .frame(width: 92, height: 92)
@@ -178,14 +178,14 @@ struct StatsView: View {
                 .frame(width: 38, height: 38)
                 .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.caption).foregroundStyle(.secondary)
+                Text(title).font(.themed(.caption)).foregroundStyle(.secondary)
                 Text(value)
                     .font(.system(size: 17, weight: .semibold))
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
                 if let detail {
-                    Text(detail).font(.caption2).foregroundStyle(.secondary)
+                    Text(detail).font(.themed(.caption2)).foregroundStyle(.secondary)
                 }
             }
             Spacer(minLength: 0)
@@ -257,13 +257,13 @@ struct StatsView: View {
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(data.unit == .day ? "每日阅读" : "每月阅读").font(.headline)
-                    Text("单位：分钟").font(.caption2).foregroundStyle(.secondary)
+                    Text(data.unit == .day ? "每日阅读" : "每月阅读").font(.themed(.headline))
+                    Text("单位：分钟").font(.themed(.caption2)).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if let selectedBar, let selectedTotal {
                     Text("\(selectedBar.formatted(data.unit == .day ? .dateTime.month().day() : .dateTime.year().month())) · \(ReadingStatsStore.format(Int(selectedTotal * 60)))")
-                        .font(.caption.weight(.medium))
+                        .font(.themed(.caption).weight(.medium))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
                         .background(Color.accentColor.opacity(0.12), in: Capsule())
@@ -313,9 +313,9 @@ struct StatsView: View {
         }()
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
-                Text("阅读时段").font(.headline)
+                Text("阅读时段").font(.themed(.headline))
                 Spacer()
-                Text("你最常在\(label)阅读（\(peak):00 左右）").font(.caption).foregroundStyle(.secondary)
+                Text("你最常在\(label)阅读（\(peak):00 左右）").font(.themed(.caption)).foregroundStyle(.secondary)
             }
             Chart(Array(summary.hours.enumerated()), id: \.offset) { item in
                 BarMark(x: .value("时", item.offset), y: .value("分钟", Double(item.element) / 60))
@@ -344,10 +344,10 @@ struct StatsView: View {
         let start = calendar.date(byAdding: .day, value: -7 * (weeks - 1), to: thisWeek) ?? today
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
-                Text("阅读热力图").font(.headline)
+                Text("阅读热力图").font(.themed(.headline))
                 Spacer()
                 Text("共读 \(stats.activeDays) 天 · 最长连续 \(stats.longestStreak) 天")
-                    .font(.caption)
+                    .font(.themed(.caption))
                     .foregroundStyle(.secondary)
             }
             HStack(alignment: .top, spacing: 4) {
@@ -379,14 +379,14 @@ struct StatsView: View {
             }
             HStack(spacing: 4) {
                 if let selectedDay { dayDetail(selectedDay) } else {
-                    Text("点格子查看当天").font(.caption2).foregroundStyle(.secondary)
+                    Text("点格子查看当天").font(.themed(.caption2)).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text("少").font(.caption2).foregroundStyle(.secondary)
+                Text("少").font(.themed(.caption2)).foregroundStyle(.secondary)
                 ForEach(0..<5) { level in
                     RoundedRectangle(cornerRadius: 2).fill(color(level: level)).frame(width: 10, height: 10)
                 }
-                Text("多").font(.caption2).foregroundStyle(.secondary)
+                Text("多").font(.themed(.caption2)).foregroundStyle(.secondary)
             }
         }
         .padding(18)
@@ -397,10 +397,10 @@ struct StatsView: View {
         let titles = stats.books(on: date).sorted { $0.value > $1.value }.compactMap { bookMap[$0.key]?.title }
         return VStack(alignment: .leading, spacing: 2) {
             Text("\(date.formatted(.dateTime.month().day())) · \(ReadingStatsStore.format(stats.seconds(on: date)))")
-                .font(.caption.weight(.semibold))
+                .font(.themed(.caption).weight(.semibold))
             if !titles.isEmpty {
                 Text(titles.prefix(3).map { "《\($0)》" }.joined())
-                    .font(.caption2)
+                    .font(.themed(.caption2))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
@@ -439,15 +439,15 @@ struct StatsView: View {
         let top = ranking.first?.seconds ?? 1
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("\(period.rawValue)读得最多").font(.headline)
+                Text("\(period.rawValue)读得最多").font(.themed(.headline))
                 Spacer()
-                if !ranking.isEmpty { Text("\(ranking.count) 本").font(.caption).foregroundStyle(.secondary) }
+                if !ranking.isEmpty { Text("\(ranking.count) 本").font(.themed(.caption)).foregroundStyle(.secondary) }
             }
             if ranking.isEmpty {
                 HStack(spacing: 10) {
                     Image(systemName: "book.closed").foregroundStyle(.secondary)
                     Text("这段时间还没有阅读记录，打开一本书开始吧。")
-                        .font(.subheadline)
+                        .font(.themed(.subheadline))
                         .foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 6)
@@ -463,7 +463,7 @@ struct StatsView: View {
                                     .font(.system(size: 20))
                                     .foregroundStyle([Color.yellow, Color.gray, Color.brown][index].gradient)
                             } else {
-                                Text("\(index + 1)").font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(.secondary)
+                                Text("\(index + 1)").font(.themed(.subheadline).weight(.bold).monospacedDigit()).foregroundStyle(.secondary)
                             }
                         }
                         .frame(width: 24)
@@ -471,10 +471,10 @@ struct StatsView: View {
                             .frame(width: 36, height: 50)
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text(item.book.title).font(.subheadline.weight(.medium)).lineLimit(1)
+                                Text(item.book.title).font(.themed(.subheadline).weight(.medium)).lineLimit(1)
                                 Spacer(minLength: 6)
                                 Text(ReadingStatsStore.format(item.seconds))
-                                    .font(.caption.monospacedDigit())
+                                    .font(.themed(.caption).monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
                             GeometryReader { proxy in
@@ -487,7 +487,7 @@ struct StatsView: View {
                             }
                             .frame(height: 6)
                             Text("占 \(Int((Double(item.seconds) / Double(total) * 100).rounded()))% · 进度 \(Int(min(max(item.book.progress, 0), 1) * 100))%")
-                                .font(.caption2)
+                                .font(.themed(.caption2))
                                 .foregroundStyle(.secondary)
                         }
                     }

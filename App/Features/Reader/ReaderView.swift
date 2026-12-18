@@ -297,8 +297,147 @@ struct ReaderMenu: View {
             })
     }
 
+    /// 外观主题 › 阅读界面 › 底栏样式
+    @ViewBuilder
     private var bottomPanel: some View {
+        if !appTheme.isStandard, appTheme.customization.readerBarStyle == .chat {
+            chatBottomPanel
+        } else {
+            classicBottomPanel
+        }
+    }
+
+    private var toolbarIconSize: CGFloat {
+        appTheme.isStandard ? 19 : CGFloat(appTheme.customization.readerToolbarIconSize)
+    }
+
+    /// 工具栏图标：外观主题里为亮色 / 深色选了图片就用图片，否则用系统图标
+    @ViewBuilder
+    private func toolbarIcon(_ item: ThemeReaderToolbarItem?, symbol: String) -> some View {
+        let size = toolbarIconSize
+        if !appTheme.isStandard, let item, let id = appTheme.customization.readerToolbarIcon(item, dark: isDark),
+           let image = ThemeAssetStore.shared.image(for: id) {
+            Image(uiImage: image).resizable().scaledToFit().frame(width: size + 4, height: size + 4)
+        } else {
+            Image(systemName: symbol).font(.system(size: size))
+        }
+    }
+
+    /// 聊天输入框式底栏：进度卡片 + 一条胶囊（目录 · 搜索框 · 朗读 · 设置 · 更多）
+    private var chatBottomPanel: some View {
+        VStack(spacing: 8) {
+            VStack(spacing: 12) {
+                chapterControls
+                brightnessRow
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .glassPanel(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            HStack(spacing: 8) {
+                chatButton(.toc, symbol: "list.bullet", label: "目录") {
+                    vm.showMenu = false
+                    vm.showTOC = true
+                }
+                Button {
+                    vm.showMenu = false
+                    vm.showSearch = true
+                } label: {
+                    HStack(spacing: 8) {
+                        toolbarIcon(.search, symbol: "magnifyingglass").foregroundStyle(.secondary)
+                        Text("搜索全书").font(.subheadline).foregroundStyle(.tertiary).lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .contentShape(Capsule())
+                    .glassPanel(in: Capsule(), interactive: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("搜索正文")
+                chatButton(vm.speech.isActive ? nil : .tts, symbol: vm.speech.isActive ? "waveform" : "speaker.wave.2",
+                           label: "听书") {
+                    vm.showMenu = false
+                    if vm.speech.isActive { vm.showReadAloud = true } else { vm.speech.start(with: vm) }
+                }
+                chatButton(.style, symbol: "textformat.size", label: "设置") {
+                    vm.showMenu = false
+                    vm.showSettings = true
+                }
+                Menu {
+                    Button {
+                        if vm.autoPaging { vm.stopAutoPage() } else { vm.startAutoPage() }
+                    } label: {
+                        Label(vm.autoPaging ? "停止自动翻页" : "自动翻页", systemImage: vm.autoPaging ? "stop.circle" : "play.circle")
+                    }
+                    Button {
+                        settings.toggleNight(systemDark: systemDark)
+                    } label: {
+                        Label(isDark ? "日间模式" : "夜间模式", systemImage: isDark ? "sun.max" : "moon")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 17, weight: .semibold))
+                        .frame(width: 46, height: 46)
+                        .contentShape(Circle())
+                        .glassPanel(in: Circle(), interactive: true)
+                }
+                .accessibilityLabel("更多")
+            }
+        }
+        .frame(maxWidth: 560)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity)
+    }
+
+    private func chatButton(_ item: ThemeReaderToolbarItem?, symbol: String, label: String,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            toolbarIcon(item, symbol: symbol)
+                .frame(width: 46, height: 46)
+                .contentShape(Circle())
+                .glassPanel(in: Circle(), interactive: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    private var classicBottomPanel: some View {
         VStack(spacing: 14) {
+            chapterControls
+            brightnessRow
+            HStack {
+                menuButton("目录", item: .toc, icon: "list.bullet") {
+                    vm.showMenu = false
+                    vm.showTOC = true
+                }
+                menuButton("搜索", item: .search, icon: "magnifyingglass") {
+                    vm.showMenu = false
+                    vm.showSearch = true
+                }
+                ReadAloudMenuButton(vm: vm, speech: vm.speech, iconSize: toolbarIconSize,
+                                    customIcon: appTheme.isStandard ? nil
+                                        : ThemeAssetStore.shared.image(for: appTheme.customization.readerToolbarIcon(.tts, dark: isDark)))
+                menuButton(vm.autoPaging ? "停止" : "自动", item: nil, icon: vm.autoPaging ? "stop.circle" : "play.circle") {
+                    if vm.autoPaging { vm.stopAutoPage() } else { vm.startAutoPage() }
+                }
+                menuButton(isDark ? "日间" : "夜间", item: nil, icon: isDark ? "sun.max" : "moon") {
+                    settings.toggleNight(systemDark: systemDark)
+                }
+                menuButton("设置", item: .style, icon: "textformat.size") {
+                    vm.showMenu = false
+                    vm.showSettings = true
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 16)
+        .glassPanel(in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+    }
+
+    private var chapterControls: some View {
             HStack(spacing: 12) {
                 Button {
                     vm.jump(toChapter: vm.position.chapter - 1)
@@ -324,7 +463,9 @@ struct ReaderMenu: View {
                 .disabled(vm.position.chapter >= vm.chapters.count - 1)
             }
             .buttonStyle(.plain)
+    }
 
+    private var brightnessRow: some View {
             HStack(spacing: 10) {
                 Image(systemName: "sun.min").font(.footnote).foregroundStyle(.secondary)
                 Slider(value: brightnessBinding, in: 0.02...1)
@@ -342,40 +483,13 @@ struct ReaderMenu: View {
                 }
                 .buttonStyle(.plain)
             }
-
-            HStack {
-                menuButton("目录", icon: "list.bullet") {
-                    vm.showMenu = false
-                    vm.showTOC = true
-                }
-                menuButton("搜索", icon: "magnifyingglass") {
-                    vm.showMenu = false
-                    vm.showSearch = true
-                }
-                ReadAloudMenuButton(vm: vm, speech: vm.speech)
-                menuButton(vm.autoPaging ? "停止" : "自动", icon: vm.autoPaging ? "stop.circle" : "play.circle") {
-                    if vm.autoPaging { vm.stopAutoPage() } else { vm.startAutoPage() }
-                }
-                menuButton(isDark ? "日间" : "夜间", icon: isDark ? "sun.max" : "moon") {
-                    settings.toggleNight(systemDark: systemDark)
-                }
-                menuButton("设置", icon: "textformat.size") {
-                    vm.showMenu = false
-                    vm.showSettings = true
-                }
-            }
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 16)
-        .glassPanel(in: RoundedRectangle(cornerRadius: 30, style: .continuous))
-        .padding(.horizontal, 12)
-        .padding(.bottom, 8)
     }
 
-    private func menuButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+    private func menuButton(_ title: String, item: ThemeReaderToolbarItem?, icon: String,
+                            action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 5) {
-                Image(systemName: icon).font(.system(size: 19))
+                toolbarIcon(item, symbol: icon).frame(height: max(26, toolbarIconSize + 4))
                 Text(title).font(.caption)
             }
             .frame(maxWidth: .infinity)

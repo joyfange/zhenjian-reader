@@ -69,6 +69,7 @@ struct BookDetailView: View {
             .frame(maxWidth: .infinity)
         }
         .background(alignment: .top) { backdrop }
+        .themePage(.shelf)
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -177,10 +178,10 @@ struct BookDetailView: View {
                 .shadow(color: .black.opacity(0.25), radius: 14, y: 8)
                 .padding(.top, 8)
             Text(book.title)
-                .font(.title2.weight(.bold))
+                .font(.themed(.title2).weight(.bold))
                 .multilineTextAlignment(.center)
             if !book.author.isEmpty {
-                Text(book.author).font(.subheadline).foregroundStyle(.secondary)
+                Text(book.author).font(.themed(.subheadline)).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity)
@@ -192,7 +193,7 @@ struct BookDetailView: View {
                 AppRouter.shared.open(book, paperColor: settings.paperColor(for: colorScheme))
             } label: {
                 Label(book.lastReadAt == nil ? "开始阅读" : "继续阅读", systemImage: "book.fill")
-                    .font(.headline)
+                    .font(.themed(.headline))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 13)
             }
@@ -225,8 +226,8 @@ struct BookDetailView: View {
 
     private func stat(value: String, label: String) -> some View {
         VStack(spacing: 4) {
-            Text(value).font(.headline.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.6)
-            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.themed(.headline).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.6)
+            Text(label).font(.themed(.caption)).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
     }
@@ -237,26 +238,26 @@ struct BookDetailView: View {
             Spacer(minLength: 16)
             Text(value).multilineTextAlignment(.trailing).lineLimit(2)
         }
-        .font(.subheadline)
+        .font(.themed(.subheadline))
     }
 
     private var chapterCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("目录").font(.headline)
+                Text("目录").font(.themed(.headline))
                 Spacer()
                 if chapters.count > 8 {
                     Button(showAllChapters ? "收起" : "全部 \(chapters.count) 章") {
                         withAnimation(.easeInOut(duration: 0.2)) { showAllChapters.toggle() }
                     }
-                    .font(.subheadline)
+                    .font(.themed(.subheadline))
                 }
             }
             let shown = showAllChapters ? chapters : Array(chapters.prefix(8))
             ForEach(Array(shown.enumerated()), id: \.offset) { index, chapter in
                 HStack {
                     Text(chapter.title)
-                        .font(.subheadline)
+                        .font(.themed(.subheadline))
                         .foregroundStyle(index == book.chapterIndex ? Color.accentColor : Color.primary)
                         .lineLimit(1)
                     Spacer()
@@ -270,7 +271,7 @@ struct BookDetailView: View {
 
     private var notesCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("书签与笔记 \(annotations.count)").font(.headline)
+            Text("书签与笔记 \(annotations.count)").font(.themed(.headline))
             ForEach(annotations.prefix(5)) { annotation in
                 Button {
                     AppRouter.shared.open(book, paperColor: settings.paperColor(for: colorScheme), jump: .annotation(annotation.id))
@@ -292,19 +293,19 @@ struct AnnotationRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             if annotation.isBookmark {
-                Image(systemName: "bookmark.fill").foregroundStyle(.orange).font(.footnote).padding(.top, 2)
+                Image(systemName: "bookmark.fill").foregroundStyle(.orange).font(.themed(.footnote)).padding(.top, 2)
             } else {
                 RoundedRectangle(cornerRadius: 2)
                     .fill(Color(uiColor: HighlightColors.color(annotation.colorIndex)))
                     .frame(width: 4)
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text(annotation.text).font(.subheadline).lineLimit(3)
+                Text(annotation.text).font(.themed(.subheadline)).lineLimit(3)
                 if !annotation.note.isEmpty {
-                    Text(annotation.note).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
+                    Text(annotation.note).font(.themed(.footnote)).foregroundStyle(.secondary).lineLimit(3)
                 }
                 Text("\(annotation.chapterTitle) · \(annotation.createdAt.formatted(date: .abbreviated, time: .omitted))")
-                    .font(.caption2)
+                    .font(.themed(.caption2))
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
             }

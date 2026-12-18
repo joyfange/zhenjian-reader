@@ -20,7 +20,7 @@ struct MineView: View {
                 // 参照 legado-ios「我的」：大标题 + 分组标题 + 每项一条独立的圆角玻璃长条，项间距 8
                 VStack(alignment: .leading, spacing: 24) {
                     Text("我的")
-                        .font(.largeTitle.bold())
+                        .font(.themed(.largeTitle).bold())
                         .padding(.top, 12)
                         .padding(.bottom, -10)
                     section("阅读") {
@@ -86,7 +86,7 @@ struct MineView: View {
     private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title)
-                .font(.body)
+                .font(.themed(.body))
                 .foregroundStyle(.secondary)
                 .padding(.leading, 4)
             VStack(spacing: 8, content: content)
@@ -99,12 +99,12 @@ struct MineView: View {
             MineRowIcon(systemName: icon)
                 .frame(width: 26, height: 24)
             Text(title)
-                .font(.body)
+                .font(.themed(.body))
                 .foregroundStyle(.primary)
             Spacer(minLength: 8)
             if let value {
                 Text(value)
-                    .font(.footnote)
+                    .font(.themed(.footnote))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .padding(.horizontal, pill ? 10 : 0)
@@ -115,7 +115,7 @@ struct MineView: View {
             }
             if chevron {
                 Image(systemName: "chevron.right")
-                    .font(.caption.weight(.medium))
+                    .font(.themed(.caption).weight(.medium))
                     .foregroundStyle(Color.secondary.opacity(0.65))
             }
         }
@@ -188,8 +188,8 @@ struct AboutView: View {
             VStack(spacing: 22) {
                 VStack(spacing: 12) {
                     AppBadge(size: 96)
-                    Text("枕间阅读").font(.title.bold())
-                    Text("版本 \(Self.version)").font(.subheadline).foregroundStyle(.secondary)
+                    Text("枕间阅读").font(.themed(.title).bold())
+                    Text("版本 \(Self.version)").font(.themed(.subheadline)).foregroundStyle(.secondary)
                 }
                 .padding(.top, 30)
                 VStack(alignment: .leading, spacing: 14) {
@@ -207,7 +207,7 @@ struct AboutView: View {
                     HStack {
                         Text("开源许可")
                         Spacer()
-                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                        Image(systemName: "chevron.right").font(.themed(.footnote).weight(.semibold)).foregroundStyle(.tertiary)
                     }
                     .padding(16)
                     .contentShape(Rectangle())
@@ -218,6 +218,7 @@ struct AboutView: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 60)
         }
+        .themePage(.settings)
         .navigationTitle("关于")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -229,8 +230,8 @@ struct AboutView: View {
                 .foregroundStyle(Color.accentColor)
                 .frame(width: 26)
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.subheadline.weight(.semibold))
-                Text(detail).font(.footnote).foregroundStyle(.secondary)
+                Text(title).font(.themed(.subheadline).weight(.semibold))
+                Text(detail).font(.themed(.footnote)).foregroundStyle(.secondary)
             }
         }
     }
@@ -242,9 +243,9 @@ struct AcknowledgementsView: View {
         List {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("OpenCC").font(.headline)
-                    Text("繁简转换词典，Apache License 2.0").font(.subheadline).foregroundStyle(.secondary)
-                    Text("https://github.com/BYVoid/OpenCC").font(.caption).foregroundStyle(.secondary)
+                    Text("OpenCC").font(.themed(.headline))
+                    Text("繁简转换词典，Apache License 2.0").font(.themed(.subheadline)).foregroundStyle(.secondary)
+                    Text("https://github.com/BYVoid/OpenCC").font(.themed(.caption)).foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 4)
             } footer: {
@@ -252,6 +253,7 @@ struct AcknowledgementsView: View {
             }
         }
         .scrollContentBackground(.hidden)
+        .themePage(.settings)
         .navigationTitle("开源许可")
         .navigationBarTitleDisplayMode(.inline)
     }

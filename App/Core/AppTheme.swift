@@ -207,6 +207,93 @@ enum ThemeCardImageMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// 阅读页底栏样式：经典工具栏 / 聊天输入框式
+enum ThemeReaderBarStyle: String, Codable, CaseIterable, Identifiable {
+    case classic, chat
+    var id: String { rawValue }
+    var title: String { self == .classic ? "经典" : "聊天输入框" }
+}
+
+/// 阅读工具栏里可换图标的四个按钮
+enum ThemeReaderToolbarItem: String, CaseIterable, Identifiable {
+    case toc, tts, search, style
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .toc: return "目录"
+        case .tts: return "朗读"
+        case .search: return "搜索"
+        case .style: return "设置"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .toc: return "list.bullet"
+        case .tts: return "speaker.wave.2"
+        case .search: return "magnifyingglass"
+        case .style: return "textformat.size"
+        }
+    }
+    func key(dark: Bool) -> String { rawValue + (dark ? ".dark" : ".light") }
+}
+
+/// Tab 栏图标的四种状态
+enum ThemeTabIconState: String, CaseIterable, Identifiable {
+    case normal, selected, darkNormal, darkSelected
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .normal: return "未选中"
+        case .selected: return "选中"
+        case .darkNormal: return "深色未选中"
+        case .darkSelected: return "深色选中"
+        }
+    }
+    var isSelected: Bool { self == .selected || self == .darkSelected }
+    var isDark: Bool { self == .darkNormal || self == .darkSelected }
+    static func state(selected: Bool, dark: Bool) -> ThemeTabIconState {
+        dark ? (selected ? .darkSelected : .darkNormal) : (selected ? .selected : .normal)
+    }
+    /// 没设置这个状态的图片时依次退回的状态
+    var fallbacks: [ThemeTabIconState] {
+        switch self {
+        case .normal: return [.normal]
+        case .selected: return [.selected, .normal]
+        case .darkNormal: return [.darkNormal, .normal]
+        case .darkSelected: return [.darkSelected, .selected, .darkNormal, .normal]
+        }
+    }
+}
+
+/// 书架顶部样式
+enum ThemeShelfTopStyle: String, Codable, CaseIterable, Identifiable {
+    case groupsAndSearch, groups, search, plain
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .groupsAndSearch: return "分组与搜索"
+        case .groups: return "仅分组"
+        case .search: return "仅搜索"
+        case .plain: return "仅标题"
+        }
+    }
+    var showsGroups: Bool { self == .groupsAndSearch || self == .groups }
+    var showsSearch: Bool { self == .groupsAndSearch || self == .search }
+}
+
+/// 书架标签的文字颜色
+enum ThemeTagColorStyle: String, Codable, CaseIterable, Identifiable {
+    case colorful, text, custom
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .colorful: return "彩色"
+        case .text: return "文字色"
+        case .custom: return "自定义"
+        }
+    }
+}
+
 /// 「页面背景」的编辑范围：全局默认或单独某个页面
 enum ThemePageScope: String, Codable, CaseIterable, Identifiable {
     case global, shelf, notes, statistics, search, settings
@@ -246,12 +333,26 @@ struct ThemeCustomization: Codable, Equatable {
     var darkThemeFollowsSystem = true
     var bindReaderTheme = false
     var customColorThemes: [ThemeColorPreset]? = nil
+    // 阅读界面
+    var readerBarStyle: ThemeReaderBarStyle = .classic
+    var readerToolbarIconSize: Double = 19
+    /// 键为「toc.light」「tts.dark」等，值为主题图片标识
+    var readerToolbarIcons: [String: String]? = nil
     // Tab 栏
     var showsSearchTab = true
     var tabBarMinimizesOnScroll = false
+    var showTabLabels = true
+    var classicTabBar = false
+    var tabIconSize: Double = 24
+    /// 键为「shelf.selected」「notes.darkNormal」等，值为主题图片标识
+    var tabStateIcons: [String: String]? = nil
     // 书架
     var shelfColumns = 3
     var coverWidth: Double = 112
+    var shelfTopStyle: ThemeShelfTopStyle = .groupsAndSearch
+    var shelfShowTags = true
+    var shelfTagColor: ThemeTagColorStyle = .colorful
+    var shelfTagCustomColor = "007AFF"
     // 默认封面
     var defaultCoverImage: String? = nil
     var darkDefaultCoverImage: String? = nil
@@ -291,7 +392,9 @@ struct ThemeCustomization: Codable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case colorThemeID, darkColorThemeID, separateDarkTheme, darkThemeFollowsSystem, bindReaderTheme, customColorThemes
-        case showsSearchTab, tabBarMinimizesOnScroll, shelfColumns, coverWidth
+        case readerBarStyle, readerToolbarIconSize, readerToolbarIcons
+        case showsSearchTab, tabBarMinimizesOnScroll, showTabLabels, classicTabBar, tabIconSize, tabStateIcons
+        case shelfColumns, coverWidth, shelfTopStyle, shelfShowTags, shelfTagColor, shelfTagCustomColor
         case defaultCoverImage, darkDefaultCoverImage, forceDefaultCover, coverCornerRadius
         case launchEnabled, launchImage, darkLaunchImage, fontPostScriptName
         case pageBackgroundImage, darkPageBackgroundImage, backgroundImageOpacity, pageBackgrounds
@@ -317,8 +420,26 @@ struct ThemeCustomization: Codable, Equatable {
         let presets: [ThemeColorPreset]? = o(.customColorThemes)
         customColorThemes = presets.map { Array($0.filter(\.isValid).prefix(ThemeColorPreset.maximumCustom)) }
         if customColorThemes?.isEmpty == true { customColorThemes = nil }
+        readerBarStyle = v(.readerBarStyle, .classic)
+        let toolbarSize = v(.readerToolbarIconSize, 19.0)
+        readerToolbarIconSize = toolbarSize.isFinite ? min(max(toolbarSize, 12), 30) : 19
+        let toolbarIcons: [String: String]? = o(.readerToolbarIcons)
+        readerToolbarIcons = toolbarIcons?.filter { ThemeAssetStore.isValidID($0.value) }
+        if readerToolbarIcons?.isEmpty == true { readerToolbarIcons = nil }
         showsSearchTab = v(.showsSearchTab, true)
         tabBarMinimizesOnScroll = v(.tabBarMinimizesOnScroll, false)
+        showTabLabels = v(.showTabLabels, true)
+        classicTabBar = v(.classicTabBar, false)
+        let tabSize = v(.tabIconSize, 24.0)
+        tabIconSize = tabSize.isFinite ? min(max(tabSize, 16), 36) : 24
+        let tabIcons: [String: String]? = o(.tabStateIcons)
+        tabStateIcons = tabIcons?.filter { ThemeAssetStore.isValidID($0.value) }
+        if tabStateIcons?.isEmpty == true { tabStateIcons = nil }
+        shelfTopStyle = v(.shelfTopStyle, .groupsAndSearch)
+        shelfShowTags = v(.shelfShowTags, true)
+        shelfTagColor = v(.shelfTagColor, .colorful)
+        let tagColor = v(.shelfTagCustomColor, "007AFF")
+        shelfTagCustomColor = AppThemeColor.isValid(tagColor) ? tagColor : "007AFF"
         shelfColumns = min(max(v(.shelfColumns, 3), Self.shelfColumnsRange.lowerBound), Self.shelfColumnsRange.upperBound)
         let width = v(.coverWidth, 112.0)
         coverWidth = width.isFinite ? min(max(width, Self.coverWidthRange.lowerBound), Self.coverWidthRange.upperBound) : 112
@@ -386,9 +507,24 @@ struct ThemeCustomization: Codable, Equatable {
         dark ? (darkCardImage ?? cardImage) : cardImage
     }
 
+    func readerToolbarIcon(_ item: ThemeReaderToolbarItem, dark: Bool) -> String? {
+        let icons = readerToolbarIcons ?? [:]
+        return dark ? (icons[item.key(dark: true)] ?? icons[item.key(dark: false)]) : icons[item.key(dark: false)]
+    }
+
+    func tabIcon(_ tabKey: String, state: ThemeTabIconState) -> String? {
+        let icons = tabStateIcons ?? [:]
+        for candidate in state.fallbacks {
+            if let id = icons[tabKey + "." + candidate.rawValue] { return id }
+        }
+        return nil
+    }
+
     var assetIDs: Set<String> {
         var ids = Set([defaultCoverImage, darkDefaultCoverImage, launchImage, darkLaunchImage,
                        pageBackgroundImage, darkPageBackgroundImage, cardImage, darkCardImage].compactMap { $0 })
+        ids.formUnion((readerToolbarIcons ?? [:]).values)
+        ids.formUnion((tabStateIcons ?? [:]).values)
         for value in (pageBackgrounds ?? [:]).values { ids.formUnion(value.images) }
         return ids
     }
@@ -404,6 +540,15 @@ struct ThemeCustomization: Codable, Equatable {
         darkPageBackgroundImage = remap(darkPageBackgroundImage)
         cardImage = remap(cardImage)
         darkCardImage = remap(darkCardImage)
+        func remapDictionary(_ value: [String: String]?) -> [String: String]? {
+            var result: [String: String] = [:]
+            for (key, id) in value ?? [:] {
+                if let mapped = map(id) { result[key] = mapped }
+            }
+            return result.isEmpty ? nil : result
+        }
+        readerToolbarIcons = remapDictionary(readerToolbarIcons)
+        tabStateIcons = remapDictionary(tabStateIcons)
         if let pages = pageBackgrounds {
             var result: [String: ThemePageBackground] = [:]
             for (key, var value) in pages {
@@ -547,6 +692,7 @@ final class AppThemeStore: ObservableObject {
             theme = .standard
         }
         ReaderThemeBinding.update(theme)
+        ThemeFontRuntime.update(theme)
     }
 
     func save(_ value: AppTheme) {
@@ -558,6 +704,7 @@ final class AppThemeStore: ObservableObject {
             UserDefaults.standard.set(data, forKey: Self.storageKey)
         }
         ReaderThemeBinding.update(value)
+        ThemeFontRuntime.update(value)
         ThemeAssetStore.shared.prune(keeping: value.customization.assetIDs)
     }
 }
@@ -590,6 +737,47 @@ enum ReaderThemeBinding {
         let (br, bg, bb) = AppThemeColor.components(background)
         let (tr, tg, tb) = AppThemeColor.components(text)
         return ReaderPalette(background: RGBAColor(red: br, green: bg, blue: bb), text: RGBAColor(red: tr, green: tg, blue: tb))
+    }
+}
+
+/// 「颜色与字体」里的界面字体：各页面的文字样式通过 Font.themed 读取
+enum ThemeFontRuntime {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var current: String?
+
+    static func update(_ theme: AppTheme) {
+        lock.lock()
+        current = theme.isStandard ? nil : theme.customization.fontPostScriptName.flatMap { $0.isEmpty ? nil : $0 }
+        lock.unlock()
+    }
+
+    static var name: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return current
+    }
+}
+
+extension Font {
+    /// 系统文字样式；外观主题选了界面字体时换成该字体（大小随动态字体）
+    static func themed(_ style: Font.TextStyle) -> Font {
+        guard let name = ThemeFontRuntime.name else { return .system(style) }
+        let ui: UIFont.TextStyle
+        switch style {
+        case .largeTitle: ui = .largeTitle
+        case .title: ui = .title1
+        case .title2: ui = .title2
+        case .title3: ui = .title3
+        case .headline: ui = .headline
+        case .subheadline: ui = .subheadline
+        case .callout: ui = .callout
+        case .footnote: ui = .footnote
+        case .caption: ui = .caption1
+        case .caption2: ui = .caption2
+        default: ui = .body
+        }
+        let font = Font.custom(name, size: UIFont.preferredFont(forTextStyle: ui).pointSize, relativeTo: style)
+        return style == .headline ? font.weight(.semibold) : font
     }
 }
 
