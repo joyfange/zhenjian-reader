@@ -30,7 +30,7 @@ struct LibrarySearchView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack { ThemePageContainer(scope: .search) {
             List {
                 if query.trimmingCharacters(in: .whitespaces).isEmpty {
                     recentSection
@@ -104,7 +104,7 @@ struct LibrarySearchView: View {
                     results = []
                 }
             }
-        }
+        } }
     }
 
     @ViewBuilder

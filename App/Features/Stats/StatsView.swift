@@ -45,7 +45,7 @@ struct StatsView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack { ThemePageContainer(scope: .statistics) {
             ScrollView {
                 VStack(spacing: 16) {
                     header
@@ -65,7 +65,7 @@ struct StatsView: View {
             }
             .toolbar(.hidden, for: .navigationBar)
             .animation(.easeInOut(duration: 0.25), value: period)
-        }
+        } }
     }
 
     // MARK: 标题

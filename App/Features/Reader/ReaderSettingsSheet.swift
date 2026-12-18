@@ -15,7 +15,7 @@ struct ReaderSettingsSheet: View {
 
     /// 「我的」里按分区单独打开：字体与排版、主题与背景、翻页与显示
     enum Focus: String, Hashable {
-        case all, typography, theme, pageTurn
+        case all, typography, theme, pageTurn, readerTheme
 
         var title: String {
             switch self {
@@ -23,6 +23,7 @@ struct ReaderSettingsSheet: View {
             case .typography: return "字体与排版"
             case .theme: return "主题与背景"
             case .pageTurn: return "翻页与显示"
+            case .readerTheme: return "阅读界面"
             }
         }
     }
@@ -34,7 +35,7 @@ struct ReaderSettingsSheet: View {
     var body: some View {
         Group {
             if embedded {
-                content
+                content.themePage(.settings)
             } else {
                 NavigationStack { content }
             }
@@ -69,13 +70,13 @@ struct ReaderSettingsSheet: View {
                     layoutCard
                     titleCard
                 }
-                if focus == .all || focus == .theme {
+                if focus == .all || focus == .theme || focus == .readerTheme {
                     themeCard
                 }
                 if focus == .all || focus == .pageTurn {
                     pageTurnCard
                 }
-                if focus == .all {
+                if focus == .all || focus == .typography {
                     textProcessingCard
                 }
                 if focus == .all || focus == .pageTurn {
@@ -231,6 +232,12 @@ struct ReaderSettingsSheet: View {
                     }
                 }
                 .font(.subheadline)
+            }
+            if ReaderThemeBinding.isBound {
+                Label("已在「外观主题 › 主题切换」绑定阅读主题，阅读页底色与文字跟随外观主题；关闭绑定后这里的主题才生效。",
+                      systemImage: "link")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             Toggle("跟随系统深色模式", isOn: $settings.followSystemAppearance)
             if settings.followSystemAppearance {

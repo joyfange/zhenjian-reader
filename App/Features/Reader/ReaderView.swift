@@ -222,8 +222,15 @@ struct ReaderMenu: View {
     @ObservedObject var settings: ReaderSettings
     let systemDark: Bool
     var onClose: () -> Void
+    @Environment(\.appTheme) private var appTheme
 
     private var isDark: Bool { settings.effectivePalette(systemDark: systemDark).isDark }
+
+    /// 外观主题 › 界面效果 › 进度条跟随外观：滑杆用主题强调色
+    private var sliderTint: Color? {
+        guard !appTheme.isStandard, appTheme.customization.progressBarFollowsTheme else { return nil }
+        return AppThemeColor.color(appTheme.swatches(dark: isDark).accent)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -236,6 +243,7 @@ struct ReaderMenu: View {
                 .onTapGesture { vm.showMenu = false }
             if vm.showMenu {
                 bottomPanel
+                    .tint(sliderTint)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }

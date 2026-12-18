@@ -28,6 +28,7 @@ enum ShelfFilter: String, CaseIterable, Identifiable {
 }
 
 struct BookshelfView: View {
+    @Environment(\.appTheme) private var appTheme
     @Environment(\.modelContext) private var context
     @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var settings: ReaderSettings
@@ -101,7 +102,7 @@ struct BookshelfView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack { ThemePageContainer(scope: .shelf) {
             Group {
                 if books.isEmpty {
                     ContentUnavailableView {
@@ -196,7 +197,7 @@ struct BookshelfView: View {
             } message: {
                 Text("书籍文件、书签和笔记都会删除。")
             }
-        }
+        } }
         .onOpenURL { url in importFiles([url]) }
         .alert("导入失败", isPresented: Binding(
             get: { errorMessage != nil },
@@ -262,12 +263,22 @@ struct BookshelfView: View {
         }
     }
 
+    /// 经典主题按屏幕自适应；外观主题 › 书架 设置了固定列数
+    private var gridColumns: [GridItem] {
+        if appTheme.isStandard {
+            return [GridItem(.adaptive(minimum: 96, maximum: 140), spacing: 16, alignment: .top)]
+        }
+        let count = min(max(appTheme.customization.shelfColumns, 2), 6)
+        return Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: count)
+    }
+
     private var gridView: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 140), spacing: 16, alignment: .top)],
-                  alignment: .leading, spacing: 20) {
+        LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 20) {
             ForEach(shownBooks) { book in
                 shelfItem(book) {
                     BookGridCell(book: book)
+                        .frame(maxWidth: appTheme.isStandard ? nil : CGFloat(appTheme.customization.coverWidth))
+                        .frame(maxWidth: .infinity)
                         .overlay(alignment: .topTrailing) { selectionMark(book).padding(6) }
                         .overlay(alignment: .topLeading) { pinMark(book).padding(4) }
                 }
@@ -713,9 +724,22 @@ struct BookCoverView: View {
         [Color(red: 0.42, green: 0.32, blue: 0.22), Color(red: 0.68, green: 0.54, blue: 0.38)],
     ]
 
+    @Environment(\.appTheme) private var appTheme
+    @Environment(\.colorScheme) private var colorScheme
+
     private var coverImage: UIImage? {
-        guard let url = BookStorage.coverURL(relativePath: coverPath) else { return nil }
-        return ReaderImageCache.image(at: url.path)
+        // 外观主题 › 默认封面：没有封面的书（或开启强制使用时所有书）用默认封面
+        let custom = appTheme.customization
+        let fallback = appTheme.isStandard ? nil : ThemeAssetStore.shared.image(for: custom.defaultCover(dark: colorScheme == .dark))
+        if let fallback, custom.forceDefaultCover { return fallback }
+        guard let url = BookStorage.coverURL(relativePath: coverPath), let image = ReaderImageCache.image(at: url.path) else {
+            return fallback
+        }
+        return image
+    }
+
+    private var cornerRadius: CGFloat {
+        appTheme.isStandard ? 6 : CGFloat(appTheme.customization.coverCornerRadius)
     }
 
     var body: some View {
@@ -728,7 +752,7 @@ struct BookCoverView: View {
                 generated
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .shadow(color: .black.opacity(0.18), radius: 4, x: 0, y: 3)
     }
 

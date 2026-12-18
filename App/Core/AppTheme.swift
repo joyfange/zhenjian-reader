@@ -1,0 +1,1004 @@
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+// 外观主题（参照 legado iOS 移植版的「外观主题」设计，代码按本 App 结构自写）：
+// 主题切换（配色色块、单独设置深色主题、跟随系统、绑定阅读主题）、书架、默认封面、启动图、
+// 颜色与字体、页面背景、界面效果、卡片背景，以及导出 / 分享码 / 导入 / 重置。
+// 默认主题（经典）完全保持原来的系统外观：系统背景、液态玻璃卡片、系统文字颜色。
+
+// MARK: - 颜色工具
+
+enum AppThemeColor {
+    static func isValid(_ hex: String) -> Bool {
+        hex.utf8.count == 6 && hex.utf8.allSatisfy { (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }
+    }
+
+    static func components(_ hex: String) -> (Double, Double, Double) {
+        guard isValid(hex), let value = UInt32(hex, radix: 16) else { return (0, 0, 0) }
+        return (Double((value >> 16) & 255) / 255, Double((value >> 8) & 255) / 255, Double(value & 255) / 255)
+    }
+
+    static func color(_ hex: String) -> Color {
+        let (r, g, b) = components(hex)
+        return Color(.sRGB, red: r, green: g, blue: b, opacity: 1)
+    }
+
+    static func uiColor(_ hex: String) -> UIColor {
+        let (r, g, b) = components(hex)
+        return UIColor(red: r, green: g, blue: b, alpha: 1)
+    }
+
+    static func hex(_ color: Color, scheme: ColorScheme) -> String {
+        let native = UIColor(color).resolvedColor(with: UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light))
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard native.getRed(&r, green: &g, blue: &b, alpha: &a), r.isFinite, g.isFinite, b.isFinite else { return "000000" }
+        return String(format: "%02X%02X%02X", Int((min(max(r, 0), 1) * 255).rounded()),
+                      Int((min(max(g, 0), 1) * 255).rounded()), Int((min(max(b, 0), 1) * 255).rounded()))
+    }
+
+    static func luminance(_ hex: String) -> Double {
+        let (r, g, b) = components(hex)
+        func linear(_ c: Double) -> Double { c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+        return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    }
+
+    static func contrast(_ a: String, _ b: String) -> Double {
+        let x = luminance(a), y = luminance(b)
+        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+    }
+
+    static func foreground(over backgrounds: [String]) -> String {
+        let black = backgrounds.map { contrast("101010", $0) }.min() ?? 21
+        let white = backgrounds.map { contrast("F5F5F5", $0) }.min() ?? 21
+        return black >= white ? "101010" : "F5F5F5"
+    }
+
+    static func mix(_ a: String, _ b: String, fraction: Double) -> String {
+        let x = components(a), y = components(b), t = min(max(fraction, 0), 1)
+        func channel(_ a: Double, _ b: Double) -> Int { Int(((a * (1 - t) + b * t) * 255).rounded()) }
+        return String(format: "%02X%02X%02X", channel(x.0, y.0), channel(x.1, y.1), channel(x.2, y.2))
+    }
+}
+
+// MARK: - 色板
+
+enum AppThemeBackgroundStyle: String, Codable {
+    case solid, gradient
+}
+
+struct AppThemeSwatches: Codable, Equatable {
+    var background: String
+    var backgroundEnd: String
+    var surface: String
+    var accent: String
+    var primaryText: String? = nil
+    var secondaryText: String? = nil
+    var tertiaryText: String? = nil
+    var border: String? = nil
+    var cardRadius: Double? = nil
+
+    var allColors: [String] {
+        [background, backgroundEnd, surface, accent] + [primaryText, secondaryText, tertiaryText, border].compactMap { $0 }
+    }
+
+    func readableBackgrounds(style: AppThemeBackgroundStyle) -> [String] {
+        style == .gradient
+            ? [surface] + (0...8).map { AppThemeColor.mix(background, backgroundEnd, fraction: Double($0) / 8) }
+            : [background, surface]
+    }
+
+    func resolvedPrimary(style: AppThemeBackgroundStyle) -> String {
+        primaryText ?? AppThemeColor.foreground(over: readableBackgrounds(style: style))
+    }
+
+    func resolvedSecondary(style: AppThemeBackgroundStyle) -> String {
+        if let secondaryText { return secondaryText }
+        let primary = resolvedPrimary(style: style)
+        let muted = AppThemeColor.mix(primary, surface, fraction: 0.4)
+        let readable = readableBackgrounds(style: style).allSatisfy { AppThemeColor.contrast(muted, $0) >= 3 }
+        return readable ? muted : AppThemeColor.mix(primary, surface, fraction: 0.2)
+    }
+
+    func resolvedTertiary(style: AppThemeBackgroundStyle) -> String {
+        tertiaryText ?? AppThemeColor.mix(resolvedSecondary(style: style), background, fraction: 0.35)
+    }
+}
+
+// MARK: - 主题切换配色
+
+/// 「主题切换」里的一套配色：海洋蓝、落日橙……以及「新建」的配色。只决定强调色与页面底色。
+struct ThemeColorPreset: Codable, Equatable, Identifiable {
+    var id: String
+    var name: String
+    var accent: String
+    var tileStart: String
+    var tileEnd: String
+    var darkAccent: String
+    var darkBackground: String
+    var darkBackgroundEnd: String
+    var darkSurface: String
+
+    static let maximumCustom = 24
+    static let customPrefix = "custom."
+
+    var isCustom: Bool { id.hasPrefix(Self.customPrefix) }
+
+    var isValid: Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !id.isEmpty && id.count <= 80 && !trimmed.isEmpty && trimmed.count <= 20
+            && [accent, tileStart, tileEnd, darkAccent, darkBackground, darkBackgroundEnd, darkSurface].allSatisfy(AppThemeColor.isValid)
+    }
+
+    var lightBackground: String { AppThemeColor.mix(tileStart, "FFFFFF", fraction: 0.35) }
+    var lightBackgroundEnd: String { AppThemeColor.mix(tileEnd, "FFFFFF", fraction: 0.6) }
+
+    /// 新建：只选名称、强调色和底色，深色版本自动推算
+    static func custom(name: String, accent: String, background: String, id: String? = nil) -> ThemeColorPreset {
+        ThemeColorPreset(
+            id: id ?? customPrefix + UUID().uuidString.lowercased(),
+            name: name,
+            accent: accent,
+            tileStart: background,
+            tileEnd: AppThemeColor.mix(background, accent, fraction: 0.08),
+            darkAccent: AppThemeColor.mix(accent, "FFFFFF", fraction: 0.2),
+            darkBackground: AppThemeColor.mix("0E0E10", accent, fraction: 0.10),
+            darkBackgroundEnd: AppThemeColor.mix("0E0E10", accent, fraction: 0.18),
+            darkSurface: AppThemeColor.mix("1C1C1E", accent, fraction: 0.14))
+    }
+
+    static let builtIns: [ThemeColorPreset] = [
+        ThemeColorPreset(id: "ocean", name: "海洋蓝", accent: "007AFF", tileStart: "CBE5F4", tileEnd: "CAEEEC",
+                         darkAccent: "3D9BFF", darkBackground: "0C1724", darkBackgroundEnd: "112434", darkSurface: "1A2C3E"),
+        ThemeColorPreset(id: "sunset", name: "落日橙", accent: "FF5F2F", tileStart: "FDDDCF", tileEnd: "FED2D8",
+                         darkAccent: "FF8257", darkBackground: "22130E", darkBackgroundEnd: "2E1A17", darkSurface: "3B241E"),
+        ThemeColorPreset(id: "forest", name: "森林绿", accent: "2CBC4D", tileStart: "D6EFD4", tileEnd: "DDEED1",
+                         darkAccent: "4CD46B", darkBackground: "0D1E13", darkBackgroundEnd: "142A1A", darkSurface: "1E3525"),
+        ThemeColorPreset(id: "lavender", name: "薰衣草", accent: "A248D9", tileStart: "E6D9F9", tileEnd: "EBD9FA",
+                         darkAccent: "BF7DEB", darkBackground: "1A1324", darkBackgroundEnd: "251A33", darkSurface: "312542"),
+        ThemeColorPreset(id: "rose", name: "玫瑰粉", accent: "FF2548", tileStart: "FCDDE7", tileEnd: "F9DEEF",
+                         darkAccent: "FF5C78", darkBackground: "241016", darkBackgroundEnd: "321820", darkSurface: "40222C"),
+        ThemeColorPreset(id: "amber", name: "琥珀金", accent: "FB8800", tileStart: "FAEED0", tileEnd: "F6E9D3",
+                         darkAccent: "FFA733", darkBackground: "221A0B", darkBackgroundEnd: "2E2311", darkSurface: "3C2F19"),
+    ]
+
+    static func all(_ custom: ThemeCustomization) -> [ThemeColorPreset] {
+        builtIns + (custom.customColorThemes ?? [])
+    }
+
+    static func find(_ id: String?, in custom: ThemeCustomization) -> ThemeColorPreset? {
+        guard let id else { return nil }
+        return all(custom).first { $0.id == id }
+    }
+
+    /// 把选中的配色写进主题的亮 / 深色色板（其它设置不动）
+    static func apply(_ custom: ThemeCustomization, to theme: inout AppTheme) {
+        guard let light = find(custom.colorThemeID, in: custom) else { return }
+        let dark = custom.separateDarkTheme ? (find(custom.darkColorThemeID, in: custom) ?? light) : light
+        theme.backgroundStyle = .gradient
+        theme.light.background = light.lightBackground
+        theme.light.backgroundEnd = light.lightBackgroundEnd
+        theme.light.surface = "FFFFFF"
+        theme.light.accent = light.accent
+        theme.dark.background = dark.darkBackground
+        theme.dark.backgroundEnd = dark.darkBackgroundEnd
+        theme.dark.surface = dark.darkSurface
+        theme.dark.accent = dark.darkAccent
+    }
+}
+
+// MARK: - 外观设置
+
+enum ThemeInterfaceEffect: String, Codable {
+    /// 系统：本 App 原来的液态玻璃 / 毛玻璃
+    case system, transparent, frosted
+}
+
+enum ThemeCardImageMode: String, Codable, CaseIterable, Identifiable {
+    case fill, fit, stretch, tile
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .fill: return "填充"
+        case .fit: return "适应"
+        case .stretch: return "拉伸"
+        case .tile: return "平铺"
+        }
+    }
+}
+
+/// 「页面背景」的编辑范围：全局默认或单独某个页面
+enum ThemePageScope: String, Codable, CaseIterable, Identifiable {
+    case global, shelf, notes, statistics, search, settings
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .global: return "全局默认"
+        case .shelf: return "书架"
+        case .notes: return "笔记"
+        case .statistics: return "统计"
+        case .search: return "搜索"
+        case .settings: return "我的"
+        }
+    }
+}
+
+struct ThemePageBackground: Codable, Equatable {
+    var lightBackground: String? = nil
+    var lightBackgroundEnd: String? = nil
+    var darkBackground: String? = nil
+    var darkBackgroundEnd: String? = nil
+    var lightImage: String? = nil
+    var darkImage: String? = nil
+
+    var isEmpty: Bool { self == ThemePageBackground() }
+    var colors: [String] { [lightBackground, lightBackgroundEnd, darkBackground, darkBackgroundEnd].compactMap { $0 } }
+    var images: [String] { [lightImage, darkImage].compactMap { $0 } }
+    var hasColors: Bool { !colors.isEmpty }
+    func image(dark: Bool) -> String? { dark ? (darkImage ?? lightImage) : lightImage }
+}
+
+struct ThemeCustomization: Codable, Equatable {
+    // 主题切换
+    var colorThemeID: String? = nil
+    var darkColorThemeID: String? = nil
+    var separateDarkTheme = false
+    var darkThemeFollowsSystem = true
+    var bindReaderTheme = false
+    var customColorThemes: [ThemeColorPreset]? = nil
+    // Tab 栏
+    var showsSearchTab = true
+    var tabBarMinimizesOnScroll = false
+    // 书架
+    var shelfColumns = 3
+    var coverWidth: Double = 112
+    // 默认封面
+    var defaultCoverImage: String? = nil
+    var darkDefaultCoverImage: String? = nil
+    var forceDefaultCover = false
+    var coverCornerRadius: Double = 6
+    // 启动图
+    var launchEnabled = true
+    var launchImage: String? = nil
+    var darkLaunchImage: String? = nil
+    // 颜色与字体
+    var fontPostScriptName: String? = nil
+    // 页面背景
+    var pageBackgroundImage: String? = nil
+    var darkPageBackgroundImage: String? = nil
+    var backgroundImageOpacity: Double = 1
+    var pageBackgrounds: [String: ThemePageBackground]? = nil
+    // 界面效果
+    var effect: ThemeInterfaceEffect = .system
+    var transparentOpacity: Double = 0
+    var frostedOpacity: Double = 0.1
+    var glowIntensity: Double = 0.6
+    var readerPanelFollowsTheme = false
+    var progressBarFollowsTheme = false
+    // 卡片背景
+    var customCard = false
+    var cardOpacity: Double = 0.6
+    var cardBorderOpacity: Double = 0.3
+    var cardBorderWidth: Double = 0.7
+    var cardImage: String? = nil
+    var darkCardImage: String? = nil
+    var cardImageMode: ThemeCardImageMode = .fill
+
+    static let shelfColumnsRange = 2...6
+    static let coverWidthRange: ClosedRange<Double> = 60...180
+
+    init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case colorThemeID, darkColorThemeID, separateDarkTheme, darkThemeFollowsSystem, bindReaderTheme, customColorThemes
+        case showsSearchTab, tabBarMinimizesOnScroll, shelfColumns, coverWidth
+        case defaultCoverImage, darkDefaultCoverImage, forceDefaultCover, coverCornerRadius
+        case launchEnabled, launchImage, darkLaunchImage, fontPostScriptName
+        case pageBackgroundImage, darkPageBackgroundImage, backgroundImageOpacity, pageBackgrounds
+        case effect, transparentOpacity, frostedOpacity, glowIntensity, readerPanelFollowsTheme, progressBarFollowsTheme
+        case customCard, cardOpacity, cardBorderOpacity, cardBorderWidth, cardImage, darkCardImage, cardImageMode
+    }
+
+    /// 缺少的字段用默认值，取值超出范围时收回到范围内（导入别人的主题不会出错）
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func v<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T {
+            ((try? c.decodeIfPresent(T.self, forKey: key)) ?? nil) ?? fallback
+        }
+        func o<T: Decodable>(_ key: CodingKeys) -> T? {
+            (try? c.decodeIfPresent(T.self, forKey: key)) ?? nil
+        }
+        func unit(_ value: Double) -> Double { value.isFinite ? min(max(value, 0), 1) : 0 }
+        colorThemeID = o(.colorThemeID)
+        darkColorThemeID = o(.darkColorThemeID)
+        separateDarkTheme = v(.separateDarkTheme, false)
+        darkThemeFollowsSystem = v(.darkThemeFollowsSystem, true)
+        bindReaderTheme = v(.bindReaderTheme, false)
+        let presets: [ThemeColorPreset]? = o(.customColorThemes)
+        customColorThemes = presets.map { Array($0.filter(\.isValid).prefix(ThemeColorPreset.maximumCustom)) }
+        if customColorThemes?.isEmpty == true { customColorThemes = nil }
+        showsSearchTab = v(.showsSearchTab, true)
+        tabBarMinimizesOnScroll = v(.tabBarMinimizesOnScroll, false)
+        shelfColumns = min(max(v(.shelfColumns, 3), Self.shelfColumnsRange.lowerBound), Self.shelfColumnsRange.upperBound)
+        let width = v(.coverWidth, 112.0)
+        coverWidth = width.isFinite ? min(max(width, Self.coverWidthRange.lowerBound), Self.coverWidthRange.upperBound) : 112
+        defaultCoverImage = o(.defaultCoverImage)
+        darkDefaultCoverImage = o(.darkDefaultCoverImage)
+        forceDefaultCover = v(.forceDefaultCover, false)
+        let radius = v(.coverCornerRadius, 6.0)
+        coverCornerRadius = radius.isFinite ? min(max(radius, 0), 20) : 6
+        launchEnabled = v(.launchEnabled, true)
+        launchImage = o(.launchImage)
+        darkLaunchImage = o(.darkLaunchImage)
+        fontPostScriptName = o(.fontPostScriptName)
+        pageBackgroundImage = o(.pageBackgroundImage)
+        darkPageBackgroundImage = o(.darkPageBackgroundImage)
+        backgroundImageOpacity = unit(v(.backgroundImageOpacity, 1.0))
+        let pages: [String: ThemePageBackground]? = o(.pageBackgrounds)
+        pageBackgrounds = pages?.filter { ThemePageScope(rawValue: $0.key) != nil && !$0.value.isEmpty
+            && $0.value.colors.allSatisfy(AppThemeColor.isValid) }
+        if pageBackgrounds?.isEmpty == true { pageBackgrounds = nil }
+        effect = v(.effect, .system)
+        transparentOpacity = unit(v(.transparentOpacity, 0.0))
+        frostedOpacity = unit(v(.frostedOpacity, 0.1))
+        glowIntensity = unit(v(.glowIntensity, 0.6))
+        readerPanelFollowsTheme = v(.readerPanelFollowsTheme, false)
+        progressBarFollowsTheme = v(.progressBarFollowsTheme, false)
+        customCard = v(.customCard, false)
+        cardOpacity = unit(v(.cardOpacity, 0.6))
+        cardBorderOpacity = unit(v(.cardBorderOpacity, 0.3))
+        let border = v(.cardBorderWidth, 0.7)
+        cardBorderWidth = border.isFinite ? min(max(border, 0), 4) : 0.7
+        cardImage = o(.cardImage)
+        darkCardImage = o(.darkCardImage)
+        cardImageMode = v(.cardImageMode, .fill)
+    }
+
+    func pageBackground(_ scope: ThemePageScope) -> ThemePageBackground? {
+        guard scope != .global, let value = pageBackgrounds?[scope.rawValue], !value.isEmpty else { return nil }
+        return value
+    }
+
+    func pageBackgroundImage(dark: Bool) -> String? {
+        dark ? (darkPageBackgroundImage ?? pageBackgroundImage) : pageBackgroundImage
+    }
+
+    func pageBackgroundImage(dark: Bool, scope: ThemePageScope) -> String? {
+        pageBackground(scope)?.image(dark: dark) ?? pageBackgroundImage(dark: dark)
+    }
+
+    func hasPageBackground(scope: ThemePageScope) -> Bool {
+        pageBackgroundImage != nil || darkPageBackgroundImage != nil || pageBackground(scope)?.images.isEmpty == false
+    }
+
+    func launchImage(dark: Bool) -> String? {
+        guard launchEnabled else { return nil }
+        return dark ? (darkLaunchImage ?? launchImage) : launchImage
+    }
+
+    func defaultCover(dark: Bool) -> String? {
+        dark ? (darkDefaultCoverImage ?? defaultCoverImage) : defaultCoverImage
+    }
+
+    var hasDefaultCover: Bool { defaultCoverImage != nil || darkDefaultCoverImage != nil }
+
+    func cardImage(dark: Bool) -> String? {
+        dark ? (darkCardImage ?? cardImage) : cardImage
+    }
+
+    var assetIDs: Set<String> {
+        var ids = Set([defaultCoverImage, darkDefaultCoverImage, launchImage, darkLaunchImage,
+                       pageBackgroundImage, darkPageBackgroundImage, cardImage, darkCardImage].compactMap { $0 })
+        for value in (pageBackgrounds ?? [:]).values { ids.formUnion(value.images) }
+        return ids
+    }
+
+    /// 导入主题时图片重新保存，标识会变
+    mutating func remapAssets(_ map: (String) -> String?) {
+        func remap(_ id: String?) -> String? { id.flatMap(map) }
+        defaultCoverImage = remap(defaultCoverImage)
+        darkDefaultCoverImage = remap(darkDefaultCoverImage)
+        launchImage = remap(launchImage)
+        darkLaunchImage = remap(darkLaunchImage)
+        pageBackgroundImage = remap(pageBackgroundImage)
+        darkPageBackgroundImage = remap(darkPageBackgroundImage)
+        cardImage = remap(cardImage)
+        darkCardImage = remap(darkCardImage)
+        if let pages = pageBackgrounds {
+            var result: [String: ThemePageBackground] = [:]
+            for (key, var value) in pages {
+                value.lightImage = remap(value.lightImage)
+                value.darkImage = remap(value.darkImage)
+                if !value.isEmpty { result[key] = value }
+            }
+            pageBackgrounds = result.isEmpty ? nil : result
+        }
+    }
+}
+
+// MARK: - 主题
+
+struct AppTheme: Codable, Equatable {
+    var name: String
+    var backgroundStyle: AppThemeBackgroundStyle
+    var light: AppThemeSwatches
+    var dark: AppThemeSwatches
+    var customization: ThemeCustomization
+
+    static let cardRadiusRange: ClosedRange<Double> = 8...30
+
+    /// 经典：保持系统原生外观（未改任何外观设置时）
+    static let standard = AppTheme(
+        name: "经典",
+        backgroundStyle: .solid,
+        light: AppThemeSwatches(background: "F9F9F9", backgroundEnd: "F9F9F9", surface: "FFFFFF", accent: "1A1A1A"),
+        dark: AppThemeSwatches(background: "111111", backgroundEnd: "111111", surface: "1F1F1F", accent: "EBEBEB"),
+        customization: ThemeCustomization())
+
+    var isStandard: Bool { self == .standard }
+
+    func swatches(dark: Bool) -> AppThemeSwatches { dark ? self.dark : light }
+
+    /// 用户看到的名字：所选配色名（单独设置深色时「亮 · 深」），否则主题名
+    var displayName: String {
+        let custom = customization
+        if let light = ThemeColorPreset.find(custom.colorThemeID, in: custom) {
+            if custom.separateDarkTheme, let dark = ThemeColorPreset.find(custom.darkColorThemeID, in: custom), dark.id != light.id {
+                return "\(light.name) · \(dark.name)"
+            }
+            return light.name
+        }
+        return isStandard ? "经典" : name
+    }
+
+    var structurallyValid: Bool {
+        [light, dark].allSatisfy { $0.allColors.allSatisfy(AppThemeColor.isValid) }
+            && customization.assetIDs.allSatisfy(ThemeAssetStore.isValidID)
+    }
+}
+
+// MARK: - 图片
+
+/// 主题图片：保存在 Documents/ThemeAssets，文件名为 UUID.jpg
+final class ThemeAssetStore {
+    static let shared = ThemeAssetStore()
+    private let cache = NSCache<NSString, UIImage>()
+
+    static var directory: URL {
+        let url = URL.documentsDirectory.appending(path: "ThemeAssets", directoryHint: .isDirectory)
+        if !FileManager.default.fileExists(atPath: url.path) {
+            try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        }
+        return url
+    }
+
+    static func isValidID(_ id: String) -> Bool {
+        guard id.hasSuffix(".jpg") else { return false }
+        return UUID(uuidString: String(id.dropLast(4))) != nil
+    }
+
+    enum AssetError: LocalizedError {
+        case unreadable
+        var errorDescription: String? { "无法读取这张图片。" }
+    }
+
+    /// 保存图片：最长边缩到 2400，存为 JPEG
+    func importData(_ data: Data) throws -> String {
+        guard let image = UIImage(data: data) else { throw AssetError.unreadable }
+        let maxSide: CGFloat = 2400
+        let size = image.size
+        let scale = min(1, maxSide / max(size.width, size.height, 1))
+        let target = CGSize(width: max(1, floor(size.width * scale)), height: max(1, floor(size.height * scale)))
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let rendered = UIGraphicsImageRenderer(size: target, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
+        guard let jpeg = rendered.jpegData(compressionQuality: 0.86) else { throw AssetError.unreadable }
+        let id = UUID().uuidString.lowercased() + ".jpg"
+        try jpeg.write(to: Self.directory.appending(path: id), options: .atomic)
+        cache.setObject(rendered, forKey: id as NSString)
+        return id
+    }
+
+    func data(for id: String) -> Data? {
+        guard Self.isValidID(id) else { return nil }
+        return try? Data(contentsOf: Self.directory.appending(path: id))
+    }
+
+    func image(for id: String?) -> UIImage? {
+        guard let id, Self.isValidID(id) else { return nil }
+        if let cached = cache.object(forKey: id as NSString) { return cached }
+        guard let image = UIImage(contentsOfFile: Self.directory.appending(path: id).path) else { return nil }
+        cache.setObject(image, forKey: id as NSString)
+        return image
+    }
+
+    func remove(_ id: String) {
+        guard Self.isValidID(id) else { return }
+        cache.removeObject(forKey: id as NSString)
+        try? FileManager.default.removeItem(at: Self.directory.appending(path: id))
+    }
+
+    /// 清掉不再被主题引用的图片
+    func prune(keeping ids: Set<String>) {
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: Self.directory.path)) ?? []
+        for name in files where Self.isValidID(name) && !ids.contains(name) {
+            remove(name)
+        }
+    }
+}
+
+// MARK: - 存储
+
+/// 当前外观主题：保存在 UserDefaults，改动立即应用到整个 App
+@MainActor
+final class AppThemeStore: ObservableObject {
+    static let shared = AppThemeStore()
+    static let storageKey = "app.theme.v1"
+
+    @Published private(set) var theme: AppTheme
+
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: Self.storageKey),
+           let decoded = try? JSONDecoder().decode(AppTheme.self, from: data), decoded.structurallyValid {
+            theme = decoded
+        } else {
+            theme = .standard
+        }
+        ReaderThemeBinding.update(theme)
+    }
+
+    func save(_ value: AppTheme) {
+        guard value != theme else { return }
+        theme = value
+        if value.isStandard {
+            UserDefaults.standard.removeObject(forKey: Self.storageKey)
+        } else if let data = try? JSONEncoder().encode(value) {
+            UserDefaults.standard.set(data, forKey: Self.storageKey)
+        }
+        ReaderThemeBinding.update(value)
+        ThemeAssetStore.shared.prune(keeping: value.customization.assetIDs)
+    }
+}
+
+/// 「绑定阅读主题」：阅读页底色与文字跟随外观主题（ReaderSettings 非主线程隔离，单独存一份快照）
+enum ReaderThemeBinding {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var snapshot: AppTheme?
+
+    static func update(_ theme: AppTheme) {
+        lock.lock()
+        snapshot = theme.customization.bindReaderTheme ? theme : nil
+        lock.unlock()
+    }
+
+    static var isBound: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return snapshot != nil
+    }
+
+    static func palette(dark: Bool) -> ReaderPalette? {
+        lock.lock()
+        let theme = snapshot
+        lock.unlock()
+        guard let theme else { return nil }
+        let swatch = theme.swatches(dark: dark)
+        let background = AppThemeColor.mix(swatch.background, swatch.backgroundEnd, fraction: 0.5)
+        let text = swatch.resolvedPrimary(style: theme.backgroundStyle)
+        let (br, bg, bb) = AppThemeColor.components(background)
+        let (tr, tg, tb) = AppThemeColor.components(text)
+        return ReaderPalette(background: RGBAColor(red: br, green: bg, blue: bb), text: RGBAColor(red: tr, green: tg, blue: tb))
+    }
+}
+
+// MARK: - 导出 / 导入
+
+struct ThemeExportPackage: Codable {
+    static let formatID = "zhenjian.theme"
+    var format: String
+    var version: Int
+    var theme: AppTheme
+    var assets: [String: String]?
+}
+
+enum ThemeFileCodec {
+    static let fileExtension = "zjtheme"
+    static let sharePrefix = "枕间主题码:"
+
+    static var importTypes: [UTType] {
+        var types: [UTType] = [.json, .data]
+        if let type = UTType(filenameExtension: fileExtension) { types.insert(type, at: 0) }
+        return types
+    }
+
+    static func package(_ theme: AppTheme) -> Data? {
+        var assets: [String: String] = [:]
+        for id in theme.customization.assetIDs {
+            if let data = ThemeAssetStore.shared.data(for: id) { assets[id] = data.base64EncodedString() }
+        }
+        var value = theme
+        value.name = theme.displayName
+        let package = ThemeExportPackage(format: ThemeExportPackage.formatID, version: 1, theme: value,
+                                         assets: assets.isEmpty ? nil : assets)
+        return try? JSONEncoder().encode(package)
+    }
+
+    static func writeFile(_ theme: AppTheme) -> URL? {
+        guard let data = package(theme) else { return nil }
+        let safe = theme.displayName.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(safe.isEmpty ? "主题" : safe).\(fileExtension)")
+        do {
+            try data.write(to: url, options: .atomic)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    static func shareCode(_ theme: AppTheme) -> String? {
+        package(theme).map { sharePrefix + $0.base64EncodedString() }
+    }
+
+    static func data(fromShareCode text: String) -> Data? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let range = trimmed.range(of: sharePrefix) else { return nil }
+        let body = trimmed[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        return Data(base64Encoded: body, options: .ignoreUnknownCharacters)
+    }
+
+    struct Parsed {
+        var theme: AppTheme
+        var assets: [String: String]
+    }
+
+    static func parse(_ data: Data) -> Parsed? {
+        guard data.count <= 60_000_000 else { return nil }
+        if let package = try? JSONDecoder().decode(ThemeExportPackage.self, from: data), package.format == ThemeExportPackage.formatID {
+            return Parsed(theme: package.theme, assets: package.assets ?? [:])
+        }
+        if let theme = try? JSONDecoder().decode(AppTheme.self, from: data) {
+            return Parsed(theme: theme, assets: [:])
+        }
+        return nil
+    }
+
+    /// 导入：图片重新保存到本机，返回可直接使用的主题
+    static func materialize(_ parsed: Parsed) -> AppTheme? {
+        var theme = parsed.theme
+        guard [theme.light, theme.dark].allSatisfy({ $0.allColors.allSatisfy(AppThemeColor.isValid) }) else { return nil }
+        var mapped: [String: String] = [:]
+        for id in theme.customization.assetIDs {
+            if let encoded = parsed.assets[id], let bytes = Data(base64Encoded: encoded),
+               let newID = try? ThemeAssetStore.shared.importData(bytes) {
+                mapped[id] = newID
+            } else if ThemeAssetStore.shared.image(for: id) != nil {
+                mapped[id] = id
+            }
+        }
+        theme.customization.remapAssets { mapped[$0] }
+        ThemeColorPreset.apply(theme.customization, to: &theme)
+        return theme.structurallyValid ? theme : nil
+    }
+}
+
+// MARK: - 环境与解析
+
+private struct AppThemeKey: EnvironmentKey {
+    static let defaultValue = AppTheme.standard
+}
+
+private struct ThemePageScopeKey: EnvironmentKey {
+    static let defaultValue = ThemePageScope.global
+}
+
+private struct ThemeInReaderKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var appTheme: AppTheme {
+        get { self[AppThemeKey.self] }
+        set { self[AppThemeKey.self] = newValue }
+    }
+
+    var themePageScope: ThemePageScope {
+        get { self[ThemePageScopeKey.self] }
+        set { self[ThemePageScopeKey.self] = newValue }
+    }
+
+    /// 在阅读页里：卡片只有开启「阅读半屏卡片跟随外观」才跟随主题
+    var themeInReader: Bool {
+        get { self[ThemeInReaderKey.self] }
+        set { self[ThemeInReaderKey.self] = newValue }
+    }
+}
+
+/// 某个明暗下解析好的颜色
+struct ResolvedAppPalette {
+    let isStandard: Bool
+    let accent: Color
+    let primary: Color
+    let secondary: Color
+    let tertiary: Color
+    let background: Color
+    let backgroundEnd: Color
+    let gradient: Bool
+    let surface: Color
+    let border: Color
+    let cardRadius: CGFloat?
+
+    init(theme: AppTheme, dark: Bool) {
+        isStandard = theme.isStandard
+        let s = theme.swatches(dark: dark)
+        let style = theme.backgroundStyle
+        if isStandard {
+            accent = .accentColor
+            primary = Color(uiColor: .label)
+            secondary = Color(uiColor: .secondaryLabel)
+            tertiary = Color(uiColor: .tertiaryLabel)
+            background = Color(uiColor: .systemBackground)
+            backgroundEnd = background
+            gradient = false
+            surface = Color(uiColor: .secondarySystemBackground)
+            border = Color(uiColor: .separator)
+            cardRadius = nil
+            return
+        }
+        accent = AppThemeColor.color(s.accent)
+        primary = AppThemeColor.color(s.resolvedPrimary(style: style))
+        secondary = AppThemeColor.color(s.resolvedSecondary(style: style))
+        tertiary = AppThemeColor.color(s.resolvedTertiary(style: style))
+        background = AppThemeColor.color(s.background)
+        backgroundEnd = AppThemeColor.color(s.backgroundEnd)
+        gradient = style == .gradient && s.background != s.backgroundEnd
+        surface = AppThemeColor.color(s.surface)
+        border = AppThemeColor.color(s.border ?? AppThemeColor.mix(s.surface, "000000", fraction: 0.2))
+        cardRadius = s.cardRadius.map { CGFloat(min(max($0, AppTheme.cardRadiusRange.lowerBound), AppTheme.cardRadiusRange.upperBound)) }
+    }
+}
+
+/// 页面底：主题底色（纯色或渐变）+ 背景图；经典主题不画，保持系统背景
+struct AppThemeCanvas: View {
+    @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.themePageScope) private var scope
+
+    var body: some View {
+        if theme.isStandard {
+            Color.clear
+        } else {
+            let palette = ResolvedAppPalette(theme: theme, dark: scheme == .dark)
+            let custom = theme.customization
+            base(palette)
+                .overlay {
+                    if let image = ThemeAssetStore.shared.image(for: custom.pageBackgroundImage(dark: scheme == .dark, scope: scope)) {
+                        GeometryReader { geometry in
+                            Image(uiImage: image).resizable().scaledToFill()
+                                .frame(width: geometry.size.width, height: geometry.size.height)
+                                .clipped()
+                                .opacity(custom.backgroundImageOpacity)
+                        }
+                    }
+                }
+                .overlay {
+                    if custom.effect == .transparent, custom.glowIntensity > 0 {
+                        GeometryReader { geometry in
+                            RadialGradient(colors: [palette.accent.opacity(0.18 * custom.glowIntensity), palette.accent.opacity(0)],
+                                           center: .center, startRadius: 0,
+                                           endRadius: max(geometry.size.width, geometry.size.height) * 0.6)
+                        }
+                    }
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    @ViewBuilder
+    private func base(_ palette: ResolvedAppPalette) -> some View {
+        let dark = scheme == .dark
+        if let page = theme.customization.pageBackground(scope), page.hasColors {
+            let swatch = theme.swatches(dark: dark)
+            let start = (dark ? page.darkBackground : page.lightBackground) ?? swatch.background
+            let end = (dark ? page.darkBackgroundEnd : page.lightBackgroundEnd) ?? swatch.backgroundEnd
+            LinearGradient(colors: [AppThemeColor.color(start), AppThemeColor.color(end)], startPoint: .top, endPoint: .bottom)
+        } else if palette.gradient {
+            LinearGradient(colors: [palette.background, palette.backgroundEnd], startPoint: .top, endPoint: .bottom)
+        } else {
+            palette.background
+        }
+    }
+}
+
+/// 页面接入主题：设置页面范围、铺主题底、列表底透明。结构不随主题变化，导航状态不会被重置。
+struct ThemePageModifier: ViewModifier {
+    let scope: ThemePageScope
+    @Environment(\.appTheme) private var theme
+
+    func body(content: Content) -> some View {
+        content
+            .scrollContentBackground(theme.isStandard ? .automatic : .hidden)
+            .background { AppThemeCanvas().ignoresSafeArea() }
+            .environment(\.themePageScope, scope)
+    }
+}
+
+extension View {
+    func themePage(_ scope: ThemePageScope) -> some View {
+        modifier(ThemePageModifier(scope: scope))
+    }
+}
+
+/// 应用外壳：强调色、文字三级颜色、界面字体（经典主题不改）
+struct AppThemeChrome: ViewModifier {
+    @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        let palette = ResolvedAppPalette(theme: theme, dark: scheme == .dark)
+        let fontName = theme.isStandard ? nil : theme.customization.fontPostScriptName.flatMap { $0.isEmpty ? nil : $0 }
+        return content
+            .tint(theme.isStandard ? nil : palette.accent)
+            .foregroundStyle(palette.primary, palette.secondary, palette.tertiary)
+            .font(fontName.map { Font.custom($0, size: 17, relativeTo: .body) })
+    }
+}
+
+// MARK: - 卡片底
+
+/// 所有玻璃卡片（glassPanel）的底：经典主题与「系统」效果是原来的液态玻璃；
+/// 毛玻璃 = 玻璃 + 主题卡片色；透明 = 主题卡片色按不透明度；卡片背景 = 自定义颜色、边框、图片
+struct ThemedSurfaceModifier: ViewModifier {
+    let shape: AnyShape
+    let isRoundedRect: Bool
+    let interactive: Bool
+    @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.themeInReader) private var inReader
+
+    private enum Mode { case glass, frosted, transparent, card }
+
+    func body(content: Content) -> some View {
+        let custom = theme.customization
+        let follows = !theme.isStandard && (!inReader || custom.readerPanelFollowsTheme)
+        let mode: Mode
+        if !follows {
+            mode = .glass
+        } else if custom.customCard {
+            mode = .card
+        } else {
+            switch custom.effect {
+            case .system: mode = .glass
+            case .frosted: mode = .frosted
+            case .transparent: mode = .transparent
+            }
+        }
+        let palette = ResolvedAppPalette(theme: theme, dark: scheme == .dark)
+        let surfaceShape: AnyShape = (mode == .card && isRoundedRect && palette.cardRadius != nil)
+            ? AnyShape(RoundedRectangle(cornerRadius: palette.cardRadius ?? 14, style: .continuous))
+            : shape
+        let useGlass = mode == .glass || mode == .frosted
+        return content
+            .background {
+                fill(mode: mode, palette: palette, custom: custom, shape: surfaceShape)
+            }
+            .modifier(GlassLayer(enabled: useGlass, interactive: interactive, shape: surfaceShape))
+            .shadow(color: mode == .transparent ? palette.accent.opacity(0.18 * custom.glowIntensity) : .clear,
+                    radius: mode == .transparent ? 10 : 0)
+    }
+
+    @ViewBuilder
+    private func fill(mode: Mode, palette: ResolvedAppPalette, custom: ThemeCustomization, shape: AnyShape) -> some View {
+        switch mode {
+        case .glass:
+            Color.clear
+        case .frosted:
+            shape.fill(palette.surface.opacity(custom.frostedOpacity))
+        case .transparent:
+            shape.fill(palette.surface.opacity(custom.transparentOpacity))
+        case .card:
+            ZStack {
+                shape.fill(palette.surface.opacity(custom.cardOpacity))
+                if let image = ThemeAssetStore.shared.image(for: custom.cardImage(dark: scheme == .dark)) {
+                    ThemeCardImageFill(image: image, mode: custom.cardImageMode)
+                        .opacity(max(custom.cardOpacity, 0.15))
+                        .clipShape(shape)
+                }
+                if custom.cardBorderWidth > 0, custom.cardBorderOpacity > 0 {
+                    shape.stroke(palette.border.opacity(custom.cardBorderOpacity), lineWidth: custom.cardBorderWidth)
+                }
+            }
+        }
+    }
+}
+
+/// 液态玻璃层（iOS 26）或毛玻璃（更早系统）；关闭时不画
+private struct GlassLayer: ViewModifier {
+    let enabled: Bool
+    let interactive: Bool
+    let shape: AnyShape
+
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            content.glassEffect(enabled ? (interactive ? Glass.regular.interactive() : Glass.regular) : Glass.identity, in: shape)
+        } else {
+            content.background(enabled ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color.clear), in: shape)
+        }
+        #else
+        content.background(enabled ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color.clear), in: shape)
+        #endif
+    }
+}
+
+/// 卡片背景图：填充 / 适应 / 拉伸 / 平铺
+struct ThemeCardImageFill: View {
+    let image: UIImage
+    let mode: ThemeCardImageMode
+
+    var body: some View {
+        GeometryReader { geometry in
+            switch mode {
+            case .fill:
+                Image(uiImage: image).resizable().scaledToFill()
+                    .frame(width: geometry.size.width, height: geometry.size.height).clipped()
+            case .fit:
+                Image(uiImage: image).resizable().scaledToFit()
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+            case .stretch:
+                Image(uiImage: image).resizable()
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+            case .tile:
+                Image(uiImage: image).resizable(resizingMode: .tile)
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+// MARK: - 启动图
+
+/// 冷启动时显示一次启动图（1.2 秒后自动消失，点一下也可关闭）
+struct ThemeLaunchHost: ViewModifier {
+    @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+    @State private var image: UIImage?
+    @State private var evaluated = false
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                if let image {
+                    ZStack {
+                        Color.black.ignoresSafeArea()
+                        Image(uiImage: image).resizable().scaledToFit().ignoresSafeArea()
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture { withAnimation(.easeOut(duration: 0.25)) { self.image = nil } }
+                    .transition(.opacity)
+                    .task {
+                        try? await Task.sleep(nanoseconds: 1_200_000_000)
+                        withAnimation(.easeOut(duration: 0.3)) { self.image = nil }
+                    }
+                }
+            }
+            .onAppear {
+                guard !evaluated else { return }
+                evaluated = true
+                image = ThemeAssetStore.shared.image(for: theme.customization.launchImage(dark: scheme == .dark))
+            }
+    }
+}
+
+/// 包住导航栈的根页面，铺主题页面底
+struct ThemePageContainer<Content: View>: View {
+    let scope: ThemePageScope
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        content.themePage(scope)
+    }
+}

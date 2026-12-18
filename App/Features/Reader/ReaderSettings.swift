@@ -310,7 +310,9 @@ final class ReaderSettings: ObservableObject {
     }
 
     func effectivePalette(systemDark: Bool) -> ReaderPalette {
-        palette(for: effectiveTheme(systemDark: systemDark))
+        // 外观主题开启「绑定阅读主题」时，阅读底色与文字跟随外观主题
+        if let bound = ReaderThemeBinding.palette(dark: systemDark) { return bound }
+        return palette(for: effectiveTheme(systemDark: systemDark))
     }
 
     func layoutStyle(systemDark: Bool, replaceRevision: Int = 0) -> LayoutStyle {

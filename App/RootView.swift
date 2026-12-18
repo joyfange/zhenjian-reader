@@ -84,8 +84,12 @@ struct RootView: View {
     @AppStorage(LaunchPreferences.resumeKey) private var resumeLastBook = false
     @State private var launched = false
 
+    @Environment(\.appTheme) private var appTheme
+
     var body: some View {
         tabs
+            .modifier(AppThemeChrome())
+            .modifier(ThemeLaunchHost())
             .overlay(alignment: .bottom) {
                 if speech.isActive, router.openBook == nil {
                     ReadAloudMiniBar(speech: speech) { openSpeakingBook() }
@@ -103,6 +107,7 @@ struct RootView: View {
                         ReaderView(book: book, settings: settings) { router.close() }
                     }
                 }
+                .environment(\.themeInReader, true)
                 .preferredColorScheme(AppAppearance(rawValue: appearanceRaw)?.scheme)
             }
             .preferredColorScheme(AppAppearance(rawValue: appearanceRaw)?.scheme)
@@ -129,15 +134,20 @@ struct RootView: View {
                 Tab("笔记", systemImage: "highlighter", value: RootTab.notes) { NotesView() }
                 Tab("统计", systemImage: "chart.bar", value: RootTab.stats) { StatsView() }
                 Tab("我的", systemImage: "person", value: RootTab.mine) { MineView() }
-                Tab("搜索", systemImage: "magnifyingglass", value: RootTab.search, role: .search) { LibrarySearchView() }
+                if appTheme.customization.showsSearchTab {
+                    Tab("搜索", systemImage: "magnifyingglass", value: RootTab.search, role: .search) { LibrarySearchView() }
+                }
             }
+            .modifier(TabBarMinimizeModifier(enabled: appTheme.customization.tabBarMinimizesOnScroll))
         } else {
             TabView(selection: $tab) {
                 BookshelfView().tabItem { Label("书架", systemImage: "books.vertical") }.tag(RootTab.bookshelf)
                 NotesView().tabItem { Label("笔记", systemImage: "highlighter") }.tag(RootTab.notes)
                 StatsView().tabItem { Label("统计", systemImage: "chart.bar") }.tag(RootTab.stats)
                 MineView().tabItem { Label("我的", systemImage: "person") }.tag(RootTab.mine)
-                LibrarySearchView().tabItem { Label("搜索", systemImage: "magnifyingglass") }.tag(RootTab.search)
+                if appTheme.customization.showsSearchTab {
+                    LibrarySearchView().tabItem { Label("搜索", systemImage: "magnifyingglass") }.tag(RootTab.search)
+                }
             }
         }
     }
@@ -173,6 +183,23 @@ struct RootView: View {
         }
         router.open(book, paperColor: settings.effectivePalette(systemDark: UITraitCollection.current.userInterfaceStyle == .dark).backgroundColor,
                     fromCover: tab == .bookshelf)
+    }
+}
+
+/// 底栏下滑收起（iOS 26，外观主题 › Tab 栏）
+struct TabBarMinimizeModifier: ViewModifier {
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            content.tabBarMinimizeBehavior(enabled ? .onScrollDown : .never)
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
     }
 }
 

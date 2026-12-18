@@ -54,6 +54,7 @@ struct MinePage<Content: View>: View {
                 .frame(maxWidth: .infinity)
         }
         .scrollContentBackground(.hidden)
+        .themePage(.settings)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
     }

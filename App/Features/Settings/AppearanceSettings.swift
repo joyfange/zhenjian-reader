@@ -1,0 +1,1361 @@
+import SwiftUI
+import PhotosUI
+import UniformTypeIdentifiers
+
+// MARK: - 外观主题（即时生效）
+//
+// 每一项改完马上在设置页里预览；离开设置页时一次性保存并应用到整个 App，拖动滑块时不会反复重建整个界面。
+
+@MainActor
+final class AppearanceLiveModel: ObservableObject {
+    static let shared = AppearanceLiveModel()
+    @Published private(set) var draft: AppTheme
+    @Published var message: String?
+    @Published var pendingImport: AppTheme?
+
+    private init() {
+        draft = AppThemeStore.shared.theme
+    }
+
+    var settings: ThemeCustomization { draft.customization }
+
+    func resync() {
+        draft = AppThemeStore.shared.theme
+    }
+
+    func edit(_ change: (inout AppTheme) -> Void) {
+        var value = draft
+        change(&value)
+        guard value != draft else { return }
+        draft = value
+    }
+
+    func custom(_ change: (inout ThemeCustomization) -> Void) {
+        edit { change(&$0.customization) }
+    }
+
+    /// 主题切换：改配色设置，并把配色写进亮 / 深色色板
+    func colorTheme(_ change: (inout ThemeCustomization) -> Void) {
+        edit { theme in
+            change(&theme.customization)
+            ThemeColorPreset.apply(theme.customization, to: &theme)
+        }
+    }
+
+    /// 保存并应用到整个 App
+    func commit() {
+        AppThemeStore.shared.save(draft)
+    }
+
+    func resetToDefault() {
+        draft = .standard
+        commit()
+        UserDefaults.standard.set(0, forKey: AppAppearance.key)
+        message = "已恢复为默认外观"
+    }
+
+    func exportFile() -> URL? {
+        commit()
+        guard let url = ThemeFileCodec.writeFile(draft) else {
+            message = "导出主题失败"
+            return nil
+        }
+        return url
+    }
+
+    func copyShareCode() {
+        commit()
+        guard let code = ThemeFileCodec.shareCode(draft) else {
+            message = "生成分享码失败"
+            return
+        }
+        UIPasteboard.general.string = code
+        let size = code.utf8.count
+        message = size > 1_000_000
+            ? "已复制分享码（\(size / 1024) KB，带图片较大，部分聊天软件发不了，建议用「导出主题」发文件）"
+            : "已复制分享码，好友在「导入主题 › 从剪贴板导入分享码」即可使用"
+    }
+
+    func prepareImport(data: Data) {
+        guard let parsed = ThemeFileCodec.parse(data) else {
+            message = "无法导入这个主题文件。"
+            return
+        }
+        guard let theme = ThemeFileCodec.materialize(parsed) else {
+            message = "主题内容无效，无法导入。"
+            return
+        }
+        pendingImport = theme
+    }
+
+    func importShareCode(_ text: String?) {
+        guard let text, let data = ThemeFileCodec.data(fromShareCode: text) else {
+            message = "剪贴板里没有枕间主题码。请先复制完整的分享码。"
+            return
+        }
+        prepareImport(data: data)
+    }
+
+    func confirmImport() {
+        guard let theme = pendingImport else { return }
+        pendingImport = nil
+        draft = theme
+        commit()
+        message = "已导入并使用「\(theme.displayName)」"
+    }
+}
+
+// MARK: - 首页
+
+struct AppearanceSettingsView: View {
+    @ObservedObject private var model = AppearanceLiveModel.shared
+    @EnvironmentObject private var readerSettings: ReaderSettings
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var confirmReset = false
+
+    private var settings: ThemeCustomization { model.settings }
+
+    var body: some View {
+        AppearancePage(title: "外观主题") {
+            AppearanceGroup {
+                link("主题切换", icon: "moon.circle", value: model.draft.displayName) { AppearanceThemeSwitchPage() }
+            }
+            AppearanceGroup {
+                link("阅读界面", icon: "doc.text",
+                     value: settings.bindReaderTheme ? "跟随外观" : readerSettings.effectiveTheme(systemDark: colorScheme == .dark).name) {
+                    AppearanceReaderPage()
+                }
+                link("Tab 栏", icon: "rectangle.bottomthird.inset.filled",
+                     value: settings.showsSearchTab ? "图标与文字" : "无搜索按钮") { AppearanceTabBarPage() }
+                link("书架", icon: "books.vertical",
+                     value: "\(settings.shelfColumns) 列 · \(Int(settings.coverWidth.rounded())) pt") { AppearanceShelfPage() }
+                link("默认封面", icon: "book.closed",
+                     value: !settings.hasDefaultCover ? "系统默认" : (settings.forceDefaultCover ? "强制使用" : "已设置")) {
+                    AppearanceCoverPage()
+                }
+                link("启动图", icon: "rectangle.portrait.on.rectangle.portrait",
+                     value: settings.launchEnabled && (settings.launchImage != nil || settings.darkLaunchImage != nil) ? "开" : "关") {
+                    AppearanceLaunchPage()
+                }
+            }
+            AppearanceGroup {
+                link("颜色与字体", icon: "paintpalette", value: fontTitle) { AppearanceColorsPage() }
+                link("页面背景", icon: "photo.on.rectangle", value: backgroundTitle) { AppearanceBackgroundPage() }
+                link("界面效果", icon: "circle.lefthalf.filled", value: effectTitle) { AppearanceEffectPage() }
+                link("卡片背景", icon: "rectangle.stack", value: settings.customCard ? "开启" : "关闭") { AppearanceCardPage() }
+            }
+            AppearanceGroup {
+                Button {
+                    if let url = model.exportFile() { ShareSheet.present(url) }
+                } label: { AppearanceRowLabel(title: "导出主题", icon: "square.and.arrow.up") }
+                .buttonStyle(.plain)
+                Button { model.copyShareCode() } label: { AppearanceRowLabel(title: "复制分享码", icon: "doc.on.doc") }
+                    .buttonStyle(.plain)
+                Menu {
+                    Button { importFile() } label: { Label("从文件导入", systemImage: "folder") }
+                    Button { model.importShareCode(UIPasteboard.general.string) } label: {
+                        Label("从剪贴板导入分享码", systemImage: "doc.on.clipboard")
+                    }
+                } label: { AppearanceRowLabel(title: "导入主题", icon: "square.and.arrow.down") }
+                    .buttonStyle(.plain)
+                Button { confirmReset = true } label: { AppearanceRowLabel(title: "重置为默认", icon: "arrow.counterclockwise") }
+                    .buttonStyle(.plain)
+            }
+            if let message = model.message {
+                Text(message)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+            }
+        }
+        .onAppear { model.message = nil }
+        .confirmationDialog("恢复为默认外观？", isPresented: $confirmReset, titleVisibility: .visible) {
+            Button("重置为默认", role: .destructive) { model.resetToDefault() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("配色、背景图、界面效果、卡片、书架、封面与启动图都会恢复为默认。")
+        }
+        .confirmationDialog("导入外观主题", isPresented: Binding(get: { model.pendingImport != nil },
+                                                           set: { if !$0 { model.pendingImport = nil } }),
+                            titleVisibility: .visible) {
+            Button("导入并使用") { model.confirmImport() }
+            Button("取消", role: .cancel) { model.pendingImport = nil }
+        } message: {
+            Text("「\(model.pendingImport?.displayName ?? "")」会替换当前的外观设置。")
+        }
+    }
+
+    private var fontTitle: String {
+        guard let name = settings.fontPostScriptName, !name.isEmpty else { return "系统字体" }
+        return FontStore.list().first { $0.postScriptName == name }?.displayName ?? name
+    }
+
+    private var backgroundTitle: String {
+        let count = ThemePageScope.allCases.filter { settings.pageBackground($0) != nil }.count
+        return count == 0 ? "全局默认" : "\(count) 个页面单独设置"
+    }
+
+    private var effectTitle: String {
+        switch settings.effect {
+        case .transparent: return "透明"
+        case .frosted: return "毛玻璃"
+        case .system: return "系统"
+        }
+    }
+
+    private func importFile() {
+        DocumentPicker.shared.present(types: ThemeFileCodec.importTypes, allowsMultiple: false) { urls in
+            guard let url = urls.first else { return }
+            guard let data = try? Data(contentsOf: url) else {
+                model.message = "无法读取这个文件。"
+                return
+            }
+            model.prepareImport(data: data)
+        }
+    }
+
+    private func link<D: View>(_ title: String, icon: String, value: String?, @ViewBuilder destination: @escaping () -> D) -> some View {
+        NavigationLink {
+            destination()
+        } label: {
+            AppearanceRowLabel(title: title, icon: icon, value: value, chevron: true)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// 系统分享面板
+enum ShareSheet {
+    @MainActor
+    static func present(_ url: URL) {
+        guard let top = DocumentPicker.topViewController() else { return }
+        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        controller.popoverPresentationController?.sourceView = top.view
+        controller.popoverPresentationController?.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 1, height: 1)
+        top.present(controller, animated: true)
+    }
+}
+
+// MARK: - 通用组件
+
+/// 外观设置页：按草稿实时渲染（背景、卡片、文字颜色），离开时保存
+struct AppearancePage<Content: View>: View {
+    let title: String
+    @ViewBuilder var content: Content
+    @ObservedObject private var model = AppearanceLiveModel.shared
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) { content }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 100)
+                .frame(maxWidth: 720)
+                .frame(maxWidth: .infinity)
+        }
+        .modifier(AppThemeChrome())
+        .themePage(.settings)
+        .environment(\.appTheme, model.draft)
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .onDisappear { model.commit() }
+    }
+}
+
+/// 一组设置：每一项是一张独立的小卡片
+struct AppearanceGroup<Content: View>: View {
+    var title: String? = nil
+    @ViewBuilder var content: Content
+
+    init(_ title: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let title {
+                Text(title).font(.footnote).foregroundStyle(.secondary).padding(.leading, 4)
+            }
+            content
+        }
+    }
+}
+
+struct AppearanceCard<Content: View>: View {
+    @ViewBuilder var content: Content
+    var body: some View {
+        content
+            .padding(.horizontal, 16)
+            .padding(.vertical, 11)
+            .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .glassPanel(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
+struct AppearanceRowLabel: View {
+    let title: String
+    var icon: String? = nil
+    var value: String? = nil
+    var chevron = false
+
+    var body: some View {
+        AppearanceCard {
+            HStack(spacing: 12) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 19, weight: .regular))
+                        .foregroundStyle(.tint)
+                        .frame(width: 26)
+                }
+                Text(title).foregroundStyle(.primary)
+                Spacer(minLength: 8)
+                if let value {
+                    Text(value).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                }
+                if chevron {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+        }
+    }
+}
+
+struct AppearanceTextCard: View {
+    let text: String
+    var icon: String? = nil
+    var body: some View {
+        AppearanceCard {
+            HStack(spacing: 10) {
+                if let icon { Image(systemName: icon).font(.system(size: 17)).foregroundStyle(.secondary) }
+                Text(text).font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+struct AppearanceToggleRow: View {
+    let title: String
+    @Binding var isOn: Bool
+
+    var body: some View {
+        AppearanceCard {
+            Toggle(isOn: $isOn) { Text(title).foregroundStyle(.primary) }
+        }
+    }
+}
+
+struct AppearanceSliderRow: View {
+    let title: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    var step: Double? = nil
+    let format: (Double) -> String
+
+    var body: some View {
+        AppearanceCard {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(title).foregroundStyle(.primary)
+                    Spacer()
+                    Text(format(value)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                if let step {
+                    Slider(value: $value, in: range, step: step)
+                } else {
+                    Slider(value: $value, in: range)
+                }
+            }
+        }
+    }
+
+    static func percent(_ value: Double) -> String { "\(Int((value * 100).rounded()))%" }
+    static func points(_ value: Double) -> String { "\(Int(value.rounded())) pt" }
+}
+
+struct AppearanceColorRow: View {
+    @Environment(\.colorScheme) private var scheme
+    let title: String
+    let hex: String
+    let onChange: (String) -> Void
+
+    var body: some View {
+        AppearanceCard {
+            HStack {
+                Text(title).foregroundStyle(.primary)
+                Spacer()
+                ColorPicker(title, selection: Binding(
+                    get: { AppThemeColor.color(hex) },
+                    set: { onChange(AppThemeColor.hex($0, scheme: scheme)) }
+                ), supportsOpacity: false)
+                .labelsHidden()
+            }
+        }
+    }
+}
+
+/// 右侧「值 ⇕」的选择行，点开是系统菜单（当前项打勾）
+struct AppearancePickerRow<Value: Hashable>: View {
+    let title: String
+    let options: [(Value, String)]
+    @Binding var selection: Value
+
+    private var currentTitle: String {
+        options.first(where: { $0.0 == selection })?.1 ?? ""
+    }
+
+    var body: some View {
+        Menu {
+            Picker(title, selection: $selection) {
+                ForEach(options.indices, id: \.self) { index in
+                    Text(options[index].1).tag(options[index].0)
+                }
+            }
+        } label: {
+            AppearanceCard {
+                HStack(spacing: 6) {
+                    Text(title).foregroundStyle(.primary)
+                    Spacer(minLength: 8)
+                    Text(currentTitle).foregroundStyle(.primary).lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.tint)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// 卡片里的分段控件
+struct AppearanceSegmentedCard<Value: Hashable>: View {
+    var title: String? = nil
+    let options: [(Value, String)]
+    @Binding var selection: Value
+
+    var body: some View {
+        AppearanceCard {
+            VStack(alignment: .leading, spacing: 10) {
+                if let title { Text(title).foregroundStyle(.primary) }
+                Picker(title ?? "", selection: $selection) {
+                    ForEach(options.indices, id: \.self) { index in
+                        Text(options[index].1).tag(options[index].0)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+        }
+    }
+}
+
+/// 「选择图片 ⌄」小胶囊：从相册 / 文件导入，已有图片时可移除
+struct AppearanceImageButton: View {
+    var title: String = "选择图片"
+    let imageID: String?
+    let onChange: (String?) -> Void
+    @State private var photoItem: PhotosPickerItem?
+    @State private var failure: String?
+
+    var body: some View {
+        Menu {
+            PhotosPicker(selection: $photoItem, matching: .images) {
+                Label("从相册导入", systemImage: "photo.on.rectangle")
+            }
+            Button { pickFile() } label: { Label("从文件导入", systemImage: "folder") }
+            if imageID != nil {
+                Button(role: .destructive) { onChange(nil) } label: { Label("移除", systemImage: "trash") }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Text(title)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.tint)
+            .padding(.horizontal, 10)
+            .frame(height: 28)
+            .background(Color.accentColor.opacity(0.12), in: Capsule())
+        }
+        .onChange(of: photoItem) { _, item in
+            guard let item else { return }
+            Task { @MainActor in
+                if let data = try? await item.loadTransferable(type: Data.self) {
+                    store(data)
+                } else {
+                    failure = "无法读取这张图片。"
+                }
+                photoItem = nil
+            }
+        }
+        .alert("图片导入失败", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(failure ?? "")
+        }
+    }
+
+    private func pickFile() {
+        DocumentPicker.shared.present(types: [.image], allowsMultiple: false) { urls in
+            guard let url = urls.first, let data = try? Data(contentsOf: url) else {
+                if !urls.isEmpty { failure = "无法读取这张图片。" }
+                return
+            }
+            store(data)
+        }
+    }
+
+    private func store(_ data: Data) {
+        do {
+            onChange(try ThemeAssetStore.shared.importData(data))
+        } catch {
+            failure = error.localizedDescription
+        }
+    }
+}
+
+/// 图片项：左侧标题，右侧缩略图 +「选择 ⌄」
+struct AppearanceImageRow: View {
+    let title: String
+    var buttonTitle = "选择"
+    let imageID: String?
+    let onChange: (String?) -> Void
+
+    var body: some View {
+        AppearanceCard {
+            HStack(spacing: 10) {
+                Text(title).foregroundStyle(.primary)
+                Spacer()
+                if let image = ThemeAssetStore.shared.image(for: imageID) {
+                    Image(uiImage: image).resizable().scaledToFill()
+                        .frame(width: 30, height: 30)
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                AppearanceImageButton(title: buttonTitle, imageID: imageID, onChange: onChange)
+            }
+        }
+    }
+}
+
+/// 「暂无… / 已设置」说明卡 + 一张放「添加…图 ⌄」按钮的卡片
+struct AppearanceImageSlot: View {
+    let emptyText: String
+    let filledText: String
+    let addTitle: String
+    let imageID: String?
+    let onChange: (String?) -> Void
+
+    var body: some View {
+        AppearanceCard {
+            HStack(spacing: 12) {
+                if let image = ThemeAssetStore.shared.image(for: imageID) {
+                    Image(uiImage: image).resizable().scaledToFill()
+                        .frame(width: 44, height: 62)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    Text(filledText).font(.subheadline).foregroundStyle(.primary)
+                } else {
+                    Text(emptyText).font(.subheadline).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        AppearanceCard {
+            AppearanceImageButton(title: imageID == nil ? addTitle : addTitle.replacingOccurrences(of: "添加", with: "更换"),
+                                  imageID: imageID, onChange: onChange)
+        }
+    }
+}
+
+// MARK: - 主题切换
+
+/// 一张卡片放配色色块（每行 4 个 + 新建），下面是「单独设置深色主题」「绑定阅读主题」；
+/// 开启单独设置深色主题后，色块上方出现「亮色主题 / 深色主题」分段，两个开关之间多出「跟随系统」
+struct AppearanceThemeSwitchPage: View {
+    @ObservedObject private var model = AppearanceLiveModel.shared
+    @AppStorage(AppAppearance.key) private var themeMode = 0
+    @State private var editingDark = false
+    @State private var editor: ThemeColorPresetDraft?
+
+    private var settings: ThemeCustomization { model.settings }
+    private var slotIsDark: Bool { settings.separateDarkTheme && editingDark }
+    private var selectedID: String? {
+        slotIsDark ? (settings.darkColorThemeID ?? settings.colorThemeID) : settings.colorThemeID
+    }
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 4)
+
+    var body: some View {
+        AppearancePage(title: "主题切换") {
+            AppearanceGroup {
+                if settings.separateDarkTheme {
+                    AppearanceSegmentedCard(options: [(false, "亮色主题"), (true, "深色主题")], selection: Binding(
+                        get: { editingDark },
+                        set: { dark in
+                            editingDark = dark
+                            if !settings.darkThemeFollowsSystem { themeMode = dark ? 2 : 1 }
+                        }
+                    ))
+                }
+                swatchCard
+            }
+            AppearanceGroup {
+                AppearanceToggleRow(title: "单独设置深色主题", isOn: Binding(
+                    get: { settings.separateDarkTheme },
+                    set: { on in
+                        let forced = !settings.darkThemeFollowsSystem
+                        model.colorTheme { value in
+                            value.separateDarkTheme = on
+                            if on, value.darkColorThemeID == nil { value.darkColorThemeID = value.colorThemeID }
+                        }
+                        if on {
+                            if forced { themeMode = editingDark ? 2 : 1 }
+                        } else {
+                            editingDark = false
+                            if forced, themeMode == 1 || themeMode == 2 { themeMode = 0 }
+                        }
+                    }
+                ))
+                if settings.separateDarkTheme {
+                    AppearanceToggleRow(title: "跟随系统", isOn: Binding(
+                        get: { settings.darkThemeFollowsSystem },
+                        set: { on in
+                            model.colorTheme { $0.darkThemeFollowsSystem = on }
+                            themeMode = on ? 0 : (editingDark ? 2 : 1)
+                        }
+                    ))
+                }
+                AppearanceToggleRow(title: "绑定阅读主题", isOn: Binding(
+                    get: { settings.bindReaderTheme },
+                    set: { on in model.colorTheme { $0.bindReaderTheme = on } }
+                ))
+            }
+        }
+        .onAppear {
+            // 已经强制深色时，进来直接编辑深色那一套
+            if settings.separateDarkTheme, !settings.darkThemeFollowsSystem { editingDark = themeMode == 2 }
+        }
+        .sheet(item: $editor) { draft in
+            ThemeColorPresetEditor(draft: draft) { preset in
+                save(preset)
+                editor = nil
+            } onCancel: {
+                editor = nil
+            }
+        }
+    }
+
+    private var swatchCard: some View {
+        LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+            ForEach(ThemeColorPreset.all(settings)) { preset in
+                tile(preset)
+            }
+            Button {
+                editor = ThemeColorPresetDraft(preset: nil)
+            } label: {
+                ThemeColorPresetNewTile()
+            }
+            .buttonStyle(.plain)
+            .disabled((settings.customColorThemes?.count ?? 0) >= ThemeColorPreset.maximumCustom)
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 16)
+        .padding(.bottom, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassPanel(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    @ViewBuilder
+    private func tile(_ preset: ThemeColorPreset) -> some View {
+        let selected = selectedID == preset.id
+        let button = Button { select(preset.id) } label: {
+            ThemeColorPresetTile(preset: preset, selected: selected, linked: settings.bindReaderTheme && selected, dark: slotIsDark)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(preset.name)
+        if preset.isCustom {
+            button.contextMenu {
+                Button { editor = ThemeColorPresetDraft(preset: preset) } label: { Label("编辑", systemImage: "pencil") }
+                Button(role: .destructive) { delete(preset.id) } label: { Label("删除", systemImage: "trash") }
+            }
+        } else {
+            button
+        }
+    }
+
+    private func select(_ id: String) {
+        let dark = slotIsDark
+        model.colorTheme { value in
+            if dark {
+                value.darkColorThemeID = id
+            } else {
+                value.colorThemeID = id
+                if !value.separateDarkTheme { value.darkColorThemeID = nil }
+            }
+        }
+    }
+
+    private func save(_ preset: ThemeColorPreset) {
+        let dark = slotIsDark
+        model.colorTheme { value in
+            var list = value.customColorThemes ?? []
+            if let index = list.firstIndex(where: { $0.id == preset.id }) {
+                list[index] = preset
+            } else {
+                guard list.count < ThemeColorPreset.maximumCustom else { return }
+                list.append(preset)
+                if dark { value.darkColorThemeID = preset.id } else { value.colorThemeID = preset.id }
+            }
+            value.customColorThemes = list
+        }
+    }
+
+    private func delete(_ id: String) {
+        model.colorTheme { value in
+            let list = (value.customColorThemes ?? []).filter { $0.id != id }
+            value.customColorThemes = list.isEmpty ? nil : list
+            let fallback = ThemeColorPreset.builtIns.first?.id
+            if value.colorThemeID == id { value.colorThemeID = fallback }
+            if value.darkColorThemeID == id { value.darkColorThemeID = value.separateDarkTheme ? fallback : nil }
+        }
+        model.commit()
+    }
+}
+
+/// 一个配色色块：渐变底、强调色圆点 + 三条「文字」线，下面是名称；选中时强调色描边，绑定阅读主题时右上角链接角标
+struct ThemeColorPresetTile: View {
+    let preset: ThemeColorPreset
+    let selected: Bool
+    var linked = false
+    var dark = false
+
+    var body: some View {
+        VStack(spacing: 6) {
+            ZStack(alignment: .topTrailing) {
+                ThemeColorPresetPreview(preset: preset, dark: dark)
+                    .overlay {
+                        if selected {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(AppThemeColor.color(dark ? preset.darkAccent : preset.accent), lineWidth: 2)
+                        }
+                    }
+                if linked {
+                    Image(systemName: "link")
+                        .font(.system(size: 7.5, weight: .bold))
+                        .foregroundStyle(Color.white)
+                        .frame(width: 13, height: 13)
+                        .background(Circle().fill(AppThemeColor.color(dark ? preset.darkAccent : preset.accent)))
+                        .padding(4)
+                        .transition(.scale.combined(with: .opacity))
+                }
+            }
+            .animation(.easeOut(duration: 0.18), value: linked)
+            Text(preset.name)
+                .font(.system(size: 11))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+struct ThemeColorPresetPreview: View {
+    let preset: ThemeColorPreset
+    var dark = false
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 9, style: .continuous)
+            .fill(LinearGradient(colors: dark
+                                 ? [AppThemeColor.color(preset.darkBackground), AppThemeColor.color(preset.darkBackgroundEnd)]
+                                 : [AppThemeColor.color(preset.tileStart), AppThemeColor.color(preset.tileEnd)],
+                                 startPoint: .topLeading, endPoint: .bottomTrailing))
+            .overlay {
+                if dark {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5)
+                }
+            }
+            .overlay(alignment: .leading) {
+                HStack(spacing: 6) {
+                    Circle().fill(AppThemeColor.color(dark ? preset.darkAccent : preset.accent)).frame(width: 10, height: 10)
+                    VStack(alignment: .leading, spacing: 2.6) {
+                        Capsule().fill(Color(white: dark ? 0.95 : 0.07)).frame(width: 29, height: 2.6)
+                        Capsule().fill(Color(white: dark ? 0.7 : 0.33)).frame(width: 22, height: 2.6)
+                        Capsule().fill(Color(white: dark ? 0.5 : 0.55)).frame(width: 14, height: 2.6)
+                    }
+                }
+                .padding(.leading, 7)
+            }
+            .frame(height: 39)
+            .frame(maxWidth: .infinity)
+    }
+}
+
+struct ThemeColorPresetNewTile: View {
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VStack(spacing: 6) {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(scheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.2))
+                .overlay {
+                    Image(systemName: "plus")
+                        .font(.system(size: 17, weight: .regular))
+                        .foregroundStyle(.tint)
+                }
+                .frame(height: 39)
+                .frame(maxWidth: .infinity)
+            Text("新建")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+struct ThemeColorPresetDraft: Identifiable {
+    let id = UUID()
+    let preset: ThemeColorPreset?
+}
+
+/// 新建 / 编辑配色：名称、强调色、背景色，深色版本自动推算
+struct ThemeColorPresetEditor: View {
+    let draft: ThemeColorPresetDraft
+    let onSave: (ThemeColorPreset) -> Void
+    let onCancel: () -> Void
+    @State private var name: String
+    @State private var accent: String
+    @State private var background: String
+
+    init(draft: ThemeColorPresetDraft, onSave: @escaping (ThemeColorPreset) -> Void, onCancel: @escaping () -> Void) {
+        self.draft = draft
+        self.onSave = onSave
+        self.onCancel = onCancel
+        _name = State(initialValue: draft.preset?.name ?? "我的主题")
+        _accent = State(initialValue: draft.preset?.accent ?? "007AFF")
+        _background = State(initialValue: draft.preset?.tileStart ?? "DCEBF7")
+    }
+
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var preview: ThemeColorPreset {
+        ThemeColorPreset.custom(name: trimmedName.isEmpty ? "我的主题" : String(trimmedName.prefix(20)),
+                                accent: accent, background: background, id: draft.preset?.id)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    HStack {
+                        Spacer()
+                        ThemeColorPresetTile(preset: preview, selected: true).frame(width: 96)
+                        Spacer()
+                    }
+                    .padding(.vertical, 18)
+                    .glassPanel(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    VStack(spacing: 8) {
+                        AppearanceCard {
+                            HStack(spacing: 12) {
+                                Text("名称")
+                                TextField("主题名称", text: $name).multilineTextAlignment(.trailing)
+                            }
+                        }
+                        AppearanceColorRow(title: "强调色", hex: accent) { accent = $0 }
+                        AppearanceColorRow(title: "背景色", hex: background) { background = $0 }
+                    }
+                }
+                .padding(16)
+            }
+            .navigationTitle(draft.preset == nil ? "新建主题" : "编辑主题")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消", action: onCancel) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") { onSave(preview) }.disabled(trimmedName.isEmpty)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+// MARK: - 阅读界面
+
+/// 阅读页的配色与背景；开启「绑定阅读主题」时跟随外观主题
+struct AppearanceReaderPage: View {
+    @ObservedObject private var model = AppearanceLiveModel.shared
+    @EnvironmentObject private var readerSettings: ReaderSettings
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Group {
+            if model.settings.bindReaderTheme {
+                AppearancePage(title: "阅读界面") {
+                    AppearanceGroup {
+                        AppearanceTextCard(text: "已开启「绑定阅读主题」：阅读页底色和文字跟随外观主题。", icon: "link")
+                        AppearanceToggleRow(title: "绑定阅读主题", isOn: Binding(
+                            get: { model.settings.bindReaderTheme },
+                            set: { on in model.colorTheme { $0.bindReaderTheme = on } }
+                        ))
+                    }
+                }
+            } else {
+                ReaderSettingsSheet(settings: readerSettings, isEPUB: true, systemDark: colorScheme == .dark,
+                                    focus: .readerTheme, embedded: true)
+            }
+        }
+    }
+}
+
+// MARK: - Tab 栏
+
+struct AppearanceTabBarPage: View {
+    @ObservedObject private var model = AppearanceLiveModel.shared
+
+    var body: some View {
+        AppearancePage(title: "Tab 栏") {
+            AppearanceGroup("搜索按钮") {
+                AppearanceToggleRow(title: "显示搜索按钮", isOn: Binding(
+                    get: { model.settings.showsSearchTab },
+                    set: { on in model.custom { $0.showsSearchTab = on } }
+                ))
+                AppearanceToggleRow(title: "下滑时收起底栏", isOn: Binding(
+                    get: { model.settings.tabBarMinimizesOnScroll },
+                    set: { on in model.custom { $0.tabBarMinimizesOnScroll = on } }
+                ))
+                Text("关闭搜索按钮后，可以在书架顶部搜索。收起底栏需要 iOS 26。")
+                    .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 6)
+            }
+        }
+    }
+}
+
+// MARK: - 书架
+
+struct AppearanceShelfPage: View {
+    @ObservedObject private var model = AppearanceLiveModel.shared
+
+    var body: some View {
+        AppearancePage(title: "书架设置") {
+            AppearanceGroup("每行几本（封面模式）") {
+                AppearanceSegmentedCard(options: ThemeCustomization.shelfColumnsRange.map { ($0, "\($0) 列") }, selection: Binding(
+                    get: { model.settings.shelfColumns },
+                    set: { value in model.custom { $0.shelfColumns = value } }
+                ))
+            }
+            AppearanceGroup {
+                AppearanceSliderRow(title: "卡片大小", value: Binding(
+                    get: { model.settings.coverWidth },
+                    set: { value in model.custom { $0.coverWidth = value.rounded() } }
+                ), range: ThemeCustomization.coverWidthRange, step: 2, format: AppearanceSliderRow.points)
+                Text("屏幕放不下时会自动缩小封面。")
+                    .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 6)
+            }
+        }
+    }
+}
+
+// MARK: - 默认封面
+
+struct AppearanceCoverPage: View {
+    @ObservedObject private var model = AppearanceLiveModel.shared
+
+    var body: some View {
+        AppearancePage(title: "默认封面") {
+            AppearanceGroup {
+                AppearanceToggleRow(title: "强制使用默认封面", isOn: Binding(
+                    get: { model.settings.forceDefaultCover },
+                    set: { on in model.custom { $0.forceDefaultCover = on } }
+                ))
+                AppearanceSliderRow(title: "封面圆角", value: Binding(
+                    get: { model.settings.coverCornerRadius },
+                    set: { value in model.custom { $0.coverCornerRadius = value.rounded() } }
+                ), range: 0...20, step: 1, format: AppearanceSliderRow.points)
+            }
+            AppearanceGroup {
+                AppearanceImageSlot(emptyText: "暂无封面，点击下方按钮添加", filledText: "已设置封面",
+                                    addTitle: "添加封面图", imageID: model.settings.defaultCoverImage) { id in
+                    model.custom {
+                        $0.defaultCoverImage = id
+                        if id == nil, $0.darkDefaultCoverImage == nil { $0.forceDefaultCover = false }
+                    }
+                }
+            }
+            AppearanceGroup {
+                AppearanceImageSlot(emptyText: "暂无深色封面，未设置时使用亮色封面", filledText: "已设置深色封面",
+                                    addTitle: "添加深色封面图", imageID: model.settings.darkDefaultCoverImage) { id in
+                    model.custom { $0.darkDefaultCoverImage = id }
+                }
+            }
+            Text("没有封面的书使用默认封面；开启「强制使用」后所有书都用默认封面。")
+                .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 6)
+        }
+    }
+}
+
+// MARK: - 启动图
+
+struct AppearanceLaunchPage: View {
+    @ObservedObject private var model = AppearanceLiveModel.shared
+
+    var body: some View {
+        AppearancePage(title: "启动图") {
+            AppearanceGroup {
+                AppearanceToggleRow(title: "启用启动图", isOn: Binding(
+                    get: { model.settings.launchEnabled },
+                    set: { on in model.custom { $0.launchEnabled = on } }
+                ))
+            }
+            AppearanceGroup {
+                AppearanceImageSlot(emptyText: "暂无启动图，点击下方按钮添加", filledText: "已设置启动图，下次打开应用时显示",
+                                    addTitle: "添加启动图", imageID: model.settings.launchImage) { id in
+                    model.custom { $0.launchImage = id }
+                }
+            }
+            AppearanceGroup {
+                AppearanceImageSlot(emptyText: "暂无深色启动图，未设置时使用浅色启动图", filledText: "已设置深色启动图",
+                                    addTitle: "添加深色启动图", imageID: model.settings.darkLaunchImage) { id in
+                    model.custom { $0.darkLaunchImage = id }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 颜色与字体
+
+struct AppearanceColorsPage: View {
+    @ObservedObject private var model = AppearanceLiveModel.shared
+    @State private var fonts: [ImportedFont] = []
+
+    private var theme: AppTheme { model.draft }
+
+    var body: some View {
+        AppearancePage(title: "颜色与字体") {
+            AppearanceGroup {
+                AppearanceColorRow(title: "亮色模式", hex: theme.light.accent) { hex in
+                    model.edit {
+                        let linked = $0.dark.accent == $0.light.accent
+                        $0.light.accent = hex
+                        if linked { $0.dark.accent = hex }
+                    }
+                }
+                AppearanceToggleRow(title: "单独设置深色强调色", isOn: Binding(
+                    get: { theme.dark.accent != theme.light.accent },
+                    set: { on in
+                        model.edit {
+                            if !on {
+                                $0.dark.accent = $0.light.accent
+                            } else if $0.dark.accent == $0.light.accent {
+                                $0.dark.accent = AppThemeColor.mix($0.light.accent, "FFFFFF", fraction: 0.35)
+                            }
+                        }
+                    }
+                ))
+                if theme.dark.accent != theme.light.accent {
+                    AppearanceColorRow(title: "深色模式", hex: theme.dark.accent) { hex in model.edit { $0.dark.accent = hex } }
+                }
+            }
+            AppearanceGroup {
+                AppearanceColorRow(title: "亮色主文字", hex: theme.light.resolvedPrimary(style: theme.backgroundStyle)) { hex in
+                    model.edit { $0.light.primaryText = hex }
+                }
+                AppearanceColorRow(title: "亮色次级文字", hex: theme.light.resolvedSecondary(style: theme.backgroundStyle)) { hex in
+                    model.edit { $0.light.secondaryText = hex }
+                }
+                AppearanceColorRow(title: "亮色弱文字", hex: theme.light.resolvedTertiary(style: theme.backgroundStyle)) { hex in
+                    model.edit { $0.light.tertiaryText = hex }
+                }
+                AppearanceColorRow(title: "深色主文字", hex: theme.dark.resolvedPrimary(style: theme.backgroundStyle)) { hex in
+                    model.edit { $0.dark.primaryText = hex }
+                }
+                AppearanceColorRow(title: "深色次级文字", hex: theme.dark.resolvedSecondary(style: theme.backgroundStyle)) { hex in
+                    model.edit { $0.dark.secondaryText = hex }
+                }
+                AppearanceColorRow(title: "深色弱文字", hex: theme.dark.resolvedTertiary(style: theme.backgroundStyle)) { hex in
+                    model.edit { $0.dark.tertiaryText = hex }
+                }
+            }
+            AppearanceGroup {
+                AppearancePickerRow(title: "字体",
+                                    options: [("", "系统默认")] + fonts.map { ($0.postScriptName, $0.displayName) },
+                                    selection: Binding(
+                                        get: { model.settings.fontPostScriptName ?? "" },
+                                        set: { value in model.custom { $0.fontPostScriptName = value.isEmpty ? nil : value } }
+                                    ))
+                Text("界面字体用于书架、笔记、统计、我的等页面；字体在「我的 › 字体管理」导入。")
+                    .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 6)
+            }
+        }
+        .onAppear { fonts = FontStore.list() }
+    }
+}
+
+// MARK: - 页面背景
+
+struct AppearanceBackgroundPage: View {
+    @ObservedObject private var model = AppearanceLiveModel.shared
+    @Environment(\.colorScheme) private var scheme
+    @State private var scope: ThemePageScope = .global
+
+    private var theme: AppTheme { model.draft }
+    private var page: ThemePageBackground { model.settings.pageBackgrounds?[scope.rawValue] ?? ThemePageBackground() }
+
+    var body: some View {
+        AppearancePage(title: "页面背景") {
+            AppearanceGroup {
+                AppearancePickerRow(title: "编辑范围", options: ThemePageScope.allCases.map { ($0, $0.title) }, selection: $scope)
+            }
+            AppearanceGroup {
+                AppearanceColorRow(title: "亮色主色调", hex: page.lightBackground ?? theme.light.background) { hex in
+                    setColor(page: { $0.lightBackground = hex }, global: { $0.light.background = hex })
+                }
+                AppearanceColorRow(title: "亮色辅色调", hex: page.lightBackgroundEnd ?? theme.light.backgroundEnd) { hex in
+                    setColor(page: { $0.lightBackgroundEnd = hex }, global: { $0.light.backgroundEnd = hex })
+                }
+                AppearanceColorRow(title: "深色主色调", hex: page.darkBackground ?? theme.dark.background) { hex in
+                    setColor(page: { $0.darkBackground = hex }, global: { $0.dark.background = hex })
+                }
+                AppearanceColorRow(title: "深色辅色调", hex: page.darkBackgroundEnd ?? theme.dark.backgroundEnd) { hex in
+                    setColor(page: { $0.darkBackgroundEnd = hex }, global: { $0.dark.backgroundEnd = hex })
+                }
+            }
+            AppearanceGroup {
+                AppearanceImageRow(title: "亮色背景图", imageID: scope == .global ? model.settings.pageBackgroundImage : page.lightImage) { id in
+                    setImage(id, dark: false)
+                }
+                AppearanceImageRow(title: "深色背景图", imageID: scope == .global ? model.settings.darkPageBackgroundImage : page.darkImage) { id in
+                    setImage(id, dark: true)
+                }
+                if model.settings.hasPageBackground(scope: scope) {
+                    AppearanceSliderRow(title: "不透明度", value: Binding(
+                        get: { model.settings.backgroundImageOpacity },
+                        set: { value in model.custom { $0.backgroundImageOpacity = value } }
+                    ), range: 0...1, format: AppearanceSliderRow.percent)
+                }
+                if scope != .global, !page.isEmpty {
+                    Button {
+                        model.custom { custom in
+                            var pages = custom.pageBackgrounds ?? [:]
+                            pages[scope.rawValue] = nil
+                            custom.pageBackgrounds = pages.isEmpty ? nil : pages
+                        }
+                    } label: {
+                        AppearanceRowLabel(title: "恢复为全局默认", icon: "arrow.uturn.backward")
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            preview
+        }
+    }
+
+    private var preview: some View {
+        ZStack {
+            AppThemeCanvas()
+                .environment(\.themePageScope, scope)
+            VStack(spacing: 5) {
+                Text("背景预览").font(.headline).foregroundStyle(.primary)
+                Text("\(scope.title) · \(scheme == .dark ? "深色模式" : "亮色模式")")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                Text("弱文字样例").font(.caption).foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 14)
+            .glassPanel(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .frame(height: 220)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.secondary.opacity(0.25), lineWidth: 0.5))
+    }
+
+    private func setColor(page change: @escaping (inout ThemePageBackground) -> Void, global: @escaping (inout AppTheme) -> Void) {
+        if scope == .global {
+            model.edit { theme in
+                global(&theme)
+                theme.backgroundStyle = theme.light.background != theme.light.backgroundEnd
+                    || theme.dark.background != theme.dark.backgroundEnd ? .gradient : .solid
+            }
+        } else {
+            editPage(change)
+        }
+    }
+
+    private func setImage(_ id: String?, dark: Bool) {
+        if scope == .global {
+            model.custom { if dark { $0.darkPageBackgroundImage = id } else { $0.pageBackgroundImage = id } }
+        } else {
+            editPage { if dark { $0.darkImage = id } else { $0.lightImage = id } }
+        }
+    }
+
+    private func editPage(_ change: @escaping (inout ThemePageBackground) -> Void) {
+        let key = scope.rawValue
+        model.custom { custom in
+            var pages = custom.pageBackgrounds ?? [:]
+            var value = pages[key] ?? ThemePageBackground()
+            change(&value)
+            pages[key] = value.isEmpty ? nil : value
+            custom.pageBackgrounds = pages.isEmpty ? nil : pages
+        }
+    }
+}
+
+// MARK: - 界面效果
+
+struct AppearanceEffectPage: View {
+    @ObservedObject private var model = AppearanceLiveModel.shared
+
+    private var effect: ThemeInterfaceEffect { model.settings.effect }
+
+    var body: some View {
+        AppearancePage(title: "界面效果") {
+            AppearanceGroup {
+                AppearanceToggleRow(title: "透明模式", isOn: Binding(
+                    get: { effect == .transparent },
+                    set: { on in model.custom { $0.effect = on ? .transparent : .system } }
+                ))
+                if effect == .transparent {
+                    AppearanceSliderRow(title: "不透明度", value: Binding(
+                        get: { model.settings.transparentOpacity },
+                        set: { value in model.custom { $0.transparentOpacity = value } }
+                    ), range: 0...1, format: AppearanceSliderRow.percent)
+                }
+                AppearanceToggleRow(title: "毛玻璃", isOn: Binding(
+                    get: { effect == .frosted },
+                    set: { on in model.custom { $0.effect = on ? .frosted : .system } }
+                ))
+                if effect == .frosted {
+                    AppearanceSliderRow(title: "不透明度", value: Binding(
+                        get: { model.settings.frostedOpacity },
+                        set: { value in model.custom { $0.frostedOpacity = value } }
+                    ), range: 0...1, format: AppearanceSliderRow.percent)
+                }
+                AppearanceToggleRow(title: "阅读半屏卡片跟随外观", isOn: Binding(
+                    get: { model.settings.readerPanelFollowsTheme },
+                    set: { on in model.custom { $0.readerPanelFollowsTheme = on } }
+                ))
+                AppearanceToggleRow(title: "进度条跟随外观", isOn: Binding(
+                    get: { model.settings.progressBarFollowsTheme },
+                    set: { on in model.custom { $0.progressBarFollowsTheme = on } }
+                ))
+            }
+            AppearanceGroup {
+                AppearanceSliderRow(title: "光晕强度", value: Binding(
+                    get: { model.settings.glowIntensity },
+                    set: { value in model.custom { $0.glowIntensity = value } }
+                ), range: 0...1, format: AppearanceSliderRow.percent)
+                Text("透明模式下，卡片和背景图后面的柔光。")
+                    .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 6)
+            }
+        }
+    }
+}
+
+// MARK: - 卡片背景
+
+struct AppearanceCardPage: View {
+    @ObservedObject private var model = AppearanceLiveModel.shared
+    @State private var dark = false
+
+    private var swatch: AppThemeSwatches { dark ? model.draft.dark : model.draft.light }
+    private var imageID: String? { dark ? model.settings.darkCardImage : model.settings.cardImage }
+
+    var body: some View {
+        AppearancePage(title: "卡片背景") {
+            AppearanceGroup {
+                AppearanceToggleRow(title: "启用卡片背景", isOn: Binding(
+                    get: { model.settings.customCard },
+                    set: { on in model.custom { $0.customCard = on } }
+                ))
+            }
+            AppearanceGroup {
+                AppearanceSegmentedCard(options: [(false, "浅色模式"), (true, "深色模式")], selection: $dark)
+            }
+            AppearanceGroup {
+                AppearanceColorRow(title: "背景颜色", hex: swatch.surface) { hex in editSwatch { $0.surface = hex } }
+                AppearanceSliderRow(title: "背景透明度", value: Binding(
+                    get: { model.settings.cardOpacity },
+                    set: { value in model.custom { $0.cardOpacity = value } }
+                ), range: 0...1, format: AppearanceSliderRow.percent)
+                AppearanceColorRow(title: "边框颜色", hex: swatch.border ?? AppThemeColor.mix(swatch.surface, "000000", fraction: 0.2)) { hex in
+                    editSwatch { $0.border = hex }
+                }
+                AppearanceSliderRow(title: "边框透明度", value: Binding(
+                    get: { model.settings.cardBorderOpacity },
+                    set: { value in model.custom { $0.cardBorderOpacity = value } }
+                ), range: 0...1, format: AppearanceSliderRow.percent)
+                AppearanceSliderRow(title: "边框大小", value: Binding(
+                    get: { model.settings.cardBorderWidth },
+                    set: { value in model.custom { $0.cardBorderWidth = (value * 10).rounded() / 10 } }
+                ), range: 0...4, step: 0.1) { String(format: "%.1f pt", $0) }
+                AppearanceSliderRow(title: "卡片圆角", value: Binding(
+                    get: { swatch.cardRadius ?? 14 },
+                    set: { value in editSwatch { $0.cardRadius = value.rounded() } }
+                ), range: AppTheme.cardRadiusRange, step: 1, format: AppearanceSliderRow.points)
+            }
+            AppearanceGroup {
+                AppearanceCard {
+                    HStack(spacing: 12) {
+                        if let image = ThemeAssetStore.shared.image(for: imageID) {
+                            Image(uiImage: image).resizable().scaledToFill()
+                                .frame(width: 34, height: 34)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        } else {
+                            Image(systemName: "photo").font(.system(size: 20)).foregroundStyle(.tint).frame(width: 34)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(dark ? "深色模式" : "浅色模式").foregroundStyle(.primary)
+                            Text(imageID == nil ? "未设置" : "已设置").font(.footnote).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+                AppearanceCard {
+                    AppearanceImageButton(title: imageID == nil ? "导入图片" : "更换图片", imageID: imageID) { id in
+                        let isDark = dark
+                        model.custom { if isDark { $0.darkCardImage = id } else { $0.cardImage = id } }
+                    }
+                }
+                if imageID != nil {
+                    AppearancePickerRow(title: "显示方式", options: ThemeCardImageMode.allCases.map { ($0, $0.title) },
+                                        selection: Binding(
+                                            get: { model.settings.cardImageMode },
+                                            set: { value in model.custom { $0.cardImageMode = value } }
+                                        ))
+                } else {
+                    AppearanceTextCard(text: "先导入图片后可以设置显示方式", icon: "photo.on.rectangle")
+                }
+            }
+            AppearanceGroup {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("卡片预览").font(.footnote).foregroundStyle(.secondary)
+                    HStack(spacing: 12) {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color.accentColor.opacity(0.85))
+                            .frame(width: 44, height: 60)
+                            .overlay(Image(systemName: "book.closed.fill").foregroundStyle(.white))
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("书架列表卡片").font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                            Text("最近阅读 · 第十二章 夜雨").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(14)
+                    .glassPanel(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .padding(14)
+                .glassPanel(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+        }
+    }
+
+    private func editSwatch(_ change: @escaping (inout AppThemeSwatches) -> Void) {
+        let isDark = dark
+        model.edit { theme in
+            if isDark { change(&theme.dark) } else { change(&theme.light) }
+        }
+    }
+}

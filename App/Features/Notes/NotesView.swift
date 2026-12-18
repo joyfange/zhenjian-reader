@@ -48,7 +48,7 @@ struct NotesView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack { ThemePageContainer(scope: .notes) {
             Group {
                 if annotations.isEmpty {
                     ContentUnavailableView {
@@ -70,7 +70,7 @@ struct NotesView: View {
                     }
                 }
             }
-        }
+        } }
     }
 
     private var list: some View {

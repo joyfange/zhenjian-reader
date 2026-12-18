@@ -7,6 +7,7 @@ struct MineView: View {
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var rules = ReplaceRuleStore.shared
     @ObservedObject private var tocRules = TOCRuleStore.shared
+    @Environment(\.appTheme) private var appTheme
     @AppStorage(AppAppearance.key) private var appearanceRaw = 0
     @AppStorage(WebDAVConfig.autoKey) private var autoBackup = false
 
@@ -14,7 +15,7 @@ struct MineView: View {
     @State private var message: String?
 
     var body: some View {
-        NavigationStack {
+        NavigationStack { ThemePageContainer(scope: .settings) {
             ScrollView(showsIndicators: false) {
                 // 参照 legado-ios「我的」：大标题 + 分组标题 + 每项一条独立的圆角玻璃长条，项间距 8
                 VStack(alignment: .leading, spacing: 24) {
@@ -27,9 +28,8 @@ struct MineView: View {
                             ReaderSettingsSheet(settings: settings, isEPUB: true, systemDark: colorScheme == .dark,
                                                 focus: .typography, embedded: true)
                         }
-                        linkRow("主题与背景", icon: "paintpalette", value: settings.theme.name) {
-                            ReaderSettingsSheet(settings: settings, isEPUB: true, systemDark: colorScheme == .dark,
-                                                focus: .theme, embedded: true)
+                        linkRow("外观主题", icon: "paintpalette", value: appTheme.displayName) {
+                            AppearanceSettingsView()
                         }
                         linkRow("翻页与显示", icon: "book.pages", value: settings.pageTurn.name) {
                             ReaderSettingsSheet(settings: settings, isEPUB: true, systemDark: colorScheme == .dark,
@@ -40,21 +40,6 @@ struct MineView: View {
                         }
                         linkRow("朗读", icon: "headphones", value: nil) {
                             ReadAloudSettingsView(speech: ReadAloudController.shared)
-                        }
-                        linkRow("繁简转换", icon: "character.book.closed", value: settings.chineseConversion.title) {
-                            OptionListPage(title: "繁简转换",
-                                           options: ChineseConversion.allCases.map { (value: $0, title: $0.title, detail: String?.none) },
-                                           selection: $settings.chineseConversion,
-                                           footer: "只改变显示，不修改书籍文件；对 TXT、EPUB 都生效。")
-                        }
-                    }
-                    section("外观") {
-                        linkRow("界面外观", icon: "circle.lefthalf.filled",
-                                value: AppAppearance(rawValue: appearanceRaw)?.title ?? "跟随系统") {
-                            OptionListPage(title: "界面外观",
-                                           options: AppAppearance.allCases.map { (value: $0.rawValue, title: $0.title, detail: String?.none) },
-                                           selection: $appearanceRaw,
-                                           footer: "控制书架、笔记等界面的深浅色；阅读页的颜色在「主题与背景」里设置。")
                         }
                     }
                     section("规则") {
@@ -93,7 +78,7 @@ struct MineView: View {
             .task {
                 storage = await Task.detached { BookStorage.totalSize() }.value
             }
-        }
+        } }
     }
 
     // MARK: 分组与长条
@@ -170,7 +155,7 @@ struct MineRowIcon: View {
             Image(systemName: systemName)
                 .font(.system(size: 20, weight: .regular))
                 .symbolRenderingMode(.palette)
-                .foregroundStyle(Color.primary, detail)
+                .foregroundStyle(.primary, detail)
         }
     }
 }
