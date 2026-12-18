@@ -9,11 +9,13 @@ struct TOCRulePicker: View {
     private enum Choice: Hashable {
         case auto
         case preset(String)
+        case saved(UUID)
         case custom
         case bySize
     }
 
     @AppStorage("toc.customPattern") private var customPattern = ""
+    @ObservedObject private var savedRules = TOCRuleStore.shared
     @State private var counts: [String: Int] = [:]
     @State private var customCount: Int?
     @State private var pending: Choice?
@@ -31,6 +33,15 @@ struct TOCRulePicker: View {
                 Section("内置规则") {
                     ForEach(TXTChapterParser.tocRules) { rule in
                         row(title: rule.name, detail: rule.example, count: counts[rule.name]) { pending = .preset(rule.name) }
+                    }
+                }
+                if !savedRules.rules.isEmpty {
+                    Section("我的规则") {
+                        ForEach(savedRules.rules) { rule in
+                            row(title: rule.name, detail: rule.pattern, count: counts["saved-" + rule.id.uuidString]) {
+                                pending = .saved(rule.id)
+                            }
+                        }
                     }
                 }
                 Section {
@@ -110,10 +121,12 @@ struct TOCRulePicker: View {
 
     private func countPresets() async {
         let text = vm.sourceText
-        let rules = TXTChapterParser.tocRules
+        var patterns = TXTChapterParser.tocRules.map { ($0.name, $0.pattern) }
+        patterns += savedRules.rules.filter { TXTChapterParser.isValid($0.pattern) }.map { ("saved-" + $0.id.uuidString, $0.pattern) }
+        let rules = patterns
         let result = await Task.detached(priority: .userInitiated) {
             var counts: [String: Int] = [:]
-            for rule in rules { counts[rule.name] = TXTChapterParser.count(text, pattern: rule.pattern) }
+            for (key, pattern) in rules { counts[key] = TXTChapterParser.count(text, pattern: pattern) }
             return counts
         }.value
         counts = result
@@ -141,6 +154,7 @@ struct TOCRulePicker: View {
         switch choice {
         case .auto, .bySize: pattern = nil
         case .preset(let name): pattern = TXTChapterParser.tocRules.first { $0.name == name }?.pattern
+        case .saved(let id): pattern = savedRules.rules.first { $0.id == id }?.pattern
         case .custom: pattern = customPattern
         }
         working = true
@@ -149,7 +163,7 @@ struct TOCRulePicker: View {
                 switch choice {
                 case .auto: return TXTChapterParser.parse(text)
                 case .bySize: return TXTChapterParser.splitBySize(text as NSString)
-                case .preset, .custom: return pattern.flatMap { TXTChapterParser.parse(text, pattern: $0) }
+                case .preset, .saved, .custom: return pattern.flatMap { TXTChapterParser.parse(text, pattern: $0) }
                 }
             }.value
             working = false

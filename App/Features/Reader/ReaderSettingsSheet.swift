@@ -13,24 +13,31 @@ struct ReaderSettingsSheet: View {
     @State private var photoItem: PhotosPickerItem?
     @State private var message: String?
 
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 14) {
-                    textCard
-                    layoutCard
-                    titleCard
-                    themeCard
-                    pageTurnCard
-                    textProcessingCard
-                    displayCard
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
+    /// 「我的」里按分区单独打开：字体与排版、主题与背景、翻页与显示
+    enum Focus: String, Hashable {
+        case all, typography, theme, pageTurn
+
+        var title: String {
+            switch self {
+            case .all: return "阅读设置"
+            case .typography: return "字体与排版"
+            case .theme: return "主题与背景"
+            case .pageTurn: return "翻页与显示"
             }
-            .scrollContentBackground(.hidden)
-            .navigationTitle("阅读设置")
-            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
+    var focus: Focus = .all
+    /// true：推入现有导航栈（「我的」）；false：作为弹窗自带导航栈（阅读页）
+    var embedded = false
+
+    var body: some View {
+        Group {
+            if embedded {
+                content
+            } else {
+                NavigationStack { content }
+            }
         }
         .onAppear { fonts = FontStore.list() }
         .onChange(of: photoItem) { _, item in
@@ -52,6 +59,38 @@ struct ReaderSettingsSheet: View {
         } message: {
             Text(message ?? "")
         }
+    }
+
+    private var content: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                if focus == .all || focus == .typography {
+                    textCard
+                    layoutCard
+                    titleCard
+                }
+                if focus == .all || focus == .theme {
+                    themeCard
+                }
+                if focus == .all || focus == .pageTurn {
+                    pageTurnCard
+                }
+                if focus == .all {
+                    textProcessingCard
+                }
+                if focus == .all || focus == .pageTurn {
+                    displayCard
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .padding(.bottom, embedded ? 90 : 0)
+            .frame(maxWidth: 720)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollContentBackground(.hidden)
+        .navigationTitle(focus.title)
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     // MARK: 文字
@@ -270,7 +309,7 @@ struct ReaderSettingsSheet: View {
 
 // MARK: - 组件
 
-private struct SettingsCard<Content: View>: View {
+struct SettingsCard<Content: View>: View {
     let title: String
     @ViewBuilder var content: Content
 

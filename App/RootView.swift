@@ -80,6 +80,9 @@ struct RootView: View {
     @Query private var books: [Book]
     @State private var tab: RootTab = .bookshelf
     @AppStorage("app.onboarded") private var onboarded = false
+    @AppStorage(LaunchPreferences.tabKey) private var launchTab = 0
+    @AppStorage(LaunchPreferences.resumeKey) private var resumeLastBook = false
+    @State private var launched = false
 
     var body: some View {
         tabs
@@ -115,6 +118,7 @@ struct RootView: View {
                 }
             }
             .task { BackupManager.autoBackupIfNeeded(context: context) }
+            .task { await handleLaunch() }
     }
 
     @ViewBuilder
@@ -142,6 +146,24 @@ struct RootView: View {
     private static var miniBarBottom: CGFloat {
         if #available(iOS 26, *) { return 66 }
         return 56
+    }
+
+    /// 启动页面、启动时继续阅读（其他设置），只在冷启动时执行一次
+    private func handleLaunch() async {
+        guard !launched else { return }
+        launched = true
+        switch launchTab {
+        case 1: tab = .notes
+        case 2: tab = .stats
+        default: tab = .bookshelf
+        }
+        guard resumeLastBook, onboarded, router.openBook == nil,
+              let book = books.filter({ $0.lastReadAt != nil }).max(by: { $0.lastReadAt! < $1.lastReadAt! }) else { return }
+        // 等界面先出来再开书
+        try? await Task.sleep(nanoseconds: 450_000_000)
+        guard router.openBook == nil else { return }
+        let dark = UITraitCollection.current.userInterfaceStyle == .dark
+        router.open(book, paperColor: settings.effectivePalette(systemDark: dark).backgroundColor, fromCover: false)
     }
 
     private func openSpeakingBook() {

@@ -6,10 +6,10 @@ struct MineView: View {
     @EnvironmentObject private var settings: ReaderSettings
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var rules = ReplaceRuleStore.shared
+    @ObservedObject private var tocRules = TOCRuleStore.shared
     @AppStorage(AppAppearance.key) private var appearanceRaw = 0
     @AppStorage(WebDAVConfig.autoKey) private var autoBackup = false
 
-    @State private var showReaderSettings = false
     @State private var storage = 0
     @State private var message: String?
 
@@ -23,17 +23,38 @@ struct MineView: View {
                         .padding(.top, 12)
                         .padding(.bottom, -10)
                     section("阅读") {
-                        actionRow("阅读设置", icon: "textformat.size") { showReaderSettings = true }
-                        menuRow("界面外观", icon: "circle.lefthalf.filled",
-                                value: AppAppearance(rawValue: appearanceRaw)?.title ?? "跟随系统") {
-                            Picker("界面外观", selection: $appearanceRaw) {
-                                ForEach(AppAppearance.allCases) { Text($0.title).tag($0.rawValue) }
-                            }
+                        linkRow("字体与排版", icon: "textformat.size", value: nil) {
+                            ReaderSettingsSheet(settings: settings, isEPUB: true, systemDark: colorScheme == .dark,
+                                                focus: .typography, embedded: true)
                         }
-                        menuRow("繁简转换", icon: "character.book.closed", value: settings.chineseConversion.title) {
-                            Picker("繁简转换", selection: $settings.chineseConversion) {
-                                ForEach(ChineseConversion.allCases) { Text($0.title).tag($0) }
-                            }
+                        linkRow("主题与背景", icon: "paintpalette", value: settings.theme.name) {
+                            ReaderSettingsSheet(settings: settings, isEPUB: true, systemDark: colorScheme == .dark,
+                                                focus: .theme, embedded: true)
+                        }
+                        linkRow("翻页与显示", icon: "book.pages", value: settings.pageTurn.name) {
+                            ReaderSettingsSheet(settings: settings, isEPUB: true, systemDark: colorScheme == .dark,
+                                                focus: .pageTurn, embedded: true)
+                        }
+                        linkRow("字体管理", icon: "character.textbox", value: nil) {
+                            FontManagerView(settings: settings)
+                        }
+                        linkRow("朗读", icon: "headphones", value: nil) {
+                            ReadAloudSettingsView(speech: ReadAloudController.shared)
+                        }
+                        linkRow("繁简转换", icon: "character.book.closed", value: settings.chineseConversion.title) {
+                            OptionListPage(title: "繁简转换",
+                                           options: ChineseConversion.allCases.map { (value: $0, title: $0.title, detail: String?.none) },
+                                           selection: $settings.chineseConversion,
+                                           footer: "只改变显示，不修改书籍文件；对 TXT、EPUB 都生效。")
+                        }
+                    }
+                    section("外观") {
+                        linkRow("界面外观", icon: "circle.lefthalf.filled",
+                                value: AppAppearance(rawValue: appearanceRaw)?.title ?? "跟随系统") {
+                            OptionListPage(title: "界面外观",
+                                           options: AppAppearance.allCases.map { (value: $0.rawValue, title: $0.title, detail: String?.none) },
+                                           selection: $appearanceRaw,
+                                           footer: "控制书架、笔记等界面的深浅色；阅读页的颜色在「主题与背景」里设置。")
                         }
                     }
                     section("规则") {
@@ -41,17 +62,21 @@ struct MineView: View {
                                 value: rules.isEnabled ? "\(rules.rules.filter(\.isEnabled).count) 条启用" : "已关闭") {
                             ReplaceRulesView(bookTitle: nil)
                         }
+                        linkRow("TXT 目录规则", icon: "list.bullet.indent",
+                                value: tocRules.rules.isEmpty ? nil : "\(tocRules.rules.count) 条自定义") {
+                            TOCRulesView()
+                        }
                     }
                     section("文件与存储") {
                         linkRow("局域网传书", icon: "wifi", value: nil) { WiFiTransferView() }
                         linkRow("备份与恢复", icon: "externaldrive.badge.icloud", value: autoBackup ? "每天自动" : nil) { BackupView() }
-                        settingRow("书籍占用", icon: "internaldrive",
-                                   value: ByteCountFormatter.string(fromByteCount: Int64(storage), countStyle: .file), chevron: false)
-                        actionRow("清除临时文件", icon: "trash") { clearCache() }
+                        linkRow("存储空间", icon: "internaldrive",
+                                value: ByteCountFormatter.string(fromByteCount: Int64(storage), countStyle: .file)) { StorageView() }
                     }
-                    section("关于") {
+                    section("更多") {
+                        linkRow("其他设置", icon: "gearshape", value: nil) { OtherSettingsView() }
+                        linkRow("隐私说明", icon: "lock.shield", value: nil) { PrivacyView() }
                         linkRow("关于枕间阅读", icon: "info.circle", value: AboutView.version) { AboutView() }
-                        linkRow("开源许可", icon: "doc.text", value: nil) { AcknowledgementsView() }
                     }
                 }
                 .padding(.horizontal, 20)
@@ -60,11 +85,6 @@ struct MineView: View {
                 .frame(maxWidth: .infinity)
             }
             .toolbar(.hidden, for: .navigationBar)
-            .sheet(isPresented: $showReaderSettings) {
-                ReaderSettingsSheet(settings: settings, isEPUB: true, systemDark: colorScheme == .dark)
-                    .presentationDetents([.medium, .large])
-                    .glassSheetBackground()
-            }
             .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
                 Button("好", role: .cancel) {}
             } message: {
@@ -129,34 +149,6 @@ struct MineView: View {
         .buttonStyle(.plain)
     }
 
-    private func actionRow(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            settingRow(title, icon: icon, value: nil)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func menuRow<Content: View>(_ title: String, icon: String, value: String,
-                                        @ViewBuilder content: () -> Content) -> some View {
-        let items = content()
-        return Menu {
-            items
-        } label: {
-            settingRow(title, icon: icon, value: value, pill: true)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func clearCache() {
-        let temp = FileManager.default.temporaryDirectory
-        var freed = 0
-        let items = (try? FileManager.default.contentsOfDirectory(at: temp, includingPropertiesForKeys: [.fileSizeKey])) ?? []
-        for url in items {
-            freed += (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            try? FileManager.default.removeItem(at: url)
-        }
-        message = freed > 0 ? "已清除 \(ByteCountFormatter.string(fromByteCount: Int64(freed), countStyle: .file))" : "没有需要清除的临时文件"
-    }
 }
 
 /// 「我的」行图标：墨色为主、暖棕点缀（参照 legado-ios 的双色线性图标）
