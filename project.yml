@@ -7,7 +7,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.9.0"
+    MARKETING_VERSION: "0.10.0"
     CURRENT_PROJECT_VERSION: "1"
 targets:
   ZhenjianReader:
@@ -32,6 +32,7 @@ targets:
           UIApplicationSupportsMultipleScenes: false
         UIFileSharingEnabled: true
         NSPhotoLibraryAddUsageDescription: 保存书中的插图到相册
+        NSLocalNetworkUsageDescription: 局域网传书需要让同一 Wi-Fi 下的电脑访问手机
         UIBackgroundModes:
           - audio
         LSSupportsOpeningDocumentsInPlace: false

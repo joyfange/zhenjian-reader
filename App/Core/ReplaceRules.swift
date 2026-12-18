@@ -172,6 +172,15 @@ final class ReplaceRuleStore: ObservableObject {
         }
     }
 
+    /// 从备份恢复后重新读取
+    func reload() {
+        isEnabled = UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool ?? true
+        if let data = try? Data(contentsOf: fileURL), let decoded = try? JSONDecoder().decode([ReplaceRule].self, from: data) {
+            rules = decoded
+        }
+        revision += 1
+    }
+
     func processor(bookTitle: String, conversion: ChineseConversion) -> TextProcessor {
         TextProcessor(rules: isEnabled ? rules : [], bookTitle: bookTitle, conversion: conversion)
     }

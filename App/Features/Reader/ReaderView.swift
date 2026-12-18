@@ -63,6 +63,8 @@ struct ReaderView: View {
                 ReaderMenu(vm: vm, settings: settings, systemDark: systemDark) { close() }
                     .allowsHitTesting(vm.showMenu)
                 ReadAloudCapsule(vm: vm, speech: vm.speech, barsVisible: vm.showMenu)
+                AutoPageBar(vm: vm)
+                    .environment(\.colorScheme, palette.isDark ? .dark : .light)
                 ReadAloudFollowPrompt(vm: vm, speech: vm.speech)
                     .environment(\.colorScheme, palette.isDark ? .dark : .light)
                 if vm.showReadAloud {
@@ -117,6 +119,7 @@ struct ReaderView: View {
         .onDisappear {
             // 退出阅读页不停止朗读（书架底部有迷你播放条，锁屏也能控制）
             vm.speech.setReaderVisible(false)
+            vm.stopAutoPage()
             ReadingStatsStore.shared.endReading()
             restoreScreenSettings()
         }
@@ -342,6 +345,9 @@ struct ReaderMenu: View {
                     vm.showSearch = true
                 }
                 ReadAloudMenuButton(vm: vm, speech: vm.speech)
+                menuButton(vm.autoPaging ? "停止" : "自动", icon: vm.autoPaging ? "stop.circle" : "play.circle") {
+                    if vm.autoPaging { vm.stopAutoPage() } else { vm.startAutoPage() }
+                }
                 menuButton(isDark ? "日间" : "夜间", icon: isDark ? "sun.max" : "moon") {
                     settings.toggleNight(systemDark: systemDark)
                 }
@@ -707,5 +713,47 @@ struct BookSearchView: View {
         return Text(snippet[..<range.lowerBound])
             + Text(snippet[range]).foregroundColor(.orange).bold()
             + Text(snippet[range.upperBound...])
+    }
+}
+
+/// 自动翻页时底部的小胶囊：每页秒数调节、停止
+struct AutoPageBar: View {
+    @ObservedObject var vm: ReaderViewModel
+
+    var body: some View {
+        VStack {
+            Spacer()
+            if vm.autoPaging && !vm.showMenu && vm.selection == nil {
+                HStack(spacing: 14) {
+                    Image(systemName: "book.pages").font(.footnote)
+                    Button {
+                        vm.autoPageSeconds = max(3, vm.autoPageSeconds - (vm.autoPageSeconds > 20 ? 5 : 1))
+                    } label: {
+                        Image(systemName: "minus").frame(width: 26, height: 26).contentShape(Rectangle())
+                    }
+                    Text("每页 \(Int(vm.autoPageSeconds)) 秒")
+                        .font(.footnote.monospacedDigit())
+                        .frame(minWidth: 70)
+                    Button {
+                        vm.autoPageSeconds = min(120, vm.autoPageSeconds + (vm.autoPageSeconds >= 20 ? 5 : 1))
+                    } label: {
+                        Image(systemName: "plus").frame(width: 26, height: 26).contentShape(Rectangle())
+                    }
+                    Button {
+                        vm.stopAutoPage()
+                    } label: {
+                        Image(systemName: "xmark").font(.footnote.weight(.semibold)).frame(width: 26, height: 26).contentShape(Rectangle())
+                    }
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .glassPanel(in: Capsule(), interactive: true)
+                .padding(.bottom, 26)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .animation(.easeOut(duration: 0.2), value: vm.autoPaging)
     }
 }

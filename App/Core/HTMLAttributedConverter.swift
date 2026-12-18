@@ -103,6 +103,9 @@ enum ReaderImageCache {
         cache.setObject(image, forKey: path as NSString)
         return image
     }
+    static func removeAll() {
+        cache.removeAllObjects()
+    }
 }
 
 /// 一章 EPUB 转换结果

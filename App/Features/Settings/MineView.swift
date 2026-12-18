@@ -62,6 +62,18 @@ struct MineView: View {
                         .pickerStyle(.menu)
                     }
                 }
+                Section("书籍与数据") {
+                    NavigationLink {
+                        WiFiTransferView()
+                    } label: {
+                        row("局域网传书", icon: "wifi", tint: .blue, detail: "电脑浏览器拖书进来")
+                    }
+                    NavigationLink {
+                        BackupView()
+                    } label: {
+                        row("备份与恢复", icon: "externaldrive.badge.icloud", tint: .cyan, detail: "文件、WebDAV")
+                    }
+                }
                 Section("存储") {
                     row("书籍占用", icon: "internaldrive", tint: .gray,
                         detail: ByteCountFormatter.string(fromByteCount: Int64(storage), countStyle: .file))

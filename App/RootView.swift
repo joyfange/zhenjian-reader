@@ -73,6 +73,7 @@ enum RootTab: Hashable {
 struct RootView: View {
     @EnvironmentObject private var settings: ReaderSettings
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.modelContext) private var context
     @ObservedObject private var router = AppRouter.shared
     @ObservedObject private var speech = ReadAloudController.shared
     @AppStorage(AppAppearance.key) private var appearanceRaw = 0
@@ -101,8 +102,13 @@ struct RootView: View {
             }
             .preferredColorScheme(AppAppearance(rawValue: appearanceRaw)?.scheme)
             .onChange(of: scenePhase) { _, phase in
-                if phase != .active { ReadingStatsStore.shared.save() }
+                if phase == .active {
+                    BackupManager.autoBackupIfNeeded(context: context)
+                } else {
+                    ReadingStatsStore.shared.save()
+                }
             }
+            .task { BackupManager.autoBackupIfNeeded(context: context) }
     }
 
     @ViewBuilder

@@ -17,10 +17,15 @@ struct PagedReaderView: UIViewControllerRepresentable {
         }
         controller.lastToken = vm.reloadToken
         controller.lastDecorationToken = vm.decorationToken
+        controller.lastTurnToken = vm.turnToken
         return controller
     }
 
     func updateUIViewController(_ controller: ReaderPagerController, context: Context) {
+        if controller.lastTurnToken != vm.turnToken {
+            controller.lastTurnToken = vm.turnToken
+            controller.turn(forward: true)
+        }
         if controller.lastToken != vm.reloadToken {
             controller.lastToken = vm.reloadToken
             controller.lastDecorationToken = vm.decorationToken
@@ -39,6 +44,7 @@ class ReaderPagerController: UIViewController {
     let vm: ReaderViewModel
     var lastToken = -1
     var lastDecorationToken = -1
+    var lastTurnToken = -1
 
     init(vm: ReaderViewModel) {
         self.vm = vm

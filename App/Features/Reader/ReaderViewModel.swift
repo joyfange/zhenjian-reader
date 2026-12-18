@@ -68,6 +68,54 @@ final class ReaderViewModel: ObservableObject {
     @Published private(set) var isConfigured = false
     @Published private(set) var reloadToken = 0
     @Published var showMenu = false
+
+    // MARK: 自动翻页
+
+    /// 自动翻页进行中
+    @Published private(set) var autoPaging = false
+    /// 每页停留秒数
+    @Published var autoPageSeconds: Double = {
+        let stored = UserDefaults.standard.double(forKey: "reader.autoPageSeconds")
+        return stored >= 3 ? stored : 15
+    }() {
+        didSet {
+            UserDefaults.standard.set(autoPageSeconds, forKey: "reader.autoPageSeconds")
+            if autoPaging { scheduleAutoPage() }
+        }
+    }
+    /// 每加一，翻页容器往后翻一页
+    @Published private(set) var turnToken = 0
+    private var autoTimer: Timer?
+
+    func startAutoPage() {
+        if speech.isActive, speech.vm === self { speech.stop() }
+        autoPaging = true
+        showMenu = false
+        scheduleAutoPage()
+    }
+
+    func stopAutoPage() {
+        autoTimer?.invalidate()
+        autoTimer = nil
+        if autoPaging { autoPaging = false }
+    }
+
+    private func scheduleAutoPage() {
+        autoTimer?.invalidate()
+        autoTimer = Timer.scheduledTimer(withTimeInterval: autoPageSeconds, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.autoPageTick() }
+        }
+    }
+
+    private func autoPageTick() {
+        // 菜单、面板、选择打开时先不翻
+        guard autoPaging, !showMenu, selection == nil, !showTOC, !showSettings, !showSearch, !showReadAloud else { return }
+        guard position(after: position) != nil else {
+            stopAutoPage()
+            return
+        }
+        turnToken += 1
+    }
     @Published var showTOC = false
     @Published var showSettings = false
     @Published var showSearch = false

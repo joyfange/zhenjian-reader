@@ -48,6 +48,14 @@ final class ReadingStatsStore: ObservableObject {
         }
     }
 
+    /// 从备份恢复后重新读取
+    func reload() {
+        if let data = try? Data(contentsOf: fileURL), let decoded = try? JSONDecoder().decode([String: Day].self, from: data) {
+            days = decoded
+        }
+        dirty = false
+    }
+
     // MARK: 记录
 
     /// 打开阅读页、回到前台

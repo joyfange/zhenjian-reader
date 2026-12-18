@@ -185,6 +185,7 @@ final class ReadAloudController: NSObject, ObservableObject {
     func start(with vm: ReaderViewModel) {
         if let old = self.vm, old !== vm { old.clearSpeechMark() }
         self.vm = vm
+        vm.stopAutoPage()
         resetQueue()
         vm.clearSpeechMark()
         let start = vm.currentPageStart
