@@ -213,7 +213,7 @@ struct ReaderSettingsSheet: View {
                     }
                 }
             }
-            if !isEPUB {
+            do {
                 Toggle("竖排", isOn: $settings.verticalText)
                 Text(settings.pageTurn == .scroll
                      ? "滚动翻页时保持横排，换成其他翻页方式后生效。"

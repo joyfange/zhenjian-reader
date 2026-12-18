@@ -214,9 +214,7 @@ final class ReaderViewModel: ObservableObject {
     /// 尺寸或排版参数变化时重新分页，并保持当前阅读位置
     func configure(geometry newGeometry: PageGeometry, style requestedStyle: LayoutStyle) {
         guard newGeometry.size.width > 0, newGeometry.size.height > 0 else { return }
-        var newStyle = requestedStyle
-        // 竖排只用于 TXT
-        if isEPUB { newStyle.vertical = false }
+        let newStyle = requestedStyle
         if isConfigured && newGeometry == geometry && newStyle == style { return }
 
         let anchorChapter: Int
@@ -248,7 +246,7 @@ final class ReaderViewModel: ObservableObject {
     func layout(for index: Int) -> ChapterLayout {
         if let cached = cache[index] { return cached }
         let chapter = chapters[index]
-        let text: NSAttributedString
+        var text: NSAttributedString
         var background: String?
         var anchors: [String: Int] = [:]
         if isEPUB {
@@ -263,6 +261,11 @@ final class ReaderViewModel: ObservableObject {
                     text = processed
                 }
                 background = converted.backgroundImagePath
+                if style.vertical {
+                    let vertical = NSMutableAttributedString(attributedString: text)
+                    VerticalText.prepare(vertical, bodyStart: 0, indent: 4, advance: CGFloat(style.fontSize) + style.kern)
+                    text = vertical
+                }
                 anchors = converted.anchors.mapValues { min($0, text.length) }
             } else {
                 text = ChapterTypesetter.make(title: chapter.title, raw: "无法读取本章内容", style: style)

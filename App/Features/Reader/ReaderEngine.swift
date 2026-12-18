@@ -141,12 +141,25 @@ final class CoreTextPageView: UIView {
         if vertical {
             PageDecorationPainter.drawVerticalHighlights(highlights, in: frame, context: context)
             CTFrameDraw(frame, context)
+            drawImages(in: frame, context: context)
             return
         }
         PageDecorationPainter.drawBackgrounds(in: frame, pageRange: range, bounds: bounds, context: context)
         PageDecorationPainter.drawHighlights(highlights, in: frame, context: context)
         CTFrameDraw(frame, context)
         drawImages(in: frame, context: context)
+    }
+
+    /// 一个字形段在 CoreText 坐标里的矩形：横排沿行向右；竖排沿列向下，列宽为 descent（左）+ ascent（右）
+    private func runRect(_ run: CTRun, line: CTLine, origin: CGPoint) -> CGRect {
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        let width = CGFloat(CTRunGetTypographicBounds(run, CFRange(location: 0, length: 0), &ascent, &descent, nil))
+        let offset = CTLineGetOffsetForStringIndex(line, CTRunGetStringRange(run).location, nil)
+        if vertical {
+            return CGRect(x: origin.x - descent, y: origin.y - offset - width, width: ascent + descent, height: width)
+        }
+        return CGRect(x: origin.x + offset, y: origin.y - descent, width: width, height: ascent + descent)
     }
 
     private func makeFrame(_ framesetter: CTFramesetter) -> CTFrame {
@@ -185,7 +198,7 @@ final class CoreTextPageView: UIView {
 
     /// 视图坐标里一点落在哪张插图上（返回图片文件路径）
     func imagePath(at point: CGPoint) -> String? {
-        guard let framesetter, range.length > 0, !vertical else { return nil }
+        guard let framesetter, range.length > 0 else { return nil }
         let frame = makeFrame(framesetter)
         guard let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else { return nil }
         var origins = [CGPoint](repeating: .zero, count: lines.count)
@@ -197,11 +210,7 @@ final class CoreTextPageView: UIView {
             for run in runs {
                 let attributes = CTRunGetAttributes(run) as NSDictionary
                 guard let imagePath = attributes[imageKey] as? String else { continue }
-                var ascent: CGFloat = 0
-                var descent: CGFloat = 0
-                let width = CGFloat(CTRunGetTypographicBounds(run, CFRange(location: 0, length: 0), &ascent, &descent, nil))
-                let x = origins[index].x + CTLineGetOffsetForStringIndex(line, CTRunGetStringRange(run).location, nil)
-                let rect = CGRect(x: x, y: origins[index].y - descent, width: width, height: ascent + descent)
+                let rect = runRect(run, line: line, origin: origins[index])
                 // 小图标、装饰花纹不放大
                 guard rect.width >= 40, rect.height >= 40 else { continue }
                 if rect.insetBy(dx: -6, dy: -6).contains(flipped) { return imagePath }
@@ -212,7 +221,7 @@ final class CoreTextPageView: UIView {
 
     /// 插图在视图坐标里的位置（打开大图时从这里放大）
     func imageRect(for imagePath: String) -> CGRect? {
-        guard let framesetter, range.length > 0, !vertical else { return nil }
+        guard let framesetter, range.length > 0 else { return nil }
         let frame = makeFrame(framesetter)
         guard let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else { return nil }
         var origins = [CGPoint](repeating: .zero, count: lines.count)
@@ -223,12 +232,8 @@ final class CoreTextPageView: UIView {
             for run in runs {
                 let attributes = CTRunGetAttributes(run) as NSDictionary
                 guard attributes[imageKey] as? String == imagePath else { continue }
-                var ascent: CGFloat = 0
-                var descent: CGFloat = 0
-                let width = CGFloat(CTRunGetTypographicBounds(run, CFRange(location: 0, length: 0), &ascent, &descent, nil))
-                let x = origins[index].x + CTLineGetOffsetForStringIndex(line, CTRunGetStringRange(run).location, nil)
-                let bottom = origins[index].y - descent
-                return CGRect(x: x, y: bounds.height - bottom - (ascent + descent), width: width, height: ascent + descent)
+                let rect = runRect(run, line: line, origin: origins[index])
+                return CGRect(x: rect.minX, y: bounds.height - rect.maxY, width: rect.width, height: rect.height)
             }
         }
         return nil
@@ -248,25 +253,25 @@ final class CoreTextPageView: UIView {
                 let path = attributes[imageKey] as? String
                 let ruleColor = attributes[ruleKey] as? UIColor
                 guard path != nil || ruleColor != nil else { continue }
-                var ascent: CGFloat = 0
-                var descent: CGFloat = 0
-                let width = CGFloat(CTRunGetTypographicBounds(run, CFRange(location: 0, length: 0), &ascent, &descent, nil))
-                let x = origins[index].x + CTLineGetOffsetForStringIndex(line, CTRunGetStringRange(run).location, nil)
-                let rect = CGRect(x: x, y: origins[index].y - descent, width: width, height: ascent + descent)
+                let rect = runRect(run, line: line, origin: origins[index])
                 if let path, let image = ReaderImageCache.image(at: path)?.cgImage {
                     context.draw(image, in: rect)
                 } else if let ruleColor {
                     let dash = (attributes[dashKey] as? NSNumber)?.intValue ?? 0
                     context.saveGState()
+                    // 竖排时分割线也竖着画
+                    let start = vertical ? CGPoint(x: rect.midX, y: rect.maxY) : CGPoint(x: rect.minX, y: rect.midY)
+                    let end = vertical ? CGPoint(x: rect.midX, y: rect.minY) : CGPoint(x: rect.maxX, y: rect.midY)
                     if dash == 0 {
                         context.setFillColor(ruleColor.cgColor)
-                        context.fill(CGRect(x: rect.minX, y: rect.midY - 0.5, width: rect.width, height: 1))
+                        context.fill(vertical ? CGRect(x: rect.midX - 0.5, y: rect.minY, width: 1, height: rect.height)
+                                              : CGRect(x: rect.minX, y: rect.midY - 0.5, width: rect.width, height: 1))
                     } else {
                         context.setStrokeColor(ruleColor.cgColor)
                         context.setLineWidth(1)
                         context.setLineDash(phase: 0, lengths: dash == 1 ? [1.5, 2.5] : [5, 3])
-                        context.move(to: CGPoint(x: rect.minX, y: rect.midY))
-                        context.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+                        context.move(to: start)
+                        context.addLine(to: end)
                         context.strokePath()
                     }
                     context.restoreGState()
@@ -522,6 +527,10 @@ enum VerticalText {
         let full = NSRange(location: 0, length: text.length)
         guard full.length > 0 else { return }
         text.addAttribute(verticalFormsKey, value: true, range: full)
+        // 插图、分割线、空行占位不用竖排字形
+        text.enumerateAttribute(delegateKey, in: full) { value, range, _ in
+            if value != nil { text.removeAttribute(verticalFormsKey, range: range) }
+        }
         guard indent > 0, advance > 0 else { return }
         let string = text.string as NSString
         var location = bodyStart
@@ -530,7 +539,7 @@ enum VerticalText {
             var index = paragraph.location
             let end = min(paragraph.location + indent, NSMaxRange(paragraph))
             while index < end, string.character(at: index) == 0x3000 {
-                if let delegate = SpacerRun.delegate(advance: advance) {
+                if text.attribute(delegateKey, at: index, effectiveRange: nil) == nil, let delegate = SpacerRun.delegate(advance: advance) {
                     text.removeAttribute(verticalFormsKey, range: NSRange(location: index, length: 1))
                     text.addAttribute(delegateKey, value: delegate, range: NSRange(location: index, length: 1))
                 }

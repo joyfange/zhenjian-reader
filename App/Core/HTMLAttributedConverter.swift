@@ -922,7 +922,10 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
             .paragraphStyle: paragraph,
             .font: font(for: computed),
         ]
-        if let delegate = ImageRun.delegate(width: size.width, height: size.height) {
+        // 竖排：沿列方向占图片的高，列宽方向占图片的宽
+        let delegate = style.vertical ? ImageRun.delegate(width: size.height, height: size.width)
+                                      : ImageRun.delegate(width: size.width, height: size.height)
+        if let delegate {
             attrs[NSAttributedString.Key(kCTRunDelegateAttributeName as String)] = delegate
         }
         return NSAttributedString(string: "\u{FFFC}", attributes: attrs)
@@ -961,7 +964,8 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         if dash > 0 { attrs[.readerRuleDash] = dash }
         let stack = frames.compactMap(\.decoration)
         if !stack.isEmpty { attrs[.readerBlockDecorations] = stack as NSArray }
-        if let delegate = ImageRun.delegate(width: max(maxImageSize.width - 2 - indent - tail, 20), height: 9) {
+        let ruleLength = style.vertical ? max(maxImageSize.height - 2 - indent - tail, 20) : max(maxImageSize.width - 2 - indent - tail, 20)
+        if let delegate = ImageRun.delegate(width: ruleLength, height: 9) {
             attrs[NSAttributedString.Key(kCTRunDelegateAttributeName as String)] = delegate
         }
         output.append(NSAttributedString(string: "\u{FFFC}", attributes: attrs))
