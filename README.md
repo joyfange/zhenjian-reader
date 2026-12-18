@@ -8,7 +8,7 @@
 
 用 AltStore / Sideloadly（免费 Apple ID，7 天续签）或 TrollStore 安装。
 
-## 当前功能（v0.12.1）
+## 当前功能（v0.12.2）
 
 - 书架：网格 / 列表切换、搜索、按最近阅读排序、删除
 - 导入 TXT / EPUB / MOBI / AZW3 / PDF / Markdown / CBZ 漫画：从「文件」多选导入，或从其他 App「共享 → 枕间阅读」

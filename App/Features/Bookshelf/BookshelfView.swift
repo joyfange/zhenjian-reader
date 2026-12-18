@@ -264,24 +264,10 @@ struct BookshelfView: View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 140), spacing: 16, alignment: .top)],
                   alignment: .leading, spacing: 20) {
             ForEach(shownBooks) { book in
-                let cell = Button {
-                    tap(book)
-                } label: {
+                shelfItem(book) {
                     BookGridCell(book: book)
                         .overlay(alignment: .topTrailing) { selectionMark(book).padding(6) }
                         .overlay(alignment: .topLeading) { pinMark(book).padding(4) }
-                }
-                .buttonStyle(.plain)
-                if selecting {
-                    cell
-                } else {
-                    // 长按预览只显示封面：不带书名那块透明底板
-                    cell.contextMenu {
-                        bookMenu(book)
-                    } preview: {
-                        BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
-                            .frame(width: 180, height: 250)
-                    }
                 }
             }
         }
@@ -291,20 +277,10 @@ struct BookshelfView: View {
     private var listView: some View {
         LazyVStack(spacing: 12) {
             ForEach(shownBooks) { book in
-                let cell = Button {
-                    tap(book)
-                } label: {
+                shelfItem(book) {
                     BookListCard(book: book)
                         .overlay(alignment: .trailing) { selectionMark(book).padding(.trailing, 14) }
                         .overlay(alignment: .topLeading) { pinMark(book).padding(6) }
-                }
-                .buttonStyle(.plain)
-                // 长按预览的底板裁成卡片的圆角
-                .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 22, style: .continuous))
-                if selecting {
-                    cell
-                } else {
-                    cell.contextMenu { bookMenu(book) }
                 }
             }
         }
@@ -376,6 +352,31 @@ struct BookshelfView: View {
         }
         .buttonStyle(.plain)
         .glassPanel(in: Capsule(), interactive: true)
+    }
+
+    /// 一本书：轻点打开（批量管理时轻点选中）；长按直接弹出菜单，不做系统长按菜单的放大预览
+    @ViewBuilder
+    private func shelfItem<Label: View>(_ book: Book, @ViewBuilder label: () -> Label) -> some View {
+        let content = label()
+        if selecting {
+            Button {
+                tap(book)
+            } label: {
+                content
+            }
+            .buttonStyle(.plain)
+        } else {
+            Menu {
+                bookMenu(book)
+            } label: {
+                content
+            } primaryAction: {
+                open(book)
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+        }
     }
 
     private func tap(_ book: Book) {
