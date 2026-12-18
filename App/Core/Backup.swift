@@ -306,6 +306,7 @@ enum BackupManager {
             }
         }
         ReplaceRuleStore.shared.reload()
+        ShelfStore.shared.reload()
         ReadingStatsStore.shared.reload()
         FontStore.registerAll()
         ReaderImageCache.removeAll()

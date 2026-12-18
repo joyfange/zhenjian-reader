@@ -211,6 +211,7 @@ enum BookActions {
         BookTransitionCenter.shared.forget(book.id)
         ShelfInfoCache.forget(book.id)
         BookStorage.delete(id: book.id)
+        ShelfStore.shared.forget(book.id)
         let id = book.id
         if let notes = try? context.fetch(FetchDescriptor<Annotation>(predicate: #Predicate<Annotation> { $0.bookID == id })) {
             for note in notes { context.delete(note) }

@@ -39,15 +39,47 @@ struct BookshelfView: View {
     @State private var errorMessage: String?
     @State private var searchText = ""
     @State private var isImporting = false
+    @ObservedObject private var shelfStore = ShelfStore.shared
+    @AppStorage("shelf.sort") private var sortRaw = ShelfSort.recent.rawValue
+    @State private var selecting = false
+    @State private var selectedIDs: Set<UUID> = []
+    @State private var showGroups = false
+    @State private var groupTargets: [UUID] = []
+    @State private var showNewGroup = false
+    @State private var newGroupName = ""
+    @State private var confirmBatchDelete = false
 
     private var filter: ShelfFilter { ShelfFilter(rawValue: filterRaw) ?? .all }
+    private var sort: ShelfSort { ShelfSort(rawValue: sortRaw) ?? .recent }
+
+    /// 选中的分组（filterRaw 为 "group:<id>"）
+    private var selectedGroup: UUID? {
+        guard filterRaw.hasPrefix("group:") else { return nil }
+        let id = UUID(uuidString: String(filterRaw.dropFirst(6)))
+        return shelfStore.groups.contains(where: { $0.id == id }) ? id : nil
+    }
 
     private var sortedBooks: [Book] {
-        books.sorted { ($0.lastReadAt ?? $0.addedAt) > ($1.lastReadAt ?? $1.addedAt) }
+        let pinned = shelfStore.pinned
+        return books.sorted { a, b in
+            let pa = pinned.contains(a.id), pb = pinned.contains(b.id)
+            if pa != pb { return pa }
+            switch sort {
+            case .recent: return (a.lastReadAt ?? a.addedAt) > (b.lastReadAt ?? b.addedAt)
+            case .added: return a.addedAt > b.addedAt
+            case .title: return a.title.localizedStandardCompare(b.title) == .orderedAscending
+            case .progress: return a.progress > b.progress
+            }
+        }
     }
 
     private var shownBooks: [Book] {
-        let filtered = sortedBooks.filter { filter.contains($0) }
+        let filtered: [Book]
+        if let group = selectedGroup {
+            filtered = sortedBooks.filter { shelfStore.group(of: $0.id) == group }
+        } else {
+            filtered = sortedBooks.filter { filter.contains($0) }
+        }
         guard !searchText.isEmpty else { return filtered }
         return filtered.filter {
             $0.title.localizedCaseInsensitiveContains(searchText) || $0.author.localizedCaseInsensitiveContains(searchText)
@@ -95,20 +127,72 @@ struct BookshelfView: View {
                 }
             }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) { gridMode.toggle() }
-                    } label: {
-                        Image(systemName: gridMode ? "list.bullet" : "square.grid.2x2")
+                if selecting {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(selectedIDs.count == shownBooks.count && !shownBooks.isEmpty ? "全不选" : "全选") {
+                            if selectedIDs.count == shownBooks.count { selectedIDs = [] } else { selectedIDs = Set(shownBooks.map(\.id)) }
+                        }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("完成") { endSelecting() }.fontWeight(.semibold)
+                    }
+                } else {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) { gridMode.toggle() }
+                        } label: {
+                            Image(systemName: gridMode ? "list.bullet" : "square.grid.2x2")
+                        }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            Picker("排序", selection: $sortRaw) {
+                                ForEach(ShelfSort.allCases) { Text($0.name).tag($0.rawValue) }
+                            }
+                            Button { showGroups = true } label: { Label("管理分组", systemImage: "folder") }
+                            Button {
+                                withAnimation { selecting = true }
+                            } label: { Label("批量管理", systemImage: "checkmark.circle") }
+                        } label: {
+                            Image(systemName: "arrow.up.arrow.down")
+                        }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            presentImporter()
+                        } label: {
+                            Image(systemName: "plus")
+                        }
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        presentImporter()
-                    } label: {
-                        Image(systemName: "plus")
+            }
+            .safeAreaInset(edge: .bottom) {
+                if selecting { batchBar }
+            }
+            .sheet(isPresented: $showGroups) {
+                ShelfGroupsView()
+                    .presentationDetents([.medium, .large])
+                    .glassSheetBackground()
+            }
+            .alert("新建分组", isPresented: $showNewGroup) {
+                TextField("分组名称", text: $newGroupName)
+                Button("取消", role: .cancel) { newGroupName = "" }
+                Button("创建") {
+                    let targets = groupTargets
+                    if let group = shelfStore.addGroup(newGroupName), !targets.isEmpty {
+                        shelfStore.setGroup(group.id, for: targets)
+                        if selecting { endSelecting() }
                     }
+                    newGroupName = ""
                 }
+            }
+            .confirmationDialog("删除选中的 \(selectedIDs.count) 本书？", isPresented: $confirmBatchDelete, titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    for book in books where selectedIDs.contains(book.id) { delete(book) }
+                    endSelecting()
+                }
+            } message: {
+                Text("书籍文件、书签和笔记都会删除。")
             }
         }
         .onOpenURL { url in importFiles([url]) }
@@ -151,26 +235,25 @@ struct BookshelfView: View {
             GlassGroup(spacing: 8) {
                 HStack(spacing: 8) {
                     ForEach(ShelfFilter.allCases) { item in
-                        let count = books.filter { item.contains($0) }.count
-                        let selected = item == filter
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.2)) { filterRaw = item.rawValue }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Text(item.name).font(.subheadline.weight(selected ? .semibold : .regular))
-                                Text("\(count)").font(.caption.monospacedDigit()).opacity(0.6)
-                            }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 9)
-                            .foregroundStyle(selected ? Color(uiColor: .systemBackground) : Color.primary)
-                            .background {
-                                if selected { Capsule().fill(Color.primary) }
-                            }
-                            .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .glassPanel(in: Capsule(), interactive: true)
+                        chip(item.name, count: books.filter { item.contains($0) }.count,
+                             selected: selectedGroup == nil && item == filter) { filterRaw = item.rawValue }
                     }
+                    ForEach(shelfStore.groups) { group in
+                        chip(group.name, count: books.filter { shelfStore.group(of: $0.id) == group.id }.count,
+                             selected: selectedGroup == group.id, icon: "folder") { filterRaw = "group:" + group.id.uuidString }
+                    }
+                    Button {
+                        groupTargets = []
+                        showNewGroup = true
+                    } label: {
+                        Image(systemName: "folder.badge.plus")
+                            .font(.subheadline)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 9)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .glassPanel(in: Capsule(), interactive: true)
                 }
                 .padding(.vertical, 2)
             }
@@ -182,12 +265,14 @@ struct BookshelfView: View {
                   alignment: .leading, spacing: 20) {
             ForEach(shownBooks) { book in
                 Button {
-                    open(book)
+                    tap(book)
                 } label: {
                     BookGridCell(book: book)
+                        .overlay(alignment: .topTrailing) { selectionMark(book).padding(6) }
+                        .overlay(alignment: .topLeading) { pinMark(book).padding(4) }
                 }
                 .buttonStyle(.plain)
-                .contextMenu { bookMenu(book) }
+                .contextMenu { if !selecting { bookMenu(book) } }
             }
         }
         .padding(.top, 4)
@@ -197,12 +282,14 @@ struct BookshelfView: View {
         LazyVStack(spacing: 12) {
             ForEach(shownBooks) { book in
                 Button {
-                    open(book)
+                    tap(book)
                 } label: {
                     BookListCard(book: book)
+                        .overlay(alignment: .trailing) { selectionMark(book).padding(.trailing, 14) }
+                        .overlay(alignment: .topLeading) { pinMark(book).padding(6) }
                 }
                 .buttonStyle(.plain)
-                .contextMenu { bookMenu(book) }
+                .contextMenu { if !selecting { bookMenu(book) } }
             }
         }
     }
@@ -254,9 +341,131 @@ struct BookshelfView: View {
         }
     }
 
+    private func chip(_ title: String, count: Int, selected: Bool, icon: String? = nil, action: @escaping () -> Void) -> some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.2)) { action() }
+        } label: {
+            HStack(spacing: 5) {
+                if let icon { Image(systemName: icon).font(.caption) }
+                Text(title).font(.subheadline.weight(selected ? .semibold : .regular)).lineLimit(1)
+                Text("\(count)").font(.caption.monospacedDigit()).opacity(0.6)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 9)
+            .foregroundStyle(selected ? Color(uiColor: .systemBackground) : Color.primary)
+            .background {
+                if selected { Capsule().fill(Color.primary) }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .glassPanel(in: Capsule(), interactive: true)
+    }
+
+    private func tap(_ book: Book) {
+        guard selecting else {
+            open(book)
+            return
+        }
+        if selectedIDs.contains(book.id) { selectedIDs.remove(book.id) } else { selectedIDs.insert(book.id) }
+    }
+
+    private func endSelecting() {
+        withAnimation {
+            selecting = false
+            selectedIDs = []
+        }
+    }
+
+    @ViewBuilder
+    private func selectionMark(_ book: Book) -> some View {
+        if selecting {
+            let on = selectedIDs.contains(book.id)
+            Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 22, weight: .semibold))
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(on ? Color.white : Color.secondary, on ? Color.accentColor : Color.clear)
+                .background(Circle().fill(.ultraThinMaterial).padding(2))
+        }
+    }
+
+    @ViewBuilder
+    private func pinMark(_ book: Book) -> some View {
+        if shelfStore.pinned.contains(book.id) && !selecting {
+            Image(systemName: "pin.fill")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(.white)
+                .padding(5)
+                .background(Circle().fill(Color.orange))
+        }
+    }
+
+    @ViewBuilder
+    private func groupMenu(for ids: [UUID]) -> some View {
+        Button { shelfStore.setGroup(nil, for: ids); if selecting { endSelecting() } } label: { Label("不分组", systemImage: "tray") }
+        ForEach(shelfStore.groups) { group in
+            Button { shelfStore.setGroup(group.id, for: ids); if selecting { endSelecting() } } label: { Label(group.name, systemImage: "folder") }
+        }
+        Button {
+            groupTargets = ids
+            showNewGroup = true
+        } label: { Label("新建分组…", systemImage: "folder.badge.plus") }
+    }
+
+    private var batchBar: some View {
+        let ids = Array(selectedIDs)
+        return HStack(spacing: 0) {
+            Menu {
+                groupMenu(for: ids)
+            } label: {
+                batchItem("移到分组", icon: "folder")
+            }
+            Button {
+                for book in books where selectedIDs.contains(book.id) { BookActions.setFinished(book, true) }
+                endSelecting()
+            } label: {
+                batchItem("标为读完", icon: "checkmark.circle")
+            }
+            Button {
+                for id in ids where !shelfStore.pinned.contains(id) { shelfStore.togglePin(id) }
+                endSelecting()
+            } label: {
+                batchItem("置顶", icon: "pin")
+            }
+            Button(role: .destructive) {
+                confirmBatchDelete = true
+            } label: {
+                batchItem("删除", icon: "trash").foregroundStyle(.red)
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(selectedIDs.isEmpty)
+        .padding(.vertical, 10)
+        .glassPanel(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .padding(.horizontal, 16)
+        .padding(.bottom, 6)
+    }
+
+    private func batchItem(_ title: String, icon: String) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon).font(.system(size: 18))
+            Text(title).font(.caption)
+        }
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+    }
+
     @ViewBuilder
     private func bookMenu(_ book: Book) -> some View {
         Button { detailBook = book } label: { Label("书籍详情", systemImage: "info.circle") }
+        Button { shelfStore.togglePin(book.id) } label: {
+            shelfStore.pinned.contains(book.id) ? Label("取消置顶", systemImage: "pin.slash") : Label("置顶", systemImage: "pin")
+        }
+        Menu {
+            groupMenu(for: [book.id])
+        } label: {
+            Label("移到分组", systemImage: "folder")
+        }
         Button { BookActions.setFinished(book, !ShelfFilter.finished.contains(book)) } label: {
             ShelfFilter.finished.contains(book)
                 ? Label("标为在读", systemImage: "book")
@@ -478,6 +687,67 @@ struct BookCoverView: View {
                 }
             }
             .padding(EdgeInsets(top: 12, leading: 13, bottom: 10, trailing: 8))
+        }
+    }
+}
+
+/// 管理书架分组：新建、重命名、排序、删除（删除分组不删书）
+struct ShelfGroupsView: View {
+    @ObservedObject private var store = ShelfStore.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var renaming: ShelfStore.Group?
+    @State private var name = ""
+    @State private var adding = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if store.groups.isEmpty {
+                    Text("还没有分组。分组可以把书按类别放在一起，书架顶部会出现对应的标签。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(store.groups) { group in
+                    Button {
+                        name = group.name
+                        renaming = group
+                    } label: {
+                        HStack {
+                            Label(group.name, systemImage: "folder")
+                            Spacer()
+                            Text("\(store.membership.values.filter { $0 == group.id }.count) 本").foregroundStyle(.secondary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .onDelete { offsets in
+                    for index in offsets { store.deleteGroup(store.groups[index].id) }
+                }
+                .onMove { store.moveGroups(from: $0, to: $1) }
+            }
+            .scrollContentBackground(.hidden)
+            .navigationTitle("管理分组")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { EditButton() }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        name = ""
+                        adding = true
+                    } label: { Image(systemName: "plus") }
+                }
+            }
+            .alert("重命名分组", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+                TextField("分组名称", text: $name)
+                Button("取消", role: .cancel) {}
+                Button("保存") { if let group = renaming { store.rename(group.id, to: name) } }
+            }
+            .alert("新建分组", isPresented: $adding) {
+                TextField("分组名称", text: $name)
+                Button("取消", role: .cancel) {}
+                Button("创建") { store.addGroup(name) }
+            }
         }
     }
 }
