@@ -467,6 +467,10 @@ final class ReaderViewModel: ObservableObject {
             PageHighlight(range: range, color: HighlightColors.color(annotation.colorIndex).withAlphaComponent(0.35),
                           underline: !annotation.note.isEmpty)
         }
+        // 朗读底色框（参照 Yuedu）：正在读的段落底下铺一层高亮色
+        if let mark = speechMark, mark.chapter == chapter, let box = speech.boxHighlightColor(dark: style.palette.isDark) {
+            result.append(PageHighlight(range: mark.range, color: box, underline: false))
+        }
         if let mark = searchMark, mark.chapter == chapter {
             result.append(PageHighlight(range: mark.range, color: UIColor.systemOrange.withAlphaComponent(0.45), underline: false))
         }
@@ -748,7 +752,7 @@ final class ReaderViewModel: ObservableObject {
         guard let mark = speechMark, mark.chapter == chapter,
               mark.range.location < NSMaxRange(page), NSMaxRange(mark.range) > page.location,
               NSMaxRange(mark.range) <= layout.text.length,
-              let color = speech.highlightColor(dark: style.palette.isDark) else { return nil }
+              let color = speech.textHighlightColor(dark: style.palette.isDark) else { return nil }
         if let cache = speechCache, cache.text === layout.text, cache.range == mark.range, cache.color == color {
             return cache.framesetter
         }

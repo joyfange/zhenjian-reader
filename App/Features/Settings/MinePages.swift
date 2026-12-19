@@ -103,45 +103,143 @@ struct OptionListPage<Value: Hashable>: View {
 
 // MARK: - 字体管理
 
+/// 字体管理（参照 legado：书籍字体 + 界面字体；结合 Yuedu：一次导入多个、预览、正在使用的字体删除后回到系统默认）
+/// 导入的字体文件放在同一个字体库里，书籍正文和应用界面都能用。
 struct FontManagerView: View {
+    enum Part: String, CaseIterable, Identifiable {
+        case book, interface
+        var id: String { rawValue }
+        var title: String { self == .book ? "书籍字体" : "界面字体" }
+    }
+
+    /// 系统自带、可以直接用的字体（设备上没有的不显示）
+    struct Preset: Identifiable {
+        let id: String
+        let name: String
+        let latinOnly: Bool
+    }
+
+    static let presetCandidates: [Preset] = [
+        Preset(id: "PingFangSC-Regular", name: "苹方", latinOnly: false),
+        Preset(id: "STSongti-SC-Regular", name: "宋体", latinOnly: false),
+        Preset(id: "STKaitiSC-Regular", name: "楷体", latinOnly: false),
+        Preset(id: "STHeitiSC-Light", name: "黑体", latinOnly: false),
+        Preset(id: "Georgia", name: "Georgia", latinOnly: true),
+        Preset(id: "Palatino-Roman", name: "Palatino", latinOnly: true),
+        Preset(id: "TimesNewRomanPSMT", name: "Times New Roman", latinOnly: true),
+        Preset(id: "Baskerville", name: "Baskerville", latinOnly: true),
+        Preset(id: "AvenirNext-Regular", name: "Avenir Next", latinOnly: true)
+    ]
+
+    static let hiddenPresetsKey = "font.hiddenPresets"
+
     @ObservedObject var settings: ReaderSettings
+    @ObservedObject private var appearance = AppearanceLiveModel.shared
+    @AppStorage(FontManagerView.hiddenPresetsKey) private var hiddenPresetsRaw = ""
+    @State private var part: Part = .book
     @State private var fonts: [ImportedFont] = []
     @State private var pendingDelete: ImportedFont?
     @State private var message: String?
 
+    private var hiddenPresets: Set<String> { Set(hiddenPresetsRaw.split(separator: ",").map(String.init)) }
+    private var presets: [Preset] {
+        Self.presetCandidates.filter { UIFont(name: $0.id, size: 12) != nil && !hiddenPresets.contains($0.id) }
+    }
+
+    /// 界面字体：外观主题里的字体（与「外观主题 › 颜色与字体」是同一个设置）
+    private var interfaceFont: String? {
+        appearance.draft.customization.fontPostScriptName.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    private var currentName: String {
+        let name: String?
+        if part == .book {
+            if let custom = settings.customFontName { name = custom } else { return settings.fontDesign == .system ? "系统默认" : settings.fontDesign.name }
+        } else {
+            name = interfaceFont
+        }
+        guard let name else { return "系统默认" }
+        return Self.presetCandidates.first { $0.id == name }?.name
+            ?? fonts.first { $0.postScriptName == name }?.displayName ?? name
+    }
+
+    private var currentPostScript: String? { part == .book ? settings.customFontName : interfaceFont }
+
     var body: some View {
         MinePage(title: "字体管理") {
-            MinePageSection(title: "正文字体", footer: "选中的字体用于 TXT 正文；EPUB 在关闭「使用书内样式」后也会使用。") {
-                fontRow(title: "系统默认", detail: nil, selected: settings.customFontName == nil && settings.fontDesign == .system) {
-                    settings.customFontName = nil
-                    settings.fontDesign = .system
+            Picker("字体用途", selection: $part) {
+                ForEach(Part.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            previewCard
+
+            MinePageSection(title: part == .book ? "阅读正文使用的字体" : "应用界面使用的字体",
+                            footer: part == .book
+                            ? "用于 TXT 正文；EPUB 在关闭「使用书内样式」后也会使用。"
+                            : "书架、笔记、统计、我的等页面的文字都用这个字体，大小仍随系统字号缩放；回到主页面切换一次标签后生效。") {
+                if part == .book {
+                    optionRow("系统默认", detail: "系统内置", fontName: nil,
+                              selected: settings.customFontName == nil && settings.fontDesign == .system) {
+                        settings.customFontName = nil
+                        settings.fontDesign = .system
+                    }
+                    MinePageDivider()
+                    optionRow("衬线", detail: "系统内置", fontName: nil, design: .serif,
+                              selected: settings.customFontName == nil && settings.fontDesign == .serif) {
+                        settings.customFontName = nil
+                        settings.fontDesign = .serif
+                    }
+                    MinePageDivider()
+                    optionRow("圆体", detail: "系统内置", fontName: nil, design: .rounded,
+                              selected: settings.customFontName == nil && settings.fontDesign == .rounded) {
+                        settings.customFontName = nil
+                        settings.fontDesign = .rounded
+                    }
+                } else {
+                    optionRow("系统默认", detail: "跟随系统", fontName: nil, selected: interfaceFont == nil) {
+                        setInterfaceFont(nil)
+                    }
+                }
+                ForEach(presets) { preset in
+                    MinePageDivider()
+                    optionRow(preset.name, detail: preset.latinOnly ? "系统内置 · 仅英文和数字生效" : "系统内置",
+                              fontName: preset.id, selected: currentPostScript == preset.id,
+                              menu: [PopoverMenuItem(title: "隐藏这个预设字体", icon: "eye.slash") { hidePreset(preset.id) }]) {
+                        select(preset.id)
+                    }
                 }
                 ForEach(fonts) { font in
                     MinePageDivider()
-                    fontRow(title: font.displayName, detail: font.fileName, selected: settings.customFontName == font.postScriptName,
-                            fontName: font.postScriptName) {
-                        settings.customFontName = font.postScriptName
-                    }
-                    .contextMenu {
-                        Button("删除", systemImage: "trash", role: .destructive) { pendingDelete = font }
+                    optionRow(font.displayName, detail: "已导入 · \(font.fileName)", fontName: font.postScriptName,
+                              selected: currentPostScript == font.postScriptName,
+                              menu: [PopoverMenuItem(title: "删除字体", icon: "trash", destructive: true, afterDismiss: true) {
+                                  pendingDelete = font
+                              }]) {
+                        select(font.postScriptName)
                     }
                 }
             }
-            Button {
-                importFont()
-            } label: {
-                Label("导入字体文件（TTF、OTF、TTC）", systemImage: "plus")
-                    .frame(maxWidth: .infinity, minHeight: 50)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(Color.accentColor)
-            .glassPanel(in: RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true)
-            if !fonts.isEmpty {
-                Text("长按字体可以删除。字体文件只保存在本机。")
-                    .font(.themed(.caption))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
+
+            MinePageSection(title: "管理", footer: "支持 TTF、OTF、TTC，可以一次选多个；字体文件只保存在本机，书籍字体和界面字体共用。点字体右侧「…」可以删除导入的字体或隐藏预设字体。") {
+                Button { importFonts() } label: {
+                    Label("导入字体", systemImage: "plus")
+                        .foregroundStyle(Color.accentColor)
+                        .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if !hiddenPresets.isEmpty {
+                    MinePageDivider()
+                    Button { hiddenPresetsRaw = "" } label: {
+                        Label("恢复隐藏的预设字体（\(hiddenPresets.count) 个）", systemImage: "arrow.uturn.backward")
+                            .foregroundStyle(.primary)
+                            .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
         .onAppear { fonts = FontStore.list() }
@@ -153,6 +251,8 @@ struct FontManagerView: View {
                 pendingDelete = nil
             }
             Button("取消", role: .cancel) { pendingDelete = nil }
+        } message: {
+            Text("书籍和界面里正在使用这个字体时会恢复为系统默认。")
         }
         .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("好", role: .cancel) {}
@@ -161,52 +261,128 @@ struct FontManagerView: View {
         }
     }
 
-    private func fontRow(title: String, detail: String?, selected: Bool, fontName: String? = nil,
-                         action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title).foregroundStyle(.primary)
-                    Text("枕上诗书闲处好")
-                        .font(fontName.map { Font.custom($0, size: 15) } ?? .system(size: 15))
-                        .foregroundStyle(.secondary)
-                    if let detail {
-                        Text(detail).font(.themed(.caption2)).foregroundStyle(.tertiary)
-                    }
-                }
+    // MARK: 预览
+
+    private var previewCard: some View {
+        let size = part == .book ? CGFloat(settings.fontSize) : 17
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(part == .book ? "当前书籍字体" : "当前界面字体")
+                    .font(.themed(.footnote))
+                    .foregroundStyle(.secondary)
                 Spacer()
-                if selected {
-                    Image(systemName: "checkmark").font(.themed(.body).weight(.semibold)).foregroundStyle(Color.accentColor)
-                }
+                Text(currentName).font(.themed(.footnote).weight(.semibold))
             }
-            .padding(.vertical, 10)
-            .contentShape(Rectangle())
+            Text("天朗气清，惠风和畅。仰观宇宙之大，俯察品类之盛。")
+                .font(previewFont(currentPostScript, design: part == .book && settings.customFontName == nil ? settings.fontDesign : .system, size: size))
+                .lineSpacing(4)
+            Text("永和九年，岁在癸丑 Aa 123")
+                .font(previewFont(currentPostScript, design: part == .book && settings.customFontName == nil ? settings.fontDesign : .system, size: size * 0.8))
+                .foregroundStyle(.secondary)
         }
-        .buttonStyle(.plain)
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassPanel(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
-    private func importFont() {
-        DocumentPicker.shared.present(types: FontStore.fontTypes, allowsMultiple: false) { urls in
-            guard let url = urls.first else { return }
-            do {
-                if let font = try FontStore.importFont(from: url) {
-                    fonts = FontStore.list()
-                    settings.customFontName = font.postScriptName
-                } else {
-                    message = "这个文件里没有可用的字体"
+    private func previewFont(_ name: String?, design: ReaderFontDesign = .system, size: CGFloat) -> Font {
+        if let name, UIFont(name: name, size: size) != nil { return .custom(name, fixedSize: size) }
+        switch design {
+        case .system: return .system(size: size)
+        case .serif: return .system(size: size, design: .serif)
+        case .rounded: return .system(size: size, design: .rounded)
+        }
+    }
+
+    // MARK: 行
+
+    private func optionRow(_ title: String, detail: String?, fontName: String?, design: ReaderFontDesign = .system,
+                           selected: Bool, menu: [PopoverMenuItem] = [], action: @escaping () -> Void) -> some View {
+        HStack(spacing: 10) {
+            Button(action: action) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(title).foregroundStyle(.primary)
+                        Text("枕上诗书闲处好 Aa")
+                            .font(previewFont(fontName, design: design, size: 15))
+                            .foregroundStyle(.secondary)
+                        if let detail {
+                            Text(detail).font(.themed(.caption2)).foregroundStyle(.tertiary)
+                        }
+                    }
+                    Spacer()
+                    if selected {
+                        Image(systemName: "checkmark").font(.themed(.body).weight(.semibold)).foregroundStyle(Color.accentColor)
+                    }
                 }
-            } catch {
-                message = "导入字体失败：\(error.localizedDescription)"
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if !menu.isEmpty {
+                PopoverMenu(items: menu) {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 30, height: 40)
+                        .contentShape(Rectangle())
+                }
+            }
+        }
+    }
+
+    // MARK: 动作
+
+    private func select(_ postScript: String) {
+        if part == .book {
+            settings.customFontName = postScript
+        } else {
+            setInterfaceFont(postScript)
+        }
+    }
+
+    private func setInterfaceFont(_ name: String?) {
+        appearance.custom { $0.fontPostScriptName = name }
+        appearance.commit()
+    }
+
+    private func hidePreset(_ id: String) {
+        var ids = hiddenPresets
+        ids.insert(id)
+        hiddenPresetsRaw = ids.sorted().joined(separator: ",")
+        if settings.customFontName == id { settings.customFontName = nil }
+        if interfaceFont == id { setInterfaceFont(nil) }
+    }
+
+    private func importFonts() {
+        DocumentPicker.shared.present(types: FontStore.fontTypes, allowsMultiple: true) { urls in
+            guard !urls.isEmpty else { return }
+            var installed: [ImportedFont] = []
+            var failed = 0
+            for url in urls {
+                let access = url.startAccessingSecurityScopedResource()
+                defer { if access { url.stopAccessingSecurityScopedResource() } }
+                if let font = try? FontStore.importFont(from: url) { installed.append(font) } else { failed += 1 }
+            }
+            fonts = FontStore.list()
+            if let first = installed.first, installed.count == 1, failed == 0 {
+                select(first.postScriptName)
+                message = "已导入「\(first.displayName)」并设为\(part.title)"
+            } else if failed == 0 {
+                message = "已导入 \(installed.count) 个字体"
+            } else if installed.isEmpty {
+                message = "无法识别这个字体文件"
+            } else {
+                message = "已导入 \(installed.count) 个字体，\(failed) 个文件无法识别"
             }
         }
     }
 
     private func delete(_ font: ImportedFont) {
-        // 同一个文件里的字体会一起删掉，当前正在用的就退回系统字体
+        // 同一个文件里的字体会一起删掉；书籍或界面正在用的就退回系统字体
         let removed = Set(fonts.filter { $0.fileName == font.fileName }.map(\.postScriptName))
-        if let current = settings.customFontName, removed.contains(current) {
-            settings.customFontName = nil
-        }
+        if let current = settings.customFontName, removed.contains(current) { settings.customFontName = nil }
+        if let current = interfaceFont, removed.contains(current) { setInterfaceFont(nil) }
         FontStore.delete(font)
         fonts = FontStore.list()
     }
@@ -295,9 +471,13 @@ struct ReadAloudSettingsView: View {
                 }
                 .buttonStyle(.plain)
             }
-            MinePageSection(title: "朗读高亮", footer: "正在朗读的段落改用这个颜色的文字显示，翻页和滚动模式都一样。") {
+            MinePageSection(title: "朗读高亮", footer: "文字变色：正在读的段落改用高亮色文字；底色框：在正在读的段落下面铺一层浅浅的高亮色（参照 Yuedu）。翻页和滚动模式都一样。") {
                 Toggle("朗读高亮", isOn: $speech.highlightEnabled).frame(minHeight: 50)
                 if speech.highlightEnabled {
+                    MinePageDivider()
+                    PopoverPickerRow(title: "高亮样式",
+                                     options: ReadAloudController.HighlightStyle.allCases.map { (value: $0, title: $0.title) },
+                                     selection: $speech.highlightStyle)
                     MinePageDivider()
                     ColorPicker("浅色主题高亮色", selection: hexBinding(\.lightHighlightHex), supportsOpacity: false)
                         .frame(minHeight: 50)
@@ -307,27 +487,18 @@ struct ReadAloudSettingsView: View {
                 }
             }
             MinePageSection(title: "定时与屏幕", footer: "默认定时在每次开始朗读时自动开启，朗读面板的「定时停止」可以临时改。屏幕常亮只防止自动锁屏，按电源键锁屏后朗读在后台继续。") {
-                NavigationLink {
-                    OptionListPage(title: "默认定时停止", options: Self.sleepOptions, selection: $speech.defaultSleep)
-                } label: {
-                    valueRow("默认定时停止", sleepTitle)
-                }
-                .buttonStyle(.plain)
+                PopoverPickerRow(title: "默认定时停止",
+                                 options: Self.sleepOptions.map { (value: $0.value, title: $0.title) },
+                                 selection: $speech.defaultSleep)
                 MinePageDivider()
                 Toggle("朗读时保持屏幕常亮", isOn: $speech.wakeLock).frame(minHeight: 50)
             }
             MinePageSection(title: "音频与控制", footer: "开启「与其他应用同时播放」后，朗读和音乐等其他音频一起播放；关闭时朗读独占音频。来电时朗读总会暂停。") {
                 Toggle("与其他应用同时播放", isOn: $speech.mixWithOthers).frame(minHeight: 50)
                 MinePageDivider()
-                NavigationLink {
-                    OptionListPage(title: "上一首 / 下一首",
-                                   options: [(value: false, title: "切换章节", detail: "耳机、锁屏、控制中心的上一首 / 下一首切换章节"),
-                                             (value: true, title: "切换段落", detail: "耳机、锁屏、控制中心的上一首 / 下一首切换段落")],
-                                   selection: $speech.remoteSkipsParagraph)
-                } label: {
-                    valueRow("上一首 / 下一首", speech.remoteSkipsParagraph ? "切换段落" : "切换章节")
-                }
-                .buttonStyle(.plain)
+                PopoverPickerRow(title: "上一首 / 下一首",
+                                 options: [(value: false, title: "切换章节"), (value: true, title: "切换段落")],
+                                 selection: $speech.remoteSkipsParagraph)
             }
             MinePageSection(title: "个人语音", footer: "授权后，你在「设置 › 辅助功能 › 个人语音」里录制的声音会出现在语音列表的「个人语音」分组里（iOS 17 起）。") {
                 HStack {
@@ -541,7 +712,7 @@ struct VoicePickerPage: View {
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 6)
         }
-        .onDisappear { preview.stopSpeaking(at: .immediate) }
+        .onDisappear { ReadAloudController.shared.stopPreview() }
     }
 
     private func row(id: String, title: String) -> some View {
@@ -565,26 +736,54 @@ struct VoicePickerPage: View {
     private func speakSample(_ id: String) {
         // 正在后台听书时不试听，免得打断
         guard !ReadAloudController.shared.isActive else { return }
-        preview.stopSpeaking(at: .immediate)
-        let utterance = AVSpeechUtterance(string: "枕上诗书闲处好，门前风景雨来佳。")
-        utterance.voice = id.isEmpty ? AVSpeechSynthesisVoice(language: "zh-CN") : AVSpeechSynthesisVoice(identifier: id)
-        preview.speak(utterance)
+        ReadAloudController.shared.previewVoice(id, sample: "枕上诗书闲处好，门前风景雨来佳。")
     }
 }
 
 // MARK: - TXT 目录规则
 
-/// 用户保存的 TXT 目录规则（正则），在阅读页「目录规则」里和内置规则一起出现
+/// 用户保存的 TXT 目录规则（正则），在阅读页「目录规则」里和内置规则一起出现；
+/// 启用的规则也参加导入时的自动识别（参照 Yuedu：哪条规则找到的章节最多就用哪条）。
 struct SavedTOCRule: Codable, Identifiable, Hashable {
     var id = UUID()
     var name: String
     var pattern: String
+    var example: String = ""
+    var isEnabled = true
+
+    init(id: UUID = UUID(), name: String, pattern: String, example: String = "", isEnabled: Bool = true) {
+        self.id = id
+        self.name = name
+        self.pattern = pattern
+        self.example = example
+        self.isEnabled = isEnabled
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, name, pattern, example, isEnabled }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        pattern = try c.decodeIfPresent(String.self, forKey: .pattern) ?? ""
+        example = try c.decodeIfPresent(String.self, forKey: .example) ?? ""
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+    }
+}
+
+/// legado 导出的 TXT 目录规则格式（name / rule / example / enable / serialNumber）
+private struct LegadoTOCRule: Codable {
+    var name: String?
+    var rule: String?
+    var example: String?
+    var enable: Bool?
+    var serialNumber: Int?
 }
 
 @MainActor
 final class TOCRuleStore: ObservableObject {
     static let shared = TOCRuleStore()
-    private static let key = "toc.savedRules"
+    nonisolated static let key = "toc.savedRules"
 
     @Published private(set) var rules: [SavedTOCRule]
 
@@ -595,6 +794,13 @@ final class TOCRuleStore: ObservableObject {
         } else {
             rules = []
         }
+    }
+
+    /// 自动识别要参加比较的自定义规则（导入可能在后台线程，直接读存储）
+    nonisolated static func enabledPatterns() -> [String] {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let decoded = try? JSONDecoder().decode([SavedTOCRule].self, from: data) else { return [] }
+        return decoded.filter { $0.isEnabled && TXTChapterParser.isValid($0.pattern) }.map(\.pattern)
     }
 
     func upsert(_ rule: SavedTOCRule) {
@@ -611,6 +817,65 @@ final class TOCRuleStore: ObservableObject {
         save()
     }
 
+    func setEnabled(_ enabled: Bool, for id: UUID) {
+        guard let index = rules.firstIndex(where: { $0.id == id }) else { return }
+        rules[index].isEnabled = enabled
+        save()
+    }
+
+    func move(_ id: UUID, by offset: Int) {
+        guard let index = rules.firstIndex(where: { $0.id == id }) else { return }
+        let target = index + offset
+        guard rules.indices.contains(target) else { return }
+        rules.swapAt(index, target)
+        save()
+    }
+
+    /// 导入：本软件导出的规则，或 legado 的 TXT 目录规则 JSON（数组或单条）；返回导入条数
+    func importRules(from data: Data) -> Int {
+        var incoming: [SavedTOCRule] = []
+        if let ours = try? JSONDecoder().decode([SavedTOCRule].self, from: data), ours.contains(where: { !$0.pattern.isEmpty }) {
+            incoming = ours
+        } else if let legado = try? JSONDecoder().decode([LegadoTOCRule].self, from: data) {
+            incoming = legado.sorted { ($0.serialNumber ?? 0) < ($1.serialNumber ?? 0) }.compactMap(Self.convert)
+        } else if let single = try? JSONDecoder().decode(LegadoTOCRule.self, from: data), let rule = Self.convert(single) {
+            incoming = [rule]
+        }
+        var added = 0
+        for rule in incoming where TXTChapterParser.isValid(rule.pattern) {
+            guard !rules.contains(where: { $0.pattern == rule.pattern }) else { continue }
+            var copy = rule
+            copy.id = UUID()
+            if copy.name.trimmingCharacters(in: .whitespaces).isEmpty { copy.name = "导入的规则" }
+            rules.append(copy)
+            added += 1
+        }
+        if added > 0 { save() }
+        return added
+    }
+
+    private static func convert(_ rule: LegadoTOCRule) -> SavedTOCRule? {
+        guard let pattern = rule.rule, !pattern.isEmpty else { return nil }
+        return SavedTOCRule(name: rule.name ?? "", pattern: pattern, example: rule.example ?? "", isEnabled: rule.enable ?? true)
+    }
+
+    /// 导出为 legado 兼容的 JSON（legado 和本软件都能导入）
+    func exportFile() -> URL? {
+        let items = rules.enumerated().map { index, rule in
+            LegadoTOCRule(name: rule.name, rule: rule.pattern, example: rule.example, enable: rule.isEnabled, serialNumber: index)
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(items) else { return nil }
+        let url = FileManager.default.temporaryDirectory.appending(path: "TXT目录规则.json")
+        do {
+            try data.write(to: url, options: .atomic)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
     private func save() {
         if let data = try? JSONEncoder().encode(rules) {
             UserDefaults.standard.set(data, forKey: Self.key)
@@ -621,21 +886,39 @@ final class TOCRuleStore: ObservableObject {
 struct TOCRulesView: View {
     @ObservedObject private var store = TOCRuleStore.shared
     @State private var editing: SavedTOCRule?
+    @State private var deleting: SavedTOCRule?
+    @State private var exportURL: URL?
+    @State private var message: String?
 
     var body: some View {
         MinePage(title: "TXT 目录规则") {
-            MinePageSection(title: "我的规则", footer: store.rules.isEmpty ? "还没有自己的规则。新建后，在阅读页的「目录规则」里就能选用。" : "长按规则可以编辑或删除。") {
+            MinePageSection(title: "自动识别",
+                            footer: "导入 TXT 时，内置识别和下面启用的「我的规则」一起比较，哪条找到的章节最多就用哪条；都找不到时按长度分段。分错时可以在阅读页目录里换一条规则重新分章，阅读位置和书签会保留。") {
+                HStack {
+                    Text("参与自动识别的我的规则")
+                    Spacer()
+                    Text("\(store.rules.filter(\.isEnabled).count) 条").foregroundStyle(.secondary)
+                }
+                .frame(minHeight: 50)
+            }
+            MinePageSection(title: "我的规则",
+                            footer: store.rules.isEmpty ? "还没有自己的规则。新建或导入后，在阅读页的「目录规则」里就能选用。" : "点规则编辑并测试；右侧开关控制是否参与自动识别；「…」里可以复制、调整顺序或删除。") {
                 ForEach(Array(store.rules.enumerated()), id: \.element.id) { index, rule in
                     if index > 0 { MinePageDivider() }
-                    Button {
-                        editing = rule
-                    } label: {
-                        ruleRow(rule.name, rule.pattern, monospaced: true)
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu {
-                        Button("编辑", systemImage: "pencil") { editing = rule }
-                        Button("删除", systemImage: "trash", role: .destructive) { store.delete(rule.id) }
+                    HStack(spacing: 10) {
+                        Button { editing = rule } label: {
+                            ruleRow(rule.name, rule.example.isEmpty ? rule.pattern : rule.example, monospaced: rule.example.isEmpty)
+                        }
+                        .buttonStyle(.plain)
+                        Toggle("", isOn: Binding(get: { rule.isEnabled }, set: { store.setEnabled($0, for: rule.id) }))
+                            .labelsHidden()
+                        PopoverMenu(items: menu(for: rule, index: index)) {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 30, height: 40)
+                                .contentShape(Rectangle())
+                        }
                     }
                 }
                 if !store.rules.isEmpty { MinePageDivider() }
@@ -649,23 +932,81 @@ struct TOCRulesView: View {
                 }
                 .buttonStyle(.plain)
             }
-            MinePageSection(title: "内置规则", footer: "导入 TXT 时会自动识别章节；分错时在阅读页目录里换一条规则重新分章。") {
+            MinePageSection(title: "内置规则", footer: "内置规则不能修改；点「…」可以复制成自己的规则再改。") {
                 ForEach(Array(TXTChapterParser.tocRules.enumerated()), id: \.element.id) { index, rule in
                     if index > 0 { MinePageDivider() }
-                    ruleRow(rule.name, rule.example, monospaced: false)
+                    HStack(spacing: 10) {
+                        ruleRow(rule.name, rule.example, monospaced: false)
+                        PopoverMenu(items: [
+                            PopoverMenuItem(title: "复制为我的规则", icon: "plus.square.on.square", afterDismiss: true) {
+                                editing = SavedTOCRule(name: rule.name + " 副本", pattern: rule.pattern, example: rule.example)
+                            }
+                        ]) {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 30, height: 40)
+                                .contentShape(Rectangle())
+                        }
+                    }
+                }
+            }
+            MinePageSection(title: "导入与导出", footer: "可以导入 legado 导出的 TXT 目录规则 JSON；导出的文件 legado 也能导入。") {
+                actionRow("从文件导入", icon: "square.and.arrow.down") { importFile() }
+                MinePageDivider()
+                actionRow("从剪贴板导入", icon: "doc.on.clipboard") { importClipboard() }
+                if !store.rules.isEmpty {
+                    MinePageDivider()
+                    actionRow("导出我的规则", icon: "square.and.arrow.up") {
+                        if let url = store.exportFile() { exportURL = url } else { message = "导出失败" }
+                    }
                 }
             }
         }
         .sheet(item: $editing) { rule in
             TOCRuleEditor(rule: rule) { store.upsert($0) }
-                .presentationDetents([.medium, .large])
+                .presentationDetents([.large])
                 .glassSheetBackground()
         }
+        .sheet(isPresented: Binding(get: { exportURL != nil }, set: { if !$0 { exportURL = nil } })) {
+            if let exportURL { ActivitySheet(items: [exportURL]) }
+        }
+        .confirmationDialog("删除规则「\(deleting?.name ?? "")」？",
+                            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                            titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                if let rule = deleting { store.delete(rule.id) }
+                deleting = nil
+            }
+            Button("取消", role: .cancel) { deleting = nil }
+        }
+        .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(message ?? "")
+        }
+    }
+
+    private func menu(for rule: SavedTOCRule, index: Int) -> [PopoverMenuItem] {
+        var items = [
+            PopoverMenuItem(title: "编辑", icon: "pencil", afterDismiss: true) { editing = rule },
+            PopoverMenuItem(title: "复制", icon: "plus.square.on.square", afterDismiss: true) {
+                editing = SavedTOCRule(name: rule.name + " 副本", pattern: rule.pattern, example: rule.example)
+            }
+        ]
+        if index > 0 {
+            items.append(PopoverMenuItem(title: "上移", icon: "arrow.up") { store.move(rule.id, by: -1) })
+        }
+        if index < store.rules.count - 1 {
+            items.append(PopoverMenuItem(title: "下移", icon: "arrow.down") { store.move(rule.id, by: 1) })
+        }
+        items.append(PopoverMenuItem(title: "删除", icon: "trash", destructive: true, afterDismiss: true) { deleting = rule })
+        return items
     }
 
     private func ruleRow(_ title: String, _ detail: String, monospaced: Bool) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(title).foregroundStyle(.primary)
+            Text(title.isEmpty ? "未命名规则" : title).foregroundStyle(.primary)
             Text(detail)
                 .font(monospaced ? .system(.caption, design: .monospaced) : .caption)
                 .foregroundStyle(.secondary)
@@ -674,6 +1015,41 @@ struct TOCRulesView: View {
         .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
         .padding(.vertical, 6)
         .contentShape(Rectangle())
+    }
+
+    private func actionRow(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func importFile() {
+        DocumentPicker.shared.present(types: [.json, .plainText, .text], allowsMultiple: false) { urls in
+            guard let url = urls.first else { return }
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: url) else {
+                message = "无法读取这个文件"
+                return
+            }
+            report(store.importRules(from: data))
+        }
+    }
+
+    private func importClipboard() {
+        guard let text = UIPasteboard.general.string, let data = text.data(using: .utf8) else {
+            message = "剪贴板里没有文字"
+            return
+        }
+        report(store.importRules(from: data))
+    }
+
+    private func report(_ count: Int) {
+        message = count > 0 ? "已导入 \(count) 条目录规则" : "没有可导入的新规则（可能已存在，或不是目录规则 JSON）"
     }
 }
 
@@ -684,8 +1060,13 @@ struct TOCRuleEditor: View {
     @State private var sample = "第一章 风起\n正文第一段……\n第二章 云涌"
 
     private var isValid: Bool { TXTChapterParser.isValid(rule.pattern) }
+    private var matchCount: Int {
+        guard isValid else { return 0 }
+        return TXTChapterParser.count(sample, pattern: rule.pattern)
+    }
+
     private var matches: [String] {
-        guard isValid, let regex = try? NSRegularExpression(pattern: rule.pattern, options: [.anchorsMatchLines]) else { return [] }
+        guard isValid, let regex = try? NSRegularExpression(pattern: "^(?:" + rule.pattern + ")", options: [.anchorsMatchLines]) else { return [] }
         let text = sample as NSString
         return regex.matches(in: sample, range: NSRange(location: 0, length: text.length)).prefix(20).map {
             text.substring(with: $0.range).trimmingCharacters(in: TXTChapterParser.trimSet)
@@ -711,6 +1092,14 @@ struct TOCRuleEditor: View {
                 } footer: {
                     Text("按行匹配，匹配到的那一行就是章节标题。")
                 }
+                Section {
+                    TextField("示例，例如 第一话 标题", text: $rule.example)
+                    Toggle("参与自动识别", isOn: $rule.isEnabled)
+                } header: {
+                    Text("说明")
+                } footer: {
+                    Text("示例会显示在规则列表里，方便辨认。开启「参与自动识别」后，导入 TXT 时这条规则会和内置识别一起比较。")
+                }
                 Section("试一试") {
                     TextField("粘贴几行正文", text: $sample, axis: .vertical)
                         .lineLimit(3...8)
@@ -718,6 +1107,8 @@ struct TOCRuleEditor: View {
                         if matches.isEmpty {
                             Text("没有匹配到标题").foregroundStyle(.secondary)
                         } else {
+                            Text("匹配 \(matchCount) 条\(matchCount > matches.count ? "（显示前 \(matches.count) 条）" : "")")
+                                .font(.footnote.weight(.semibold))
                             ForEach(Array(matches.enumerated()), id: \.offset) { _, title in
                                 Label(title, systemImage: "list.bullet").foregroundStyle(.secondary)
                             }
@@ -866,21 +1257,9 @@ struct OtherSettingsView: View {
     var body: some View {
         MinePage(title: "其他设置") {
             MinePageSection(title: "启动", footer: "开启后，打开 App 时直接回到上次读的那本书。") {
-                NavigationLink {
-                    OptionListPage(title: "启动页面", options: LaunchPreferences.tabOptions, selection: $launchTab)
-                } label: {
-                    HStack {
-                        Text("启动页面").foregroundStyle(.primary)
-                        Spacer()
-                        Text(LaunchPreferences.tabTitle(launchTab)).foregroundStyle(.secondary)
-                        Image(systemName: "chevron.right")
-                            .font(.themed(.caption).weight(.medium))
-                            .foregroundStyle(Color.secondary.opacity(0.65))
-                    }
-                    .frame(minHeight: 50)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                PopoverPickerRow(title: "启动页面",
+                                 options: LaunchPreferences.tabOptions.map { (value: $0.value, title: $0.title) },
+                                 selection: $launchTab)
                 MinePageDivider()
                 Toggle("启动时继续阅读", isOn: $resumeLastBook).frame(minHeight: 50)
             }

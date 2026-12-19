@@ -126,7 +126,6 @@ struct AppearanceSettingsView: View {
     @ObservedObject private var model = AppearanceLiveModel.shared
     @EnvironmentObject private var readerSettings: ReaderSettings
     @Environment(\.colorScheme) private var colorScheme
-    @State private var showImportOptions = false
     @State private var confirmReset = false
 
     private var settings: ThemeCustomization { model.settings }
@@ -167,8 +166,12 @@ struct AppearanceSettingsView: View {
                 Button { model.copyShareCode() } label: { AppearanceRowLabel(title: "复制分享码", icon: "doc.on.doc") }
                     .buttonStyle(.plain)
                 // 不用 Menu：iOS 26 的菜单会把卡片「拎起来」变形，滚动时卡片错位、叠在别的卡片上
-                Button { showImportOptions = true } label: { AppearanceRowLabel(title: "导入主题", icon: "square.and.arrow.down") }
-                    .buttonStyle(.plain)
+                PopoverMenu(items: [
+                    PopoverMenuItem(title: "从文件导入", icon: "folder", afterDismiss: true) { importFile() },
+                    PopoverMenuItem(title: "从剪贴板导入分享码", icon: "doc.on.clipboard") {
+                        model.importShareCode(UIPasteboard.general.string)
+                    }
+                ]) { AppearanceRowLabel(title: "导入主题", icon: "square.and.arrow.down") }
                 Button { confirmReset = true } label: { AppearanceRowLabel(title: "重置为默认", icon: "arrow.counterclockwise") }
                     .buttonStyle(.plain)
             }
@@ -180,11 +183,6 @@ struct AppearanceSettingsView: View {
             }
         }
         .onAppear { model.message = nil }
-        .confirmationDialog("导入主题", isPresented: $showImportOptions, titleVisibility: .hidden) {
-            Button("从文件导入") { importFile() }
-            Button("从剪贴板导入分享码") { model.importShareCode(UIPasteboard.general.string) }
-            Button("取消", role: .cancel) {}
-        }
         .confirmationDialog("恢复为默认外观？", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("重置为默认", role: .destructive) { model.resetToDefault() }
             Button("取消", role: .cancel) {}
@@ -424,45 +422,24 @@ struct AppearancePickerRow<Value: Hashable>: View {
         options.first(where: { $0.0 == selection })?.1 ?? ""
     }
 
-    // 两三个选项：卡片里直接用分段控件，一点就切换、立即预览；
-    // 选项多：进入单选列表页（都不用弹出菜单：iOS 26 菜单会把卡片拎起变形，滚动时错位乱跳）
+    // 点一下从这一行旁边弹出选项卡片（锚定弹窗，不用 Menu：iOS 26 的 Menu 会把卡片拎起变形，滚动时错位乱跳）
     var body: some View {
-        if options.count <= 3 {
-            AppearanceCard {
-                HStack(spacing: 10) {
-                    Text(title).foregroundStyle(.primary).lineLimit(1)
-                    Spacer(minLength: 8)
-                    Picker(title, selection: $selection) {
-                        ForEach(options.indices, id: \.self) { index in
-                            Text(options[index].1).tag(options[index].0)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
-                }
+        PopoverMenu(items: options.indices.map { index in
+            PopoverMenuItem(title: options[index].1, checked: options[index].0 == selection) {
+                selection = options[index].0
             }
-        } else {
-            listLink
-        }
-    }
-
-    private var listLink: some View {
-        NavigationLink {
-            AppearanceChoicePage(title: title, options: options, selection: $selection)
-        } label: {
+        }) {
             AppearanceCard {
                 HStack(spacing: 6) {
                     Text(title).foregroundStyle(.primary)
                     Spacer(minLength: 8)
                     Text(currentTitle).foregroundStyle(.secondary).lineLimit(1)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.tertiary)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.tint)
                 }
             }
         }
-        .buttonStyle(.plain)
     }
 }
 
@@ -529,12 +506,22 @@ struct AppearanceImageButton: View {
     let onChange: (String?) -> Void
     @State private var photoItem: PhotosPickerItem?
     @State private var failure: String?
-    @State private var showOptions = false
     @State private var showPhotos = false
 
-    // 不用 Menu：iOS 26 菜单会把按钮拎起变形，关闭后按钮会错位、跟着滚动乱跳
+    private var menuItems: [PopoverMenuItem] {
+        var items = [
+            PopoverMenuItem(title: "从相册导入", icon: "photo.on.rectangle", afterDismiss: true) { showPhotos = true },
+            PopoverMenuItem(title: "从文件导入", icon: "folder", afterDismiss: true) { pickFile() }
+        ]
+        if imageID != nil {
+            items.append(PopoverMenuItem(title: "移除", icon: "trash", destructive: true) { onChange(nil) })
+        }
+        return items
+    }
+
+    // 锚定弹窗：按钮留在原位，弹窗在按钮上方或下方，不会盖住按钮，也不会错位
     var body: some View {
-        Button { showOptions = true } label: {
+        PopoverMenu(items: menuItems) {
             HStack(spacing: 3) {
                 Text(title)
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
@@ -545,15 +532,6 @@ struct AppearanceImageButton: View {
             .frame(height: 28)
             .background(Color.accentColor.opacity(0.12), in: Capsule())
             .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .confirmationDialog(title, isPresented: $showOptions, titleVisibility: .hidden) {
-            Button("从相册导入") { showPhotos = true }
-            Button("从文件导入") { pickFile() }
-            if imageID != nil {
-                Button("移除图片", role: .destructive) { onChange(nil) }
-            }
-            Button("取消", role: .cancel) {}
         }
         .photosPicker(isPresented: $showPhotos, selection: $photoItem, matching: .images)
         .onChange(of: photoItem) { _, item in

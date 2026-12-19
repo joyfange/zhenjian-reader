@@ -10,11 +10,9 @@ struct ReaderThemeSection: View {
 
     @State private var editor: ReaderThemeEditorTarget?
     @State private var showManager = false
-    @State private var showImageOptions = false
     @State private var showPhotos = false
     @State private var photoItem: PhotosPickerItem?
     @State private var deleting: ReaderTheme?
-    @State private var actionTheme: ReaderTheme?
     @State private var showSaveAs = false
     @State private var saveAsName = ""
     @State private var message: String?
@@ -40,11 +38,6 @@ struct ReaderThemeSection: View {
         .sheet(isPresented: $showManager) {
             ReaderThemeManagerView(settings: settings, systemDark: systemDark)
         }
-        .confirmationDialog("背景图片", isPresented: $showImageOptions, titleVisibility: .hidden) {
-            Button("从相册选择") { showPhotos = true }
-            Button("从文件选择") { pickImageFile() }
-            Button("取消", role: .cancel) {}
-        }
         .photosPicker(isPresented: $showPhotos, selection: $photoItem, matching: .images)
         .onChange(of: photoItem) { _, item in
             guard let item else { return }
@@ -56,20 +49,6 @@ struct ReaderThemeSection: View {
                 }
                 photoItem = nil
             }
-        }
-        .confirmationDialog(actionTheme?.name ?? "", isPresented: Binding(get: { actionTheme != nil }, set: { if !$0 { actionTheme = nil } }),
-                            titleVisibility: .visible, presenting: actionTheme) { theme in
-            Button("编辑颜色和背景图") {
-                editor = ReaderThemeEditorTarget(themeID: theme.id, dark: theme.isDark)
-            }
-            if theme != current {
-                Button("隐藏") { settings.updateThemes { ReaderThemeLibrary.setHidden(theme.id, true) } }
-            }
-            Button("删除", role: .destructive) {
-                // 等这个选项框收起后再弹删除确认
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { deleting = theme }
-            }
-            Button("取消", role: .cancel) {}
         }
         .confirmationDialog("删除主题？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             titleVisibility: .visible) {
@@ -109,7 +88,7 @@ struct ReaderThemeSection: View {
                                           settings.select(theme)
                                       }
                                   },
-                                  onLongPress: { actionTheme = theme })
+                                  menuItems: swatchMenu(theme))
             }
             Button {
                 editor = ReaderThemeEditorTarget(themeID: nil, dark: dark)
@@ -128,6 +107,24 @@ struct ReaderThemeSection: View {
         }
     }
 
+    private func swatchMenu(_ theme: ReaderTheme) -> [PopoverMenuItem] {
+        var items = [PopoverMenuItem(title: "编辑颜色和背景图", icon: "slider.horizontal.3", afterDismiss: true) {
+            editor = ReaderThemeEditorTarget(themeID: theme.id, dark: theme.isDark)
+        }]
+        if theme != current {
+            items.append(PopoverMenuItem(title: "隐藏", icon: "eye.slash") {
+                settings.updateThemes { ReaderThemeLibrary.setHidden(theme.id, true) }
+            })
+        }
+        items.append(PopoverMenuItem(title: "删除", icon: "trash", destructive: true, afterDismiss: true) { deleting = theme })
+        return items
+    }
+
+    private var imageMenu: [PopoverMenuItem] {
+        [PopoverMenuItem(title: "从相册选择", icon: "photo.on.rectangle", afterDismiss: true) { showPhotos = true },
+         PopoverMenuItem(title: "从文件选择", icon: "folder", afterDismiss: true) { pickImageFile() }]
+    }
+
     // MARK: 背景设置
 
     private var backgroundCard: some View {
@@ -137,12 +134,11 @@ struct ReaderThemeSection: View {
             Toggle("使用背景图", isOn: Binding(
                 get: { ReaderThemeLibrary.usesImage(current.id) && imageName != nil },
                 set: { on in
-                    if on, imageName == nil { showImageOptions = true } else { modifyCurrent { $0.usesImage = on } }
+                    if on, imageName == nil { showPhotos = true } else { modifyCurrent { $0.usesImage = on } }
                 }))
-            Button { showImageOptions = true } label: {
+            PopoverMenu(items: imageMenu) {
                 rowLabel(imageName == nil ? "选择背景图片" : "更换背景图片", icon: "photo")
             }
-            .buttonStyle(.plain)
             if imageName != nil {
                 Button(role: .destructive) {
                     modifyCurrent { $0.imageName = nil; $0.usesImage = false }
@@ -374,7 +370,9 @@ struct ReaderThemeSwatch: View {
     let palette: ReaderPalette
     let selected: Bool
     let action: () -> Void
-    var onLongPress: (() -> Void)? = nil
+    /// 长按弹出的选项（锚定在色块旁边的弹窗，不用 contextMenu，避免整块卡片被拎起出现玻璃框）
+    var menuItems: [PopoverMenuItem] = []
+    @State private var showMenu = false
 
     var body: some View {
         VStack(spacing: 5) {
@@ -392,13 +390,14 @@ struct ReaderThemeSwatch: View {
         .contentShape(Rectangle())
         .onTapGesture(perform: action)
         .onLongPressGesture(minimumDuration: 0.45) {
-            guard let onLongPress else { return }
+            guard !menuItems.isEmpty else { return }
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            onLongPress()
+            showMenu = true
         }
+        .popoverMenu(isPresented: $showMenu, items: menuItems)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction(named: "更多操作") { onLongPress?() }
+        .accessibilityAction(named: "更多操作") { if !menuItems.isEmpty { showMenu = true } }
     }
 }
 
@@ -454,7 +453,6 @@ struct ReaderThemeEditorView: View {
     @State private var originalImage: String?
     /// 编辑期间新存的图片；取消时删掉
     @State private var createdImages: Set<String> = []
-    @State private var showImageOptions = false
     @State private var showPhotos = false
     @State private var photoItem: PhotosPickerItem?
     @State private var message: String?
@@ -504,14 +502,16 @@ struct ReaderThemeEditorView: View {
                     SettingsCard(title: "背景图片") {
                         Toggle("使用背景图", isOn: Binding(
                             get: { usesImage && imageName != nil },
-                            set: { on in if on, imageName == nil { showImageOptions = true } else { usesImage = on } }))
-                        Button { showImageOptions = true } label: {
+                            set: { on in if on, imageName == nil { showPhotos = true } else { usesImage = on } }))
+                        PopoverMenu(items: [
+                            PopoverMenuItem(title: "从相册选择", icon: "photo.on.rectangle", afterDismiss: true) { showPhotos = true },
+                            PopoverMenuItem(title: "从文件选择", icon: "folder", afterDismiss: true) { pickImageFile() }
+                        ]) {
                             Label(imageName == nil ? "选择背景图" : "更换背景图", systemImage: "photo")
+                                .foregroundStyle(.tint)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.tint)
                         if imageName != nil {
                             Button(role: .destructive) {
                                 imageName = nil
@@ -547,11 +547,6 @@ struct ReaderThemeEditorView: View {
         }
         .interactiveDismissDisabled()
         .onAppear(perform: load)
-        .confirmationDialog("背景图片", isPresented: $showImageOptions, titleVisibility: .hidden) {
-            Button("从相册选择") { showPhotos = true }
-            Button("从文件选择") { pickImageFile() }
-            Button("取消", role: .cancel) {}
-        }
         .photosPicker(isPresented: $showPhotos, selection: $photoItem, matching: .images)
         .onChange(of: photoItem) { _, item in
             guard let item else { return }

@@ -40,6 +40,19 @@ final class ReadAloudController: NSObject, ObservableObject {
         static let skipPromotions = "tts.skipPromotions"
         static let blockWords = "tts.blockWords"
         static let pronunciations = "tts.pronunciations"
+        static let highlightStyle = "tts.highlightStyle"
+    }
+
+    /// 朗读高亮样式（参照 Yuedu 的朗读底色框）
+    enum HighlightStyle: Int, CaseIterable {
+        case text, box, both
+        var title: String {
+            switch self {
+            case .text: return "文字变色"
+            case .box: return "底色框"
+            case .both: return "文字变色 + 底色框"
+            }
+        }
     }
 
     /// 读音修正：把读错的字词换成正确读法再读（参照 legado）
@@ -66,6 +79,9 @@ final class ReadAloudController: NSObject, ObservableObject {
     @Published var highlightEnabled: Bool { didSet { save(highlightEnabled, Keys.highlight); vm?.speechStyleChanged() } }
     @Published var lightHighlightHex: String { didSet { save(lightHighlightHex, Keys.lightColor); vm?.speechStyleChanged() } }
     @Published var darkHighlightHex: String { didSet { save(darkHighlightHex, Keys.darkColor); vm?.speechStyleChanged() } }
+    @Published var highlightStyle: HighlightStyle {
+        didSet { save(highlightStyle.rawValue, Keys.highlightStyle); vm?.speechStyleChanged() }
+    }
     @Published var wakeLock: Bool { didSet { save(wakeLock, Keys.wakeLock); applyIdleTimer() } }
     @Published var dialogueEnabled: Bool { didSet { save(dialogueEnabled, Keys.dialogue); restartCurrentSegment() } }
     @Published var dialogueVoiceID: String { didSet { save(dialogueVoiceID, Keys.dialogueVoice); restartCurrentSegment() } }
@@ -144,6 +160,7 @@ final class ReadAloudController: NSObject, ObservableObject {
         paragraphPause = defaults.object(forKey: Keys.pause) as? Double ?? 0.25
         continuesChapters = defaults.object(forKey: Keys.continues) as? Bool ?? true
         followsPage = defaults.object(forKey: Keys.followPage) as? Bool ?? true
+        highlightStyle = HighlightStyle(rawValue: defaults.integer(forKey: Keys.highlightStyle)) ?? .text
         let storedNarratorPitch = defaults.double(forKey: Keys.pitch)
         pitch = storedNarratorPitch > 0 ? min(max(storedNarratorPitch, 0.5), 2.0) : 1.0
         mixWithOthers = defaults.object(forKey: Keys.mix) as? Bool ?? false
@@ -192,6 +209,17 @@ final class ReadAloudController: NSObject, ObservableObject {
         let hex = dark ? darkHighlightHex : lightHighlightHex
         return UIColor(readAloudHex: hex)
             ?? UIColor(readAloudHex: dark ? Self.defaultDarkHighlight : Self.defaultLightHighlight)
+    }
+
+    /// 文字变色用的颜色（样式含「文字变色」时）
+    func textHighlightColor(dark: Bool) -> UIColor? {
+        highlightStyle == .box ? nil : highlightColor(dark: dark)
+    }
+
+    /// 底色框用的颜色（样式含「底色框」时，半透明）
+    func boxHighlightColor(dark: Bool) -> UIColor? {
+        guard highlightStyle != .text, let color = highlightColor(dark: dark) else { return nil }
+        return color.withAlphaComponent(dark ? 0.28 : 0.18)
     }
 
     // MARK: 语音列表
@@ -582,6 +610,10 @@ final class ReadAloudController: NSObject, ObservableObject {
     func previewVoice(_ id: String? = nil, sample: String = "你好，这是朗读试听。选一本喜欢的书，开始聆听吧。") {
         guard !isActive else { return }
         previewSynthesizer.stopSpeaking(at: .immediate)
+        // 没激活播放会话时，静音开关打开就听不到声音（看起来像「点了没反应」）
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        try? session.setActive(true)
         let utterance = AVSpeechUtterance(string: sample)
         utterance.voice = voice(for: id ?? voiceID)
         let base = Double(AVSpeechUtteranceDefaultSpeechRate)
@@ -592,7 +624,9 @@ final class ReadAloudController: NSObject, ObservableObject {
     }
 
     func stopPreview() {
+        guard previewSynthesizer.isSpeaking else { return }
         previewSynthesizer.stopSpeaking(at: .immediate)
+        if !isActive { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
     }
 
     /// 朗读设置恢复默认（屏蔽词、读音修正保留）
@@ -601,6 +635,7 @@ final class ReadAloudController: NSObject, ObservableObject {
         voiceID = ""
         pitch = 1.0
         highlightEnabled = true
+        highlightStyle = .text
         lightHighlightHex = Self.defaultLightHighlight
         darkHighlightHex = Self.defaultDarkHighlight
         wakeLock = false

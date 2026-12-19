@@ -320,57 +320,65 @@ struct ReplaceRulesView: View {
     @State private var message: String?
     @State private var exportURL: URL?
 
+    @State private var deleting: ReplaceRule?
+
+    // 玻璃界面：和「我的」里其他设置页一样的分组卡片
     var body: some View {
-        List {
-            Section {
-                Toggle("启用替换净化", isOn: $store.isEnabled)
-            } footer: {
-                Text("规则按顺序作用于正文（可选章节名），支持正则，可导入 legado 导出的替换规则 JSON。")
+        let rules = store.sortedRules
+        MinePage(title: "替换净化") {
+            MinePageSection(title: nil, footer: "规则按顺序作用于正文（可选章节名），支持正则，可导入 legado 导出的替换规则 JSON。") {
+                Toggle("启用替换净化", isOn: $store.isEnabled).frame(minHeight: 50)
             }
-            Section("规则") {
-                if store.rules.isEmpty {
-                    Text("还没有规则").foregroundStyle(.secondary)
+            MinePageSection(title: rules.isEmpty ? "规则" : "规则（\(rules.filter(\.isEnabled).count)/\(rules.count) 条启用）",
+                            footer: rules.isEmpty ? nil : "点规则编辑；点右侧「…」可以上移、下移或删除。") {
+                if rules.isEmpty {
+                    Text("还没有规则").foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
                 }
-                ForEach(store.sortedRules) { rule in
-                    HStack(spacing: 12) {
+                ForEach(Array(rules.enumerated()), id: \.element.id) { index, rule in
+                    if index > 0 { MinePageDivider() }
+                    HStack(spacing: 10) {
                         Button {
                             editing = rule
                         } label: {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(rule.displayName).lineLimit(1)
+                                Text(rule.displayName).foregroundStyle(.primary).lineLimit(1)
                                 Text(summary(rule))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         Toggle("", isOn: Binding(get: { rule.isEnabled },
                                                  set: { store.setEnabled($0, for: rule.id) }))
                             .labelsHidden()
+                        PopoverMenu(items: rowMenu(rule, index: index, count: rules.count)) {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 30, height: 40)
+                                .contentShape(Rectangle())
+                        }
                     }
                 }
-                .onDelete { store.delete(at: $0) }
-                .onMove { store.move(from: $0, to: $1) }
-            }
-            .disabled(!store.isEnabled)
-        }
-        .scrollContentBackground(.hidden)
-        .navigationTitle("替换净化")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button { editing = newRule() } label: { Label("新建规则", systemImage: "plus") }
-                    Button { importFile() } label: { Label("从文件导入", systemImage: "square.and.arrow.down") }
-                    Button { importClipboard() } label: { Label("从剪贴板导入", systemImage: "doc.on.clipboard") }
-                    Button { exportURL = store.exportFile() } label: { Label("导出全部", systemImage: "square.and.arrow.up") }
-                    EditButton()
-                } label: {
-                    Image(systemName: "ellipsis.circle")
+                .opacity(store.isEnabled ? 1 : 0.5)
+                MinePageDivider()
+                Button { editing = newRule() } label: {
+                    Label("新建规则", systemImage: "plus")
+                        .foregroundStyle(Color.accentColor)
+                        .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+            }
+            MinePageSection(title: "导入与导出") {
+                actionRow("从文件导入", icon: "square.and.arrow.down") { importFile() }
+                MinePageDivider()
+                actionRow("从剪贴板导入", icon: "doc.on.clipboard") { importClipboard() }
+                MinePageDivider()
+                actionRow("导出全部规则", icon: "square.and.arrow.up") { exportURL = store.exportFile() }
             }
         }
         .sheet(item: $editing) { rule in
@@ -380,11 +388,48 @@ struct ReplaceRulesView: View {
         .sheet(isPresented: Binding(get: { exportURL != nil }, set: { if !$0 { exportURL = nil } })) {
             if let exportURL { ActivitySheet(items: [exportURL]) }
         }
+        .confirmationDialog("删除规则「\(deleting?.displayName ?? "")」？",
+                            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                            titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                if let rule = deleting, let index = store.sortedRules.firstIndex(where: { $0.id == rule.id }) {
+                    store.delete(at: IndexSet(integer: index))
+                }
+                deleting = nil
+            }
+            Button("取消", role: .cancel) { deleting = nil }
+        }
         .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("好", role: .cancel) {}
         } message: {
             Text(message ?? "")
         }
+    }
+
+    private func rowMenu(_ rule: ReplaceRule, index: Int, count: Int) -> [PopoverMenuItem] {
+        var items = [PopoverMenuItem(title: "编辑", icon: "pencil", afterDismiss: true) { editing = rule }]
+        if index > 0 {
+            items.append(PopoverMenuItem(title: "上移", icon: "arrow.up") {
+                store.move(from: IndexSet(integer: index), to: index - 1)
+            })
+        }
+        if index < count - 1 {
+            items.append(PopoverMenuItem(title: "下移", icon: "arrow.down") {
+                store.move(from: IndexSet(integer: index), to: index + 2)
+            })
+        }
+        items.append(PopoverMenuItem(title: "删除", icon: "trash", destructive: true, afterDismiss: true) { deleting = rule })
+        return items
+    }
+
+    private func actionRow(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func summary(_ rule: ReplaceRule) -> String {

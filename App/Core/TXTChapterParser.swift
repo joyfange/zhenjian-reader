@@ -96,6 +96,12 @@ enum TXTChapterParser {
             let ranges = regex.matches(in: text, options: [], range: full).map(\.range).filter { $0.length > 0 }
             if ranges.count > best.count { best = ranges }
         }
+        // 「我的规则」里启用的规则也参加比较：哪条找到的章节最多就用哪条（参照 Yuedu）
+        for custom in TOCRuleStore.enabledPatterns() {
+            guard let regex = try? NSRegularExpression(pattern: "^(?:" + custom + ")", options: [.anchorsMatchLines]) else { continue }
+            let ranges = regex.matches(in: text, options: [], range: full).map(\.range).filter { $0.length > 0 }
+            if ranges.count > best.count { best = ranges }
+        }
 
         guard best.count >= 3 else { return splitBySize(ns) }
         return chapters(ns, best)

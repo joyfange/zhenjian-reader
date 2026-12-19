@@ -215,21 +215,10 @@ struct ReaderSettingsSheet: View {
 
     private var textProcessingCard: some View {
         SettingsCard(title: "文字处理") {
-            // 进入单选列表选择（不用弹出菜单，避免 iOS 26 菜单变形导致卡片错位）
-            NavigationLink {
-                OptionListPage(title: "繁简转换",
-                               options: ChineseConversion.allCases.map { (value: $0, title: $0.title, detail: nil) },
-                               selection: $settings.chineseConversion)
-            } label: {
-                HStack {
-                    Text("繁简转换")
-                    Spacer()
-                    Text(settings.chineseConversion.title).foregroundStyle(.secondary)
-                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
+            // 锚定弹窗选择（不用 Menu，避免 iOS 26 菜单变形导致卡片错位）
+            PopoverPickerRow(title: "繁简转换",
+                             options: ChineseConversion.allCases.map { (value: $0, title: $0.title) },
+                             selection: $settings.chineseConversion, minHeight: 32)
             NavigationLink {
                 ReplaceRulesView(bookTitle: nil)
             } label: {
