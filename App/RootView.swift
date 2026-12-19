@@ -284,11 +284,38 @@ struct ClassicTabContent: ViewModifier {
     @ObservedObject private var visibility = RootTabBarVisibility.shared
 
     func body(content: Content) -> some View {
+        // 非经典底栏时不写 toolbar(.automatic)：写在页面栈外层会压过二级页面的 .hidden，二级页面底栏藏不掉
         content
-            .toolbar(classic ? .hidden : .automatic, for: .tabBar)
+            .modifier(ClassicSystemBarHidden(hidden: classic))
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if classic, visibility.hiddenCount == 0 { Color.clear.frame(height: ClassicTabBar.height) }
             }
+    }
+}
+
+private struct ClassicSystemBarHidden: ViewModifier {
+    let hidden: Bool
+    func body(content: Content) -> some View {
+        if hidden { content.toolbar(.hidden, for: .tabBar) } else { content }
+    }
+}
+
+/// App 内所有 NavigationLink 推入的页面都隐藏底栏（参照 legado 的同名包装）
+struct NavigationLink<Label: View, Destination: View>: View {
+    private let destination: Destination
+    private let label: Label
+
+    init(@ViewBuilder destination: () -> Destination, @ViewBuilder label: () -> Label) {
+        self.destination = destination()
+        self.label = label()
+    }
+
+    var body: some View {
+        SwiftUI.NavigationLink {
+            destination.hidesRootTabBar()
+        } label: {
+            label
+        }
     }
 }
 

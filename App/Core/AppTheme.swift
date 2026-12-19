@@ -1133,8 +1133,22 @@ private struct GlassLayer: ViewModifier {
 /// 卡片后面的一层玻璃
 private struct GlassBackdrop: View {
     let shape: AnyShape
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        // 切到后台时系统拍多任务截图，截不到实时玻璃（会变成一块实色）。
+        // 后台时改画接近玻璃观感的半透明底（参照 legado），截图里也能透出页面背景。
+        if scenePhase == .background {
+            shape.fill(scheme == .dark ? Color(white: 0.16).opacity(0.55) : Color.white.opacity(0.55))
+                .allowsHitTesting(false)
+        } else {
+            liveGlass
+        }
+    }
+
+    @ViewBuilder
+    private var liveGlass: some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             Color.clear

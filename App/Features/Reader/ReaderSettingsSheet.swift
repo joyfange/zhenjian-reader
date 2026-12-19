@@ -10,7 +10,6 @@ struct ReaderSettingsSheet: View {
 
     @ObservedObject private var replaceRules = ReplaceRuleStore.shared
     @State private var fonts: [ImportedFont] = []
-    @State private var photoItem: PhotosPickerItem?
     @State private var message: String?
 
     /// 「我的」里按分区单独打开：字体与排版、主题与背景、翻页与显示
@@ -41,20 +40,6 @@ struct ReaderSettingsSheet: View {
             }
         }
         .onAppear { fonts = FontStore.list() }
-        .onChange(of: photoItem) { _, item in
-            guard let item else { return }
-            Task { @MainActor in
-                if let data = try? await item.loadTransferable(type: Data.self), let name = CustomThemeImage.save(data) {
-                    let old = settings.customImagePath
-                    settings.customImagePath = name
-                    CustomThemeImage.remove(old)
-                    settings.select(.custom)
-                } else {
-                    message = "无法读取这张图片"
-                }
-                photoItem = nil
-            }
-        }
         .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("好", role: .cancel) {}
         } message: {
@@ -199,53 +184,9 @@ struct ReaderSettingsSheet: View {
 
     // MARK: 背景
 
-    private var currentTheme: ReaderTheme { settings.effectiveTheme(systemDark: systemDark) }
-
+    /// 主题与背景：浅色 / 深色主题、背景设置、跟随系统、主题管理（见 ReaderThemeSettingsViews.swift）
     private var themeCard: some View {
-        SettingsCard(title: "背景") {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 5), spacing: 12) {
-                ForEach(ReaderTheme.allCases) { theme in
-                    ThemeSwatch(name: theme.name, palette: settings.palette(for: theme), selected: currentTheme == theme) {
-                        settings.followSystemAppearance = false
-                        settings.select(theme)
-                    }
-                }
-            }
-            if currentTheme == .custom {
-                ColorPicker("背景颜色", selection: Binding(
-                    get: { settings.customBackground.color },
-                    set: { settings.customBackground = RGBAColor(UIColor($0)) }), supportsOpacity: false)
-                ColorPicker("文字颜色", selection: Binding(
-                    get: { settings.customText.color },
-                    set: { settings.customText = RGBAColor(UIColor($0)) }), supportsOpacity: false)
-                HStack {
-                    PhotosPicker(selection: $photoItem, matching: .images) {
-                        Label(settings.customImagePath == nil ? "选择背景图片" : "更换背景图片", systemImage: "photo")
-                    }
-                    Spacer()
-                    if settings.customImagePath != nil {
-                        Button("移除", role: .destructive) {
-                            let old = settings.customImagePath
-                            settings.customImagePath = nil
-                            CustomThemeImage.remove(old)
-                        }
-                    }
-                }
-                .font(.subheadline)
-            }
-            if ReaderThemeBinding.isBound {
-                Label("已在「外观主题 › 主题切换」绑定阅读主题，阅读页底色与文字跟随外观主题；关闭绑定后这里的主题才生效。",
-                      systemImage: "link")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Toggle("跟随系统深色模式", isOn: $settings.followSystemAppearance)
-            if settings.followSystemAppearance {
-                Text("系统浅色时用「\(settings.dayTheme.name)」，深色时用「\(settings.nightTheme.name)」。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
+        ReaderThemeSection(settings: settings, systemDark: systemDark)
     }
 
     // MARK: 翻页
@@ -274,17 +215,21 @@ struct ReaderSettingsSheet: View {
 
     private var textProcessingCard: some View {
         SettingsCard(title: "文字处理") {
-            HStack {
-                Text("繁简转换")
-                Spacer()
-                Picker("繁简转换", selection: $settings.chineseConversion) {
-                    ForEach(ChineseConversion.allCases) { mode in
-                        Text(mode.title).tag(mode)
-                    }
+            // 进入单选列表选择（不用弹出菜单，避免 iOS 26 菜单变形导致卡片错位）
+            NavigationLink {
+                OptionListPage(title: "繁简转换",
+                               options: ChineseConversion.allCases.map { (value: $0, title: $0.title, detail: nil) },
+                               selection: $settings.chineseConversion)
+            } label: {
+                HStack {
+                    Text("繁简转换")
+                    Spacer()
+                    Text(settings.chineseConversion.title).foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                 }
-                .labelsHidden()
-                .pickerStyle(.menu)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             NavigationLink {
                 ReplaceRulesView(bookTitle: nil)
             } label: {

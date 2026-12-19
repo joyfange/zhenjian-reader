@@ -48,44 +48,7 @@ struct ReaderPalette: Hashable {
     var isDark: Bool { background.luminance < 0.4 }
 }
 
-// MARK: - 主题
-
-enum ReaderTheme: String, CaseIterable, Identifiable, Hashable {
-    case paper, white, green, blue, pink, gray, night, black, custom
-
-    var id: String { rawValue }
-
-    static var presets: [ReaderTheme] { allCases.filter { $0 != .custom } }
-
-    var name: String {
-        switch self {
-        case .paper: return "羊皮纸"
-        case .white: return "纯白"
-        case .green: return "护眼绿"
-        case .blue: return "淡蓝"
-        case .pink: return "樱粉"
-        case .gray: return "深灰"
-        case .night: return "夜间"
-        case .black: return "纯黑"
-        case .custom: return "自定义"
-        }
-    }
-
-    /// 预设配色；自定义主题由 ReaderSettings 提供
-    var presetPalette: ReaderPalette {
-        switch self {
-        case .paper: return ReaderPalette(background: RGBAColor(red: 0.961, green: 0.925, blue: 0.851), text: RGBAColor(red: 0.231, green: 0.188, blue: 0.137))
-        case .white: return ReaderPalette(background: RGBAColor(red: 0.99, green: 0.99, blue: 0.99), text: RGBAColor(red: 0.13, green: 0.13, blue: 0.13))
-        case .green: return ReaderPalette(background: RGBAColor(red: 0.808, green: 0.906, blue: 0.812), text: RGBAColor(red: 0.141, green: 0.212, blue: 0.145))
-        case .blue: return ReaderPalette(background: RGBAColor(red: 0.851, green: 0.902, blue: 0.949), text: RGBAColor(red: 0.133, green: 0.180, blue: 0.239))
-        case .pink: return ReaderPalette(background: RGBAColor(red: 0.976, green: 0.902, blue: 0.910), text: RGBAColor(red: 0.290, green: 0.176, blue: 0.196))
-        case .gray: return ReaderPalette(background: RGBAColor(red: 0.20, green: 0.21, blue: 0.22), text: RGBAColor(red: 0.78, green: 0.78, blue: 0.76))
-        case .night: return ReaderPalette(background: RGBAColor(red: 0.071, green: 0.075, blue: 0.082), text: RGBAColor(red: 0.588, green: 0.584, blue: 0.565))
-        case .black: return ReaderPalette(background: RGBAColor(red: 0, green: 0, blue: 0), text: RGBAColor(red: 0.55, green: 0.55, blue: 0.55))
-        case .custom: return ReaderTheme.paper.presetPalette
-        }
-    }
-}
+// MARK: - 主题（ReaderTheme、ReaderThemeLibrary 见 ReaderThemeLibrary.swift）
 
 // MARK: - 翻页、字体、对齐
 
@@ -195,9 +158,11 @@ final class ReaderSettings: ObservableObject {
     @Published var titleSizeDelta: Double { didSet { save(titleSizeDelta, Keys.titleSizeDelta) } }
     @Published var titleBold: Bool { didSet { save(titleBold, Keys.titleBold) } }
     @Published var publisherStyles: Bool { didSet { save(publisherStyles, Keys.publisherStyles) } }
-    @Published var theme: ReaderTheme { didSet { save(theme.rawValue, Keys.theme) } }
-    @Published var dayTheme: ReaderTheme { didSet { save(dayTheme.rawValue, Keys.dayTheme) } }
-    @Published var nightTheme: ReaderTheme { didSet { save(nightTheme.rawValue, Keys.nightTheme) } }
+    @Published var theme: ReaderTheme { didSet { save(theme.id, Keys.theme) } }
+    @Published var dayTheme: ReaderTheme { didSet { save(dayTheme.id, Keys.dayTheme) } }
+    @Published var nightTheme: ReaderTheme { didSet { save(nightTheme.id, Keys.nightTheme) } }
+    /// 主题库（改色、新建、删除、隐藏）变化时加一，让阅读页和设置页刷新
+    @Published private(set) var themeRevision = 0
     @Published var followSystemAppearance: Bool { didSet { save(followSystemAppearance, Keys.followSystem) } }
     @Published var customBackground: RGBAColor { didSet { saveColor(customBackground, Keys.customBackground) } }
     @Published var customText: RGBAColor { didSet { saveColor(customText, Keys.customText) } }
@@ -268,9 +233,9 @@ final class ReaderSettings: ObservableObject {
         _titleSizeDelta = Published(initialValue: double(Keys.titleSizeDelta, 6))
         _titleBold = Published(initialValue: bool(Keys.titleBold, true))
         _publisherStyles = Published(initialValue: bool(Keys.publisherStyles, true))
-        _theme = Published(initialValue: ReaderTheme(rawValue: d.string(forKey: Keys.theme) ?? "") ?? .paper)
-        _dayTheme = Published(initialValue: ReaderTheme(rawValue: d.string(forKey: Keys.dayTheme) ?? "") ?? .paper)
-        _nightTheme = Published(initialValue: ReaderTheme(rawValue: d.string(forKey: Keys.nightTheme) ?? "") ?? .night)
+        _theme = Published(initialValue: ReaderTheme(id: ReaderThemeLibrary.migrate(d.string(forKey: Keys.theme) ?? "parchment")))
+        _dayTheme = Published(initialValue: ReaderTheme(id: ReaderThemeLibrary.migrate(d.string(forKey: Keys.dayTheme) ?? "parchment")))
+        _nightTheme = Published(initialValue: ReaderTheme(id: ReaderThemeLibrary.migrate(d.string(forKey: Keys.nightTheme) ?? "night")))
         _followSystemAppearance = Published(initialValue: bool(Keys.followSystem, false))
         _customBackground = Published(initialValue: color(Keys.customBackground, RGBAColor(red: 0.93, green: 0.90, blue: 0.84)))
         _customText = Published(initialValue: color(Keys.customText, RGBAColor(red: 0.2, green: 0.18, blue: 0.15)))
@@ -287,6 +252,49 @@ final class ReaderSettings: ObservableObject {
         if let path = customImagePath, !FileManager.default.fileExists(atPath: CustomThemeImage.url(for: path).path) {
             customImagePath = nil
         }
+        migrateCustomTheme()
+        validateThemes()
+    }
+
+    /// 旧版的「自定义」主题转成一个新建主题（只做一次）
+    private func migrateCustomTheme() {
+        let flag = "reader.themesMigratedV2"
+        guard !defaults.bool(forKey: flag) else { return }
+        defaults.set(true, forKey: flag)
+        let usesCustom = [theme.id, dayTheme.id, nightTheme.id].contains("custom")
+        guard usesCustom else { return }
+        let custom = ReaderThemeLibrary.UserTheme(
+            id: ReaderThemeLibrary.newUserThemeID(), name: "自定义",
+            dark: customBackground.luminance < 0.4,
+            background: customBackground, text: customText,
+            imageName: customImagePath, usesImage: customImagePath != nil)
+        ReaderThemeLibrary.saveUserTheme(custom)
+        let replacement = ReaderTheme(id: custom.id)
+        if theme.id == "custom" { theme = replacement }
+        if dayTheme.id == "custom" { dayTheme = custom.dark ? .paper : replacement }
+        if nightTheme.id == "custom" { nightTheme = custom.dark ? replacement : .night }
+    }
+
+    /// 选中的主题被删掉时换回默认
+    private func validateThemes() {
+        if !ReaderThemeLibrary.exists(theme.id) { theme = theme.isDark ? fallbackTheme(dark: true) : fallbackTheme(dark: false) }
+        if !ReaderThemeLibrary.exists(dayTheme.id) || dayTheme.isDark { dayTheme = fallbackTheme(dark: false) }
+        if !ReaderThemeLibrary.exists(nightTheme.id) || !nightTheme.isDark { nightTheme = fallbackTheme(dark: true) }
+        // 在 init 里赋值不会触发 didSet，这里显式保存一次
+        save(theme.id, Keys.theme)
+        save(dayTheme.id, Keys.dayTheme)
+        save(nightTheme.id, Keys.nightTheme)
+    }
+
+    func fallbackTheme(dark: Bool) -> ReaderTheme {
+        ReaderThemeLibrary.themes(dark: dark, includeHidden: true).first ?? (dark ? .night : .paper)
+    }
+
+    /// 修改主题库（改色、新建、删除、隐藏）；之后刷新并检查选中的主题是否还在
+    func updateThemes(_ change: () -> Void) {
+        change()
+        validateThemes()
+        themeRevision += 1
     }
 
     private func save(_ value: Any?, _ key: String) {
@@ -298,9 +306,8 @@ final class ReaderSettings: ObservableObject {
     }
 
     func palette(for theme: ReaderTheme) -> ReaderPalette {
-        guard theme == .custom else { return theme.presetPalette }
-        return ReaderPalette(background: customBackground, text: customText,
-                             backgroundImagePath: customImagePath.map { CustomThemeImage.url(for: $0).path })
+        _ = themeRevision
+        return ReaderThemeLibrary.palette(for: theme.id)
     }
 
     /// 当前生效的主题：开启「跟随系统」时系统深色用夜间主题、浅色用日间主题
@@ -328,16 +335,16 @@ final class ReaderSettings: ObservableObject {
     /// 选择主题：同时记住它是日间还是夜间主题
     func select(_ newTheme: ReaderTheme) {
         theme = newTheme
-        if palette(for: newTheme).isDark { nightTheme = newTheme } else { dayTheme = newTheme }
+        if newTheme.isDark { nightTheme = newTheme } else { dayTheme = newTheme }
     }
 
     func toggleNight(systemDark: Bool) {
         let current = effectiveTheme(systemDark: systemDark)
         followSystemAppearance = false
-        if palette(for: current).isDark {
-            theme = palette(for: dayTheme).isDark ? .paper : dayTheme
+        if current.isDark {
+            theme = dayTheme.isDark ? fallbackTheme(dark: false) : dayTheme
         } else {
-            theme = palette(for: nightTheme).isDark ? nightTheme : .night
+            theme = nightTheme.isDark ? nightTheme : fallbackTheme(dark: true)
         }
     }
 

@@ -126,6 +126,7 @@ struct AppearanceSettingsView: View {
     @ObservedObject private var model = AppearanceLiveModel.shared
     @EnvironmentObject private var readerSettings: ReaderSettings
     @Environment(\.colorScheme) private var colorScheme
+    @State private var showImportOptions = false
     @State private var confirmReset = false
 
     private var settings: ThemeCustomization { model.settings }
@@ -165,12 +166,8 @@ struct AppearanceSettingsView: View {
                 .buttonStyle(.plain)
                 Button { model.copyShareCode() } label: { AppearanceRowLabel(title: "复制分享码", icon: "doc.on.doc") }
                     .buttonStyle(.plain)
-                Menu {
-                    Button { importFile() } label: { Label("从文件导入", systemImage: "folder") }
-                    Button { model.importShareCode(UIPasteboard.general.string) } label: {
-                        Label("从剪贴板导入分享码", systemImage: "doc.on.clipboard")
-                    }
-                } label: { AppearanceRowLabel(title: "导入主题", icon: "square.and.arrow.down") }
+                // 不用 Menu：iOS 26 的菜单会把卡片「拎起来」变形，滚动时卡片错位、叠在别的卡片上
+                Button { showImportOptions = true } label: { AppearanceRowLabel(title: "导入主题", icon: "square.and.arrow.down") }
                     .buttonStyle(.plain)
                 Button { confirmReset = true } label: { AppearanceRowLabel(title: "重置为默认", icon: "arrow.counterclockwise") }
                     .buttonStyle(.plain)
@@ -183,6 +180,11 @@ struct AppearanceSettingsView: View {
             }
         }
         .onAppear { model.message = nil }
+        .confirmationDialog("导入主题", isPresented: $showImportOptions, titleVisibility: .hidden) {
+            Button("从文件导入") { importFile() }
+            Button("从剪贴板导入分享码") { model.importShareCode(UIPasteboard.general.string) }
+            Button("取消", role: .cancel) {}
+        }
         .confirmationDialog("恢复为默认外观？", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("重置为默认", role: .destructive) { model.resetToDefault() }
             Button("取消", role: .cancel) {}
@@ -422,26 +424,57 @@ struct AppearancePickerRow<Value: Hashable>: View {
         options.first(where: { $0.0 == selection })?.1 ?? ""
     }
 
+    // 进入单选列表页选择（不用弹出菜单：iOS 26 菜单会把卡片拎起变形，滚动时错位乱跳）
     var body: some View {
-        Menu {
-            Picker(title, selection: $selection) {
-                ForEach(options.indices, id: \.self) { index in
-                    Text(options[index].1).tag(options[index].0)
-                }
-            }
+        NavigationLink {
+            AppearanceChoicePage(title: title, options: options, selection: $selection)
         } label: {
             AppearanceCard {
                 HStack(spacing: 6) {
                     Text(title).foregroundStyle(.primary)
                     Spacer(minLength: 8)
-                    Text(currentTitle).foregroundStyle(.primary).lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.tint)
+                    Text(currentTitle).foregroundStyle(.secondary).lineLimit(1)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.tertiary)
                 }
             }
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// 单选列表页：点一项即选中并返回
+struct AppearanceChoicePage<Value: Hashable>: View {
+    let title: String
+    let options: [(Value, String)]
+    @Binding var selection: Value
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        AppearancePage(title: title) {
+            AppearanceGroup {
+                ForEach(options.indices, id: \.self) { index in
+                    Button {
+                        selection = options[index].0
+                        dismiss()
+                    } label: {
+                        AppearanceCard {
+                            HStack {
+                                Text(options[index].1).foregroundStyle(.primary)
+                                Spacer(minLength: 8)
+                                if options[index].0 == selection {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(.tint)
+                                }
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
     }
 }
 
@@ -474,17 +507,12 @@ struct AppearanceImageButton: View {
     let onChange: (String?) -> Void
     @State private var photoItem: PhotosPickerItem?
     @State private var failure: String?
+    @State private var showOptions = false
+    @State private var showPhotos = false
 
+    // 不用 Menu：iOS 26 菜单会把按钮拎起变形，关闭后按钮会错位、跟着滚动乱跳
     var body: some View {
-        Menu {
-            PhotosPicker(selection: $photoItem, matching: .images) {
-                Label("从相册导入", systemImage: "photo.on.rectangle")
-            }
-            Button { pickFile() } label: { Label("从文件导入", systemImage: "folder") }
-            if imageID != nil {
-                Button(role: .destructive) { onChange(nil) } label: { Label("移除", systemImage: "trash") }
-            }
-        } label: {
+        Button { showOptions = true } label: {
             HStack(spacing: 3) {
                 Text(title)
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
@@ -494,7 +522,18 @@ struct AppearanceImageButton: View {
             .padding(.horizontal, 10)
             .frame(height: 28)
             .background(Color.accentColor.opacity(0.12), in: Capsule())
+            .contentShape(Capsule())
         }
+        .buttonStyle(.plain)
+        .confirmationDialog(title, isPresented: $showOptions, titleVisibility: .hidden) {
+            Button("从相册导入") { showPhotos = true }
+            Button("从文件导入") { pickFile() }
+            if imageID != nil {
+                Button("移除图片", role: .destructive) { onChange(nil) }
+            }
+            Button("取消", role: .cancel) {}
+        }
+        .photosPicker(isPresented: $showPhotos, selection: $photoItem, matching: .images)
         .onChange(of: photoItem) { _, item in
             guard let item else { return }
             Task { @MainActor in
