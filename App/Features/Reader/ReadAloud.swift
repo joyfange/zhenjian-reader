@@ -41,6 +41,7 @@ final class ReadAloudController: NSObject, ObservableObject {
         static let blockWords = "tts.blockWords"
         static let pronunciations = "tts.pronunciations"
         static let highlightStyle = "tts.highlightStyle"
+        static let preload = "tts.preload"
     }
 
     /// 朗读高亮样式（参照 Yuedu 的朗读底色框）
@@ -82,6 +83,10 @@ final class ReadAloudController: NSObject, ObservableObject {
     @Published var highlightStyle: HighlightStyle {
         didSet { save(highlightStyle.rawValue, Keys.highlightStyle); vm?.speechStyleChanged() }
     }
+    /// 在线语音预先下载后面几段（参照 legado「预下载段数」）
+    @Published var preloadCount: Int { didSet { save(preloadCount, Keys.preload); mixed.preload = preloadCount } }
+    /// 在线语音出错时的提示（面板上显示一会儿）
+    @Published var onlineError: String?
     @Published var wakeLock: Bool { didSet { save(wakeLock, Keys.wakeLock); applyIdleTimer() } }
     @Published var dialogueEnabled: Bool { didSet { save(dialogueEnabled, Keys.dialogue); restartCurrentSegment() } }
     @Published var dialogueVoiceID: String { didSet { save(dialogueVoiceID, Keys.dialogueVoice); restartCurrentSegment() } }
@@ -161,6 +166,8 @@ final class ReadAloudController: NSObject, ObservableObject {
         continuesChapters = defaults.object(forKey: Keys.continues) as? Bool ?? true
         followsPage = defaults.object(forKey: Keys.followPage) as? Bool ?? true
         highlightStyle = HighlightStyle(rawValue: defaults.integer(forKey: Keys.highlightStyle)) ?? .text
+        let storedPreload = defaults.integer(forKey: Keys.preload)
+        preloadCount = storedPreload > 0 ? min(storedPreload, 10) : 3
         let storedNarratorPitch = defaults.double(forKey: Keys.pitch)
         pitch = storedNarratorPitch > 0 ? min(max(storedNarratorPitch, 0.5), 2.0) : 1.0
         mixWithOthers = defaults.object(forKey: Keys.mix) as? Bool ?? false
@@ -172,6 +179,39 @@ final class ReadAloudController: NSObject, ObservableObject {
             .flatMap { try? JSONDecoder().decode([Pronunciation].self, from: $0) } ?? []
         super.init()
         synthesizer.delegate = self
+        mixed.preload = preloadCount
+        mixed.onStart = { [weak self] token in self?.didStart(token) }
+        mixed.onFinish = { [weak self] token in self?.didFinish(token) }
+        mixed.onError = { [weak self] message in
+            self?.onlineError = "在线语音出错，已改用系统语音：\(message)"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { self?.onlineError = nil }
+        }
+    }
+
+    /// 用到在线语音时由它按顺序播放
+    private let mixed = MixedSpeechPlayer()
+    private var mixedMode = false
+
+    /// 当前设置里有没有在线语音（旁白、对白、AI 角色）
+    private var usesOnlineVoice: Bool {
+        if VoiceRef(voiceID).isOnline { return true }
+        if dialogueEnabled, VoiceRef(dialogueVoiceID).isOnline { return true }
+        let ai = AIRoleStore.shared
+        if ai.enabled, ai.allVoices.contains(where: { VoiceRef($0).isOnline }) { return true }
+        return false
+    }
+
+    /// 角色语音等设置改了：从当前段重新读
+    func voiceSettingsChanged() { restartCurrentSegment() }
+
+    /// 正在朗读（或暂停）的书名
+    var currentBookTitle: String? { vm?.book.title }
+
+    /// AI 多角色：重新分析正在读的这一章
+    func reanalyzeCurrentChapter() {
+        guard let vm else { return }
+        let index = current?.chapter ?? chapter
+        AIRoleStore.shared.analyze(book: vm.book.id, chapter: index, text: vm.speechText(chapter: index))
     }
 
     private func save(_ value: Any, _ key: String) {
@@ -279,8 +319,37 @@ final class ReadAloudController: NSObject, ObservableObject {
     }
 
     static func voiceTitle(_ id: String, fallback: String = "系统默认") -> String {
-        guard !id.isEmpty, let voice = AVSpeechSynthesisVoice(identifier: id) else { return fallback }
-        return voice.name
+        switch VoiceRef(id) {
+        case .edge(let name): return "微软 · " + EdgeVoice.title(for: name)
+        case .http(let sourceID): return HTTPTTSStore.shared.source(sourceID).map { "朗读源 · " + $0.name } ?? fallback
+        case .system:
+            guard !id.isEmpty, let voice = AVSpeechSynthesisVoice(identifier: id) else { return fallback }
+            return voice.name
+        }
+    }
+
+    /// 所有可选语音（系统、微软在线、朗读源），按分组
+    static var allVoiceGroups: [(String, [VoiceOption])] {
+        var order: [String] = []
+        var map: [String: [VoiceOption]] = [:]
+        let personal = voiceOptions.filter { $0.group == "个人语音" }
+        let system = voiceOptions.filter { $0.group != "个人语音" }
+        for item in personal + system {
+            let group = item.group == "个人语音" ? "个人语音" : "系统 · " + item.group
+            if map[group] == nil { order.append(group) }
+            map[group, default: []].append(item)
+        }
+        for voice in EdgeVoice.all {
+            let group = "微软在线 · " + voice.group
+            if map[group] == nil { order.append(group) }
+            map[group, default: []].append(VoiceOption(id: voice.id, title: voice.title, group: group))
+        }
+        let sources = HTTPTTSStore.shared.sources
+        if !sources.isEmpty {
+            order.append("朗读源")
+            map["朗读源"] = sources.map { VoiceOption(id: VoiceRef.httpID($0.id), title: $0.name, group: "朗读源") }
+        }
+        return order.map { ($0, map[$0] ?? []) }
     }
 
     // MARK: 控制
@@ -328,7 +397,7 @@ final class ReadAloudController: NSObject, ObservableObject {
 
     func pause() {
         guard state == .playing else { return }
-        synthesizer.pauseSpeaking(at: .word)
+        if mixedMode { mixed.pause() } else { synthesizer.pauseSpeaking(at: .word) }
         state = .paused
         ReadingStatsStore.shared.endListening()
         updateNowPlaying()
@@ -338,7 +407,9 @@ final class ReadAloudController: NSObject, ObservableObject {
         guard state == .paused else { return }
         activateSession()
         state = .playing
-        if synthesizer.isPaused {
+        if mixedMode, !mixed.isEmpty {
+            mixed.resume()
+        } else if !mixedMode, synthesizer.isPaused {
             synthesizer.continueSpeaking()
         } else {
             enqueue()
@@ -472,6 +543,14 @@ final class ReadAloudController: NSObject, ObservableObject {
         segmentCount = segments.count
         segmentIndex = 0
         chapterFraction = 0
+        // AI 多角色：本章和下一章没分析过就在后台分析
+        let ai = AIRoleStore.shared
+        if ai.enabled {
+            ai.ensureAnalysis(book: vm.book.id, chapter: index, text: text)
+            if vm.chapters.indices.contains(index + 1) {
+                ai.ensureAnalysis(book: vm.book.id, chapter: index + 1, text: vm.speechText(chapter: index + 1))
+            }
+        }
     }
 
     private func noteProgress(_ offset: Int) {
@@ -484,6 +563,7 @@ final class ReadAloudController: NSObject, ObservableObject {
         pending.removeAll()
         queuedSegments = 0
         synthesizer.stopSpeaking(at: .immediate)
+        mixed.cancelAll()
     }
 
     /// 语速、语音、对白设置改了：从当前段重新读
@@ -498,7 +578,9 @@ final class ReadAloudController: NSObject, ObservableObject {
     /// 系统里保持排着两段，读完一段补一段
     private func enqueue() {
         guard let vm, state == .playing else { return }
-        while queuedSegments < 2 {
+        // 队列空时决定这一轮用系统朗读还是混合播放器（中途改设置会重新开始，所以队列里不会混着两种）
+        if queuedSegments == 0 { mixedMode = usesOnlineVoice }
+        while queuedSegments < (mixedMode ? max(2, preloadCount) : 2) {
             if nextIndex >= segments.count {
                 let stopsHere = sleepMode == -1 || !continuesChapters || !vm.chapters.indices.contains(chapter + 1)
                 if stopsHere {
@@ -519,7 +601,9 @@ final class ReadAloudController: NSObject, ObservableObject {
         guard let vm else { return }
         let text = vm.speechText(chapter: chapter)
         let range = segments[index]
-        let parts = dialogueEnabled ? Self.dialogueParts(in: text, range: range) : [(range, false)]
+        let ai = AIRoleStore.shared
+        let splitsDialogue = dialogueEnabled || ai.enabled
+        let parts = splitsDialogue ? Self.dialogueParts(in: text, range: range) : [(range, false)]
         // 朗读过滤：屏蔽词、推广语、网址、读音修正（只影响朗读，不改变正文显示）
         let spokenParts: [(range: NSRange, dialogue: Bool, text: String, exact: Bool)] = parts.compactMap { part in
             let original = text.substring(with: part.0)
@@ -532,29 +616,42 @@ final class ReadAloudController: NSObject, ObservableObject {
         }
         guard !spokenParts.isEmpty else { return }
         queuedSegments += 1
-        let narrator = voice(for: voiceID)
-        let dialogue = dialogueVoiceID.isEmpty ? narrator : voice(for: dialogueVoiceID)
         let base = Double(AVSpeechUtteranceDefaultSpeechRate)
         let rate = Float(min(max(base * speed, Double(AVSpeechUtteranceMinimumSpeechRate)),
                              Double(AVSpeechUtteranceMaximumSpeechRate)))
+        let defaultDialogue = dialogueEnabled && !dialogueVoiceID.isEmpty ? dialogueVoiceID : voiceID
         for (offset, part) in spokenParts.enumerated() {
-            let utterance = TokenUtterance(string: part.text)
             nextToken += 1
-            utterance.token = nextToken
-            utterance.rate = rate
-            utterance.voice = part.dialogue ? dialogue : narrator
-            utterance.pitchMultiplier = part.dialogue ? Float(min(max(dialoguePitch, 0.5), 2.0)) : Float(min(max(pitch, 0.5), 2.0))
+            let token = nextToken
+            // 这一句用的语音：AI 角色 → 对白语音 → 旁白语音
+            var voiceRef = voiceID
+            if part.dialogue {
+                voiceRef = ai.voice(book: vm.book.id, chapter: chapter, location: part.range.location) ?? defaultDialogue
+            }
+            let usesDialoguePitch = part.dialogue && dialogueEnabled
+            let partPitch = Float(min(max(usesDialoguePitch ? dialoguePitch : pitch, 0.5), 2.0))
             let isLast = offset == spokenParts.count - 1
-            utterance.postUtteranceDelay = isLast ? paragraphPause : 0
-            pending[utterance.token] = Item(chapter: chapter, segment: index, segmentCount: segments.count,
-                                                        segmentRange: range, base: part.range.location,
-                                                        isFirst: offset == 0, isLast: isLast, exact: part.exact)
-            synthesizer.speak(utterance)
+            pending[token] = Item(chapter: chapter, segment: index, segmentCount: segments.count,
+                                  segmentRange: range, base: part.range.location,
+                                  isFirst: offset == 0, isLast: isLast, exact: part.exact)
+            if mixedMode {
+                mixed.enqueue(MixedSpeechPlayer.Job(token: token, text: part.text, voice: voiceRef, rate: rate,
+                                                    pitch: partPitch, speed: speed,
+                                                    postDelay: isLast ? paragraphPause : 0))
+            } else {
+                let utterance = TokenUtterance(string: part.text)
+                utterance.token = token
+                utterance.rate = rate
+                utterance.voice = voice(for: voiceRef)
+                utterance.pitchMultiplier = partPitch
+                utterance.postUtteranceDelay = isLast ? paragraphPause : 0
+                synthesizer.speak(utterance)
+            }
         }
     }
 
     private func voice(for id: String) -> AVSpeechSynthesisVoice? {
-        if !id.isEmpty, let voice = AVSpeechSynthesisVoice(identifier: id) { return voice }
+        if !id.isEmpty, !VoiceRef(id).isOnline, let voice = AVSpeechSynthesisVoice(identifier: id) { return voice }
         return AVSpeechSynthesisVoice(language: "zh-CN")
     }
 
@@ -610,12 +707,21 @@ final class ReadAloudController: NSObject, ObservableObject {
     func previewVoice(_ id: String? = nil, sample: String = "你好，这是朗读试听。选一本喜欢的书，开始聆听吧。") {
         guard !isActive else { return }
         previewSynthesizer.stopSpeaking(at: .immediate)
+        OnlineVoicePreview.shared.stop()
+        let target = id ?? voiceID
+        if VoiceRef(target).isOnline {
+            OnlineVoicePreview.shared.play(voice: target, text: sample, speed: speed, pitch: pitch) { [weak self] message in
+                self?.onlineError = "试听失败：\(message)"
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6) { self?.onlineError = nil }
+            }
+            return
+        }
         // 没激活播放会话时，静音开关打开就听不到声音（看起来像「点了没反应」）
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
         try? session.setActive(true)
         let utterance = AVSpeechUtterance(string: sample)
-        utterance.voice = voice(for: id ?? voiceID)
+        utterance.voice = voice(for: target)
         let base = Double(AVSpeechUtteranceDefaultSpeechRate)
         utterance.rate = Float(min(max(base * speed, Double(AVSpeechUtteranceMinimumSpeechRate)),
                                    Double(AVSpeechUtteranceMaximumSpeechRate)))
@@ -624,6 +730,7 @@ final class ReadAloudController: NSObject, ObservableObject {
     }
 
     func stopPreview() {
+        OnlineVoicePreview.shared.stop()
         guard previewSynthesizer.isSpeaking else { return }
         previewSynthesizer.stopSpeaking(at: .immediate)
         if !isActive { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
@@ -649,6 +756,7 @@ final class ReadAloudController: NSObject, ObservableObject {
         remoteSkipsParagraph = false
         defaultSleep = 0
         skipPromotions = true
+        preloadCount = 3
     }
 
     // MARK: 切分
@@ -752,7 +860,7 @@ final class ReadAloudController: NSObject, ObservableObject {
 
     // MARK: 回调
 
-    fileprivate func didStart(_ id: Int) {
+    func didStart(_ id: Int) {
         guard let item = pending[id] else { return }
         current = item
         guard item.isFirst else { return }
@@ -778,7 +886,7 @@ final class ReadAloudController: NSObject, ObservableObject {
         vm?.followSpeech(chapter: item.chapter, offset: item.base + location)
     }
 
-    fileprivate func didFinish(_ id: Int) {
+    func didFinish(_ id: Int) {
         guard let item = pending.removeValue(forKey: id) else { return }
         if item.isLast { queuedSegments = max(queuedSegments - 1, 0) }
         if state == .playing { enqueue() }
@@ -1003,6 +1111,12 @@ struct ReadAloudPanel: View {
                               enabled: speech.isActive && speech.segmentCount > 0) { speech.seek(toFraction: $0) }
             transport
             rateCard
+            if let error = speech.onlineError {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             settingsCard
         }
     }
@@ -1156,26 +1270,17 @@ struct ReadAloudPanel: View {
 
     private var settingsCard: some View {
         VStack(spacing: 0) {
-            Menu {
-                Button { speech.setSleep(-1) } label: { check("本章结束", speech.sleepMode == -1) }
-                ForEach(ReadAloudController.sleepMinutes, id: \.self) { minutes in
-                    Button("\(minutes) 分钟") { speech.setSleep(minutes) }
-                }
-                Button { speech.setSleep(0) } label: { check("关闭", speech.sleepMode == 0) }
-            } label: {
+            PopoverMenu(items: [PopoverMenuItem(title: "本章结束", checked: speech.sleepMode == -1) { speech.setSleep(-1) }]
+                        + ReadAloudController.sleepMinutes.map { minutes in
+                            PopoverMenuItem(title: "\(minutes) 分钟", checked: speech.sleepMode == minutes) { speech.setSleep(minutes) }
+                        }
+                        + [PopoverMenuItem(title: "关闭", checked: speech.sleepMode == 0) { speech.setSleep(0) }]) {
                 settingRow("定时停止", value: timerValue, accessory: "chevron.up.chevron.down")
             }
             divider
-            Menu {
-                Button { speech.voiceID = "" } label: { check("系统默认", speech.voiceID.isEmpty) }
-                ForEach(groupedVoices, id: \.0) { group, items in
-                    Section(group) {
-                        ForEach(items) { item in
-                            Button { speech.voiceID = item.id } label: { check(item.title, item.id == speech.voiceID) }
-                        }
-                    }
-                }
-            } label: {
+            PopoverMenu(items: ReadAloudController.voiceMenuItems(selection: speech.voiceID, noneTitle: "系统默认") {
+                speech.voiceID = $0
+            }) {
                 settingRow("语音源", value: ReadAloudController.voiceTitle(speech.voiceID), accessory: "chevron.up.chevron.down")
             }
             divider
@@ -1287,14 +1392,18 @@ struct ReadAloudDialoguePage: View {
                     HStack {
                         Text("对白语音")
                         Spacer()
-                        Menu {
-                            Button("与旁白相同") { speech.dialogueVoiceID = "" }
-                            ForEach(ReadAloudController.voiceOptions) { item in
-                                Button("\(item.title)（\(item.group)）") { speech.dialogueVoiceID = item.id }
+                        PopoverMenu(items: ReadAloudController.voiceMenuItems(selection: speech.dialogueVoiceID,
+                                                                              noneTitle: "与旁白相同") {
+                            speech.dialogueVoiceID = $0
+                        }) {
+                            HStack(spacing: 4) {
+                                Text(ReadAloudController.voiceTitle(speech.dialogueVoiceID, fallback: "与旁白相同"))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.secondary)
                             }
-                        } label: {
-                            Text(ReadAloudController.voiceTitle(speech.dialogueVoiceID, fallback: "与旁白相同"))
-                                .foregroundStyle(.secondary)
                         }
                     }
                     .frame(minHeight: 50)
@@ -1804,5 +1913,21 @@ struct ReadAloudMiniBar: View {
         .glassPanel(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
         .padding(.horizontal, 14)
+    }
+}
+
+
+// MARK: - 语音弹出菜单
+
+extension ReadAloudController {
+    /// 选语音的弹出菜单项：系统、个人语音、微软在线、朗读源（副标题是分组）
+    static func voiceMenuItems(selection: String, noneTitle: String, set: @escaping (String) -> Void) -> [PopoverMenuItem] {
+        var items = [PopoverMenuItem(title: noneTitle, checked: selection.isEmpty) { set("") }]
+        for (group, voices) in allVoiceGroups {
+            for voice in voices {
+                items.append(PopoverMenuItem(title: voice.title, subtitle: group, checked: voice.id == selection) { set(voice.id) })
+            }
+        }
+        return items
     }
 }

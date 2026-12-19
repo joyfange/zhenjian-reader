@@ -493,7 +493,7 @@ struct ReplaceRuleEditor: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            Form { Group {
                 Section("规则") {
                     TextField("名称（可不填）", text: $rule.name)
                     TextField("替换内容", text: $rule.pattern, axis: .vertical)
@@ -525,7 +525,7 @@ struct ReplaceRuleEditor: View {
                         Text(preview).foregroundStyle(.secondary)
                     }
                 }
-            }
+            }.listRowBackground(GlassListRowBackground()) }
             .scrollContentBackground(.hidden)
             .navigationTitle(rule.name.isEmpty ? "替换规则" : rule.name)
             .navigationBarTitleDisplayMode(.inline)

@@ -31,7 +31,7 @@ struct LibrarySearchView: View {
 
     var body: some View {
         NavigationStack { ThemePageContainer(scope: .search) {
-            List {
+            List { Group {
                 if query.trimmingCharacters(in: .whitespaces).isEmpty {
                     recentSection
                 } else {
@@ -92,7 +92,7 @@ struct LibrarySearchView: View {
                         }
                     }
                 }
-            }
+            }.listRowBackground(GlassListRowBackground()) }
             .scrollContentBackground(.hidden)
             .navigationTitle("搜索")
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "书名、作者或正文")

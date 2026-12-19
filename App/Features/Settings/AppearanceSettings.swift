@@ -487,13 +487,7 @@ struct AppearanceSegmentedCard<Value: Hashable>: View {
         AppearanceCard {
             VStack(alignment: .leading, spacing: 10) {
                 if let title { Text(title).foregroundStyle(.primary) }
-                Picker(title ?? "", selection: $selection) {
-                    ForEach(options.indices, id: \.self) { index in
-                        Text(options[index].1).tag(options[index].0)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                GlassSegmented(options: options.map { (value: $0.0, title: $0.1) }, selection: $selection)
             }
         }
     }

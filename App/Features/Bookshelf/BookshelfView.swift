@@ -837,7 +837,7 @@ struct ShelfGroupsView: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            List { Group {
                 if store.groups.isEmpty {
                     Text("还没有分组。分组可以把书按类别放在一起，书架顶部会出现对应的标签。")
                         .font(.themed(.subheadline))
@@ -861,7 +861,7 @@ struct ShelfGroupsView: View {
                     for index in offsets { store.deleteGroup(store.groups[index].id) }
                 }
                 .onMove { store.moveGroups(from: $0, to: $1) }
-            }
+            }.listRowBackground(GlassListRowBackground()) }
             .scrollContentBackground(.hidden)
             .navigationTitle("管理分组")
             .navigationBarTitleDisplayMode(.inline)

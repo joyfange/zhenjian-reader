@@ -7,7 +7,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.20.0"
+    MARKETING_VERSION: "0.21.0"
     CURRENT_PROJECT_VERSION: "1"
 targets:
   ZhenjianReader:
@@ -35,6 +35,8 @@ targets:
         NSLocalNetworkUsageDescription: 局域网传书需要让同一 Wi-Fi 下的电脑访问手机
         UIBackgroundModes:
           - audio
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
         LSSupportsOpeningDocumentsInPlace: false
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

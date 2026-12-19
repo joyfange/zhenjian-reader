@@ -76,10 +76,7 @@ struct NotesView: View {
     private var list: some View {
         List {
             Section {
-                Picker("", selection: $filter) {
-                    ForEach(Filter.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
+                GlassSegmented(options: Filter.allCases.map { (value: $0, title: $0.rawValue) }, selection: $filter)
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
             }
@@ -107,6 +104,7 @@ struct NotesView: View {
                                 Label("删除", systemImage: "trash")
                             }
                         }
+                        .listRowBackground(GlassListRowBackground())
                     }
                 } header: {
                     HStack(spacing: 10) {

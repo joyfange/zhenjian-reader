@@ -147,10 +147,7 @@ struct StatsView: View {
     }
 
     private var periodPicker: some View {
-        Picker("时间范围", selection: $period) {
-            ForEach(Period.allCases) { Text($0.rawValue).tag($0) }
-        }
-        .pickerStyle(.segmented)
+        GlassSegmented(options: Period.allCases.map { (value: $0, title: $0.rawValue) }, selection: $period)
     }
 
     // MARK: 概览

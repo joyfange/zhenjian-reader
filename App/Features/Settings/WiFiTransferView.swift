@@ -7,7 +7,7 @@ struct WiFiTransferView: View {
     @ObservedObject private var server = WiFiTransferServer.shared
 
     var body: some View {
-        List {
+        List { Group {
             Section {
                 VStack(spacing: 14) {
                     Image(systemName: "wifi")
@@ -54,7 +54,7 @@ struct WiFiTransferView: View {
                     }
                 }
             }
-        }
+        }.listRowBackground(GlassListRowBackground()) }
         .scrollContentBackground(.hidden)
         .themePage(.settings)
         .navigationTitle("局域网传书")

@@ -24,7 +24,7 @@ struct TOCRulePicker: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            List { Group {
                 Section {
                     row(title: "自动识别", detail: "按常见章节格式自动选择", count: nil) { pending = .auto }
                 } footer: {
@@ -70,7 +70,7 @@ struct TOCRulePicker: View {
                 Section {
                     row(title: "按字数切分", detail: "每章约 6000 字", count: nil) { pending = .bySize }
                 }
-            }
+            }.listRowBackground(GlassListRowBackground()) }
             .scrollContentBackground(.hidden)
             .disabled(working)
             .overlay { if working { ProgressView() } }

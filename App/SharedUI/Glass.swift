@@ -62,3 +62,10 @@ struct GlassGroup<Content: View>: View {
         #endif
     }
 }
+
+/// 列表行的玻璃底：系统列表行默认是不透明的白色（深色模式灰色），放在玻璃界面里很突兀，统一换成毛玻璃
+struct GlassListRowBackground: View {
+    var body: some View {
+        Rectangle().fill(.ultraThinMaterial)
+    }
+}

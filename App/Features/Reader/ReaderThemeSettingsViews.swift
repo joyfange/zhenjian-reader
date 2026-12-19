@@ -478,11 +478,8 @@ struct ReaderThemeEditorView: View {
                             TextField("主题名称", text: $name)
                         }
                         if isNew {
-                            Picker("类型", selection: $dark) {
-                                Text("浅色主题").tag(false)
-                                Text("深色主题").tag(true)
-                            }
-                            .pickerStyle(.segmented)
+                            GlassSegmented(options: [(value: false, title: "浅色主题"), (value: true, title: "深色主题")],
+                                           selection: $dark)
                         }
                     }
                     SettingsCard(title: "颜色") {

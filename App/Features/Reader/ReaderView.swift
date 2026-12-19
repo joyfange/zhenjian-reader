@@ -513,12 +513,9 @@ struct TOCView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Picker("", selection: $tab) {
-                    Text("目录").tag(0)
-                    Text("书签 \(bookmarks.count)").tag(1)
-                    Text("笔记 \(highlights.count)").tag(2)
-                }
-                .pickerStyle(.segmented)
+                GlassSegmented(options: [(value: 0, title: "目录"), (value: 1, title: "书签 \(bookmarks.count)"),
+                                         (value: 2, title: "笔记 \(highlights.count)")],
+                               selection: $tab)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
                 switch tab {

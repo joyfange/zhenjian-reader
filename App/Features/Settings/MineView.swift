@@ -242,7 +242,7 @@ struct AboutView: View {
 /// 开源许可与致谢
 struct AcknowledgementsView: View {
     var body: some View {
-        List {
+        List { Group {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("OpenCC").font(.themed(.headline))
@@ -253,7 +253,7 @@ struct AcknowledgementsView: View {
             } footer: {
                 Text("枕间阅读的代码为原创实现。功能设计参考了开源阅读软件 legado 及其 iOS 移植，在此致谢。")
             }
-        }
+        }.listRowBackground(GlassListRowBackground()) }
         .scrollContentBackground(.hidden)
         .themePage(.settings)
         .navigationTitle("开源许可")

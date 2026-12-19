@@ -22,7 +22,7 @@ struct BackupView: View {
     }
 
     var body: some View {
-        List {
+        List { Group {
             Section {
                 Button { exportToFile() } label: { Label("导出备份文件", systemImage: "square.and.arrow.up") }
                 Button { pickFile() } label: { Label("从备份文件恢复", systemImage: "square.and.arrow.down") }
@@ -57,7 +57,7 @@ struct BackupView: View {
                 Text(autoBackup ? lastBackupText + "。打开 App 时，距上次超过一天会自动备份。" : "打开后，每天第一次打开 App 时自动备份。")
             }
             .disabled(!config.isComplete)
-        }
+        }.listRowBackground(GlassListRowBackground()) }
         .scrollContentBackground(.hidden)
         .themePage(.settings)
         .navigationTitle("备份与恢复")
@@ -76,14 +76,15 @@ struct BackupView: View {
         }
         .sheet(isPresented: $showRemote) {
             NavigationStack {
-                List(remoteFiles, id: \.self) { name in
+                List { ForEach(remoteFiles, id: \.self) { name in
                     Button {
                         showRemote = false
                         restoreRemote(name)
                     } label: {
                         Text(displayName(name))
                     }
-                }
+                }.listRowBackground(GlassListRowBackground()) }
+.scrollContentBackground(.hidden)
                 .overlay {
                     if remoteFiles.isEmpty { ContentUnavailableView("没有备份", systemImage: "icloud.slash") }
                 }

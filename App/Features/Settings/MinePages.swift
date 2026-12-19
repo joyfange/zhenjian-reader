@@ -167,11 +167,7 @@ struct FontManagerView: View {
 
     var body: some View {
         MinePage(title: "字体管理") {
-            Picker("字体用途", selection: $part) {
-                ForEach(Part.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            GlassSegmented(options: Part.allCases.map { (value: $0, title: $0.title) }, selection: $part)
 
             previewCard
 
@@ -422,7 +418,7 @@ struct ReadAloudSettingsView: View {
                     speech.previewVoice()
                 } label: {
                     HStack {
-                        Label(speech.isActive ? "朗读中不能试听" : "试听当前语音", systemImage: "play.circle")
+                        Label(speech.isActive ? "朗读中不能试听（先停止朗读）" : "试听当前语音", systemImage: "play.circle")
                             .foregroundStyle(speech.isActive ? Color.secondary : Color.accentColor)
                         Spacer()
                     }
@@ -445,6 +441,30 @@ struct ReadAloudSettingsView: View {
                     MinePageDivider()
                     sliderRow("对白音调", value: $speech.dialoguePitch, range: 0.7...1.5, format: "%.2f", width: 44)
                 }
+            }
+            MinePageSection(title: "在线朗读", footer: "微软在线语音和朗读源需要联网，声音更自然；选中后在「旁白语音」「对白语音」里就能用。某段在线语音失败时会自动改用系统语音继续读。") {
+                NavigationLink {
+                    OnlineVoicesPage(speech: speech)
+                } label: {
+                    valueRow("在线语音与朗读源", HTTPTTSStore.shared.sources.isEmpty ? "微软在线" : "\(HTTPTTSStore.shared.sources.count) 个朗读源")
+                }
+                .buttonStyle(.plain)
+                MinePageDivider()
+                HStack {
+                    Text("预下载段数")
+                    Spacer()
+                    Text("\(speech.preloadCount) 段").foregroundStyle(.secondary)
+                    Stepper("", value: $speech.preloadCount, in: 1...10).labelsHidden()
+                }
+                .frame(minHeight: 50)
+            }
+            MinePageSection(title: "AI 多角色", footer: "用大模型判断每句对白是谁说的，按角色换语音朗读（参照 legado）。需要自己的 OpenAI 兼容接口密钥。") {
+                NavigationLink {
+                    AIRoleSettingsPage()
+                } label: {
+                    valueRow("AI 多角色朗读", AIRoleStore.shared.enabled ? "已开启" : "关闭")
+                }
+                .buttonStyle(.plain)
             }
             MinePageSection(title: "朗读方式") {
                 sliderRow("段间停顿", value: $speech.paragraphPause, range: 0...1.5, format: "%.2f 秒", width: 62)
@@ -688,26 +708,29 @@ struct VoicePickerPage: View {
     let title: String
     let noneTitle: String
     @Binding var selection: String
-    @State private var preview = AVSpeechSynthesizer()
+    @ObservedObject private var speech = ReadAloudController.shared
 
     var body: some View {
-        let voices = ReadAloudController.voiceOptions
-        let groups = Dictionary(grouping: voices, by: \.group)
-        let order = ["个人语音", "普通话", "台湾国语", "粤语"]
-        let keys = groups.keys.sorted { (order.firstIndex(of: $0) ?? 99, $0) < (order.firstIndex(of: $1) ?? 99, $1) }
+        let groups = ReadAloudController.allVoiceGroups
         MinePage(title: title) {
+            if let error = speech.onlineError {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.themed(.footnote))
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 6)
+            }
             MinePageSection(title: nil) {
                 row(id: "", title: noneTitle)
             }
-            ForEach(keys, id: \.self) { key in
-                MinePageSection(title: key) {
-                    ForEach(Array((groups[key] ?? []).enumerated()), id: \.element.id) { index, voice in
+            ForEach(groups, id: \.0) { group, voices in
+                MinePageSection(title: group) {
+                    ForEach(Array(voices.enumerated()), id: \.element.id) { index, voice in
                         if index > 0 { MinePageDivider() }
                         row(id: voice.id, title: voice.title)
                     }
                 }
             }
-            Text("想要更自然的声音：系统设置 › 辅助功能 › 朗读内容 › 声音 › 中文，下载「增强」或「高级」语音。")
+            Text("点一下即选中并试听。想要更自然的系统声音：系统设置 › 辅助功能 › 朗读内容 › 声音 › 中文，下载「增强」或「高级」语音；在线语音需要联网。")
                 .font(.themed(.caption))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 6)
@@ -1075,7 +1098,7 @@ struct TOCRuleEditor: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            Form { Group {
                 Section("名称") {
                     TextField("例如 第X话", text: $rule.name)
                 }
@@ -1115,7 +1138,7 @@ struct TOCRuleEditor: View {
                         }
                     }
                 }
-            }
+            }.listRowBackground(GlassListRowBackground()) }
             .scrollContentBackground(.hidden)
             .navigationTitle(rule.name.isEmpty ? "新建规则" : rule.name)
             .navigationBarTitleDisplayMode(.inline)
