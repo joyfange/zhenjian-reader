@@ -424,8 +424,30 @@ struct AppearancePickerRow<Value: Hashable>: View {
         options.first(where: { $0.0 == selection })?.1 ?? ""
     }
 
-    // 进入单选列表页选择（不用弹出菜单：iOS 26 菜单会把卡片拎起变形，滚动时错位乱跳）
+    // 两三个选项：卡片里直接用分段控件，一点就切换、立即预览；
+    // 选项多：进入单选列表页（都不用弹出菜单：iOS 26 菜单会把卡片拎起变形，滚动时错位乱跳）
     var body: some View {
+        if options.count <= 3 {
+            AppearanceCard {
+                HStack(spacing: 10) {
+                    Text(title).foregroundStyle(.primary).lineLimit(1)
+                    Spacer(minLength: 8)
+                    Picker(title, selection: $selection) {
+                        ForEach(options.indices, id: \.self) { index in
+                            Text(options[index].1).tag(options[index].0)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                }
+            }
+        } else {
+            listLink
+        }
+    }
+
+    private var listLink: some View {
         NavigationLink {
             AppearanceChoicePage(title: title, options: options, selection: $selection)
         } label: {

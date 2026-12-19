@@ -14,6 +14,7 @@ struct ReaderThemeSection: View {
     @State private var showPhotos = false
     @State private var photoItem: PhotosPickerItem?
     @State private var deleting: ReaderTheme?
+    @State private var actionTheme: ReaderTheme?
     @State private var showSaveAs = false
     @State private var saveAsName = ""
     @State private var message: String?
@@ -56,6 +57,20 @@ struct ReaderThemeSection: View {
                 photoItem = nil
             }
         }
+        .confirmationDialog(actionTheme?.name ?? "", isPresented: Binding(get: { actionTheme != nil }, set: { if !$0 { actionTheme = nil } }),
+                            titleVisibility: .visible, presenting: actionTheme) { theme in
+            Button("编辑颜色和背景图") {
+                editor = ReaderThemeEditorTarget(themeID: theme.id, dark: theme.isDark)
+            }
+            if theme != current {
+                Button("隐藏") { settings.updateThemes { ReaderThemeLibrary.setHidden(theme.id, true) } }
+            }
+            Button("删除", role: .destructive) {
+                // 等这个选项框收起后再弹删除确认
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { deleting = theme }
+            }
+            Button("取消", role: .cancel) {}
+        }
         .confirmationDialog("删除主题？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             titleVisibility: .visible) {
             Button("删除「\(deleting?.name ?? "")」", role: .destructive) {
@@ -85,24 +100,16 @@ struct ReaderThemeSection: View {
     private func swatchGrid(dark: Bool) -> some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 5), spacing: 12) {
             ForEach(ReaderThemeLibrary.themes(dark: dark), id: \.id) { theme in
-                ReaderThemeSwatch(name: theme.name, palette: settings.palette(for: theme), selected: current == theme) {
-                    if current == theme {
-                        editor = ReaderThemeEditorTarget(themeID: theme.id, dark: dark)
-                    } else {
-                        settings.select(theme)
-                    }
-                }
-                .contextMenu {
-                    Button { editor = ReaderThemeEditorTarget(themeID: theme.id, dark: dark) } label: {
-                        Label("编辑颜色和背景图", systemImage: "slider.horizontal.3")
-                    }
-                    if theme != current {
-                        Button { settings.updateThemes { ReaderThemeLibrary.setHidden(theme.id, true) } } label: {
-                            Label("隐藏", systemImage: "eye.slash")
-                        }
-                    }
-                    Button(role: .destructive) { deleting = theme } label: { Label("删除", systemImage: "trash") }
-                }
+                // 长按不用 contextMenu：系统会把色块连同周围的玻璃卡片一起拎起来，出现一圈玻璃框；改成底部选项
+                ReaderThemeSwatch(name: theme.name, palette: settings.palette(for: theme), selected: current == theme,
+                                  action: {
+                                      if current == theme {
+                                          editor = ReaderThemeEditorTarget(themeID: theme.id, dark: dark)
+                                      } else {
+                                          settings.select(theme)
+                                      }
+                                  },
+                                  onLongPress: { actionTheme = theme })
             }
             Button {
                 editor = ReaderThemeEditorTarget(themeID: nil, dark: dark)
@@ -367,10 +374,10 @@ struct ReaderThemeSwatch: View {
     let palette: ReaderPalette
     let selected: Bool
     let action: () -> Void
+    var onLongPress: (() -> Void)? = nil
 
     var body: some View {
-        Button(action: action) {
-            VStack(spacing: 5) {
+        VStack(spacing: 5) {
                 ZStack {
                     Circle().fill(palette.background.color)
                     if let path = palette.backgroundImagePath, let image = ReaderImageCache.image(at: path) {
@@ -381,10 +388,17 @@ struct ReaderThemeSwatch: View {
                 .frame(width: 42, height: 42)
                 .overlay(Circle().stroke(selected ? Color.accentColor : Color.gray.opacity(0.3), lineWidth: selected ? 3 : 1))
                 Text(name).font(.caption2).foregroundStyle(selected ? .primary : .secondary).lineLimit(1)
-            }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: action)
+        .onLongPressGesture(minimumDuration: 0.45) {
+            guard let onLongPress else { return }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            onLongPress()
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(named: "更多操作") { onLongPress?() }
     }
 }
 

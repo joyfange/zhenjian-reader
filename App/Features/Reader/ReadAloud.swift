@@ -33,6 +33,20 @@ final class ReadAloudController: NSObject, ObservableObject {
         static let pause = "tts.paragraphPause"
         static let continues = "tts.continues"
         static let followPage = "tts.followPage"
+        static let pitch = "tts.pitch"
+        static let mix = "tts.mixWithOthers"
+        static let remoteParagraph = "tts.remoteParagraph"
+        static let defaultSleep = "tts.defaultSleep"
+        static let skipPromotions = "tts.skipPromotions"
+        static let blockWords = "tts.blockWords"
+        static let pronunciations = "tts.pronunciations"
+    }
+
+    /// 读音修正：把读错的字词换成正确读法再读（参照 legado）
+    struct Pronunciation: Codable, Hashable, Identifiable {
+        var id = UUID()
+        var from: String
+        var to: String
     }
 
     @Published private(set) var state: State = .idle
@@ -59,6 +73,25 @@ final class ReadAloudController: NSObject, ObservableObject {
     @Published var paragraphPause: Double { didSet { save(paragraphPause, Keys.pause) } }
     @Published var continuesChapters: Bool { didSet { save(continuesChapters, Keys.continues) } }
     @Published var followsPage: Bool { didSet { save(followsPage, Keys.followPage) } }
+    /// 旁白音调（0.5 低沉 ~ 2.0 高亮）
+    @Published var pitch: Double { didSet { save(pitch, Keys.pitch); restartCurrentSegment() } }
+    /// 与其他应用同时播放（关闭时朗读独占音频）
+    @Published var mixWithOthers: Bool { didSet { save(mixWithOthers, Keys.mix); if isActive { activateSession() } } }
+    /// 耳机 / 锁屏的上一首、下一首：true 切换段落，false 切换章节
+    @Published var remoteSkipsParagraph: Bool { didSet { save(remoteSkipsParagraph, Keys.remoteParagraph) } }
+    /// 每次开始朗读时自动开启的定时：0 不定时，-1 读完本章，其余为分钟
+    @Published var defaultSleep: Int { didSet { save(defaultSleep, Keys.defaultSleep) } }
+    /// 跳过推广语和网址
+    @Published var skipPromotions: Bool { didSet { save(skipPromotions, Keys.skipPromotions); restartCurrentSegment() } }
+    /// 朗读屏蔽词：含有这些词的句子直接略过
+    @Published var blockWords: [String] { didSet { save(blockWords, Keys.blockWords); restartCurrentSegment() } }
+    /// 读音修正
+    @Published var pronunciations: [Pronunciation] {
+        didSet {
+            if let data = try? JSONEncoder().encode(pronunciations) { save(data, Keys.pronunciations) }
+            restartCurrentSegment()
+        }
+    }
 
     /// 阅读设置里「屏幕常亮」的值；停止朗读后恢复成它
     var screenBaseline: () -> Bool = { false }
@@ -84,6 +117,8 @@ final class ReadAloudController: NSObject, ObservableObject {
         let base: Int
         let isFirst: Bool
         let isLast: Bool
+        /// 朗读文字与正文一致（没被过滤改动）：逐字跟读定位才可靠
+        var exact = true
     }
 
     private var pending: [Int: Item] = [:]
@@ -109,6 +144,15 @@ final class ReadAloudController: NSObject, ObservableObject {
         paragraphPause = defaults.object(forKey: Keys.pause) as? Double ?? 0.25
         continuesChapters = defaults.object(forKey: Keys.continues) as? Bool ?? true
         followsPage = defaults.object(forKey: Keys.followPage) as? Bool ?? true
+        let storedNarratorPitch = defaults.double(forKey: Keys.pitch)
+        pitch = storedNarratorPitch > 0 ? min(max(storedNarratorPitch, 0.5), 2.0) : 1.0
+        mixWithOthers = defaults.object(forKey: Keys.mix) as? Bool ?? false
+        remoteSkipsParagraph = defaults.object(forKey: Keys.remoteParagraph) as? Bool ?? false
+        defaultSleep = defaults.integer(forKey: Keys.defaultSleep)
+        skipPromotions = defaults.object(forKey: Keys.skipPromotions) as? Bool ?? true
+        blockWords = defaults.stringArray(forKey: Keys.blockWords) ?? []
+        pronunciations = defaults.data(forKey: Keys.pronunciations)
+            .flatMap { try? JSONDecoder().decode([Pronunciation].self, from: $0) } ?? []
         super.init()
         synthesizer.delegate = self
     }
@@ -160,12 +204,41 @@ final class ReadAloudController: NSObject, ObservableObject {
 
     static var voiceOptions: [VoiceOption] {
         AVSpeechSynthesisVoice.speechVoices()
-            .filter { $0.language.hasPrefix("zh") }
+            .filter { $0.language.hasPrefix("zh") || isPersonalVoice($0) }
             .sorted { ($0.language, -$0.quality.rawValue, $0.name) < ($1.language, -$1.quality.rawValue, $1.name) }
             .map { voice in
                 let quality = voice.quality == .premium ? " · 高级" : (voice.quality == .enhanced ? " · 增强" : "")
-                return VoiceOption(id: voice.identifier, title: voice.name + quality, group: regionName(voice.language))
+                let group = isPersonalVoice(voice) ? "个人语音" : regionName(voice.language)
+                return VoiceOption(id: voice.identifier, title: voice.name + quality, group: group)
             }
+    }
+
+    static func isPersonalVoice(_ voice: AVSpeechSynthesisVoice) -> Bool {
+        if #available(iOS 17.0, *) { return voice.voiceTraits.contains(.isPersonalVoice) }
+        return false
+    }
+
+    /// 个人语音授权（iOS 17 起，参照 Yuedu）：授权后用户录制的个人语音出现在语音列表里
+    static var personalVoiceStatus: String {
+        if #available(iOS 17.0, *) {
+            switch AVSpeechSynthesizer.personalVoiceAuthorizationStatus {
+            case .authorized: return "已允许"
+            case .denied: return "已拒绝"
+            case .unsupported: return "此设备不支持"
+            default: return "未设置"
+            }
+        }
+        return "需要 iOS 17"
+    }
+
+    static func requestPersonalVoice(_ completion: @escaping @MainActor (String) -> Void) {
+        if #available(iOS 17.0, *) {
+            AVSpeechSynthesizer.requestPersonalVoiceAuthorization { _ in
+                Task { @MainActor in completion(personalVoiceStatus) }
+            }
+        } else {
+            Task { @MainActor in completion(personalVoiceStatus) }
+        }
     }
 
     static func regionName(_ language: String) -> String {
@@ -210,6 +283,7 @@ final class ReadAloudController: NSObject, ObservableObject {
             }
         }
         begin()
+        if sleepMode == 0, defaultSleep != 0 { setSleep(defaultSleep) }
     }
 
     func togglePlay(with vm: ReaderViewModel) {
@@ -296,6 +370,33 @@ final class ReadAloudController: NSObject, ObservableObject {
         resetQueue()
         load(chapter: target)
         nextIndex = 0
+        begin()
+    }
+
+    /// 上一段 / 下一段
+    func skipSegment(forward: Bool) {
+        guard let vm, isActive else { return }
+        let base = current ?? Item(chapter: chapter, segment: max(segmentIndex, 0), segmentCount: segments.count,
+                                   segmentRange: NSRange(location: 0, length: 0), base: 0, isFirst: true, isLast: true)
+        resetQueue()
+        load(chapter: base.chapter)
+        var target = base.segment + (forward ? 1 : -1)
+        if target < 0 {
+            if vm.chapters.indices.contains(base.chapter - 1) {
+                load(chapter: base.chapter - 1)
+                target = max(segments.count - 1, 0)
+            } else {
+                target = 0
+            }
+        } else if target >= segments.count {
+            guard vm.chapters.indices.contains(base.chapter + 1) else {
+                stop()
+                return
+            }
+            load(chapter: base.chapter + 1)
+            target = 0
+        }
+        nextIndex = min(target, segments.count)
         begin()
     }
 
@@ -391,28 +492,35 @@ final class ReadAloudController: NSObject, ObservableObject {
         let text = vm.speechText(chapter: chapter)
         let range = segments[index]
         let parts = dialogueEnabled ? Self.dialogueParts(in: text, range: range) : [(range, false)]
-        guard !parts.isEmpty else { return }
+        // 朗读过滤：屏蔽词、推广语、网址、读音修正（只影响朗读，不改变正文显示）
+        let spokenParts: [(range: NSRange, dialogue: Bool, text: String, exact: Bool)] = parts.compactMap { part in
+            let original = text.substring(with: part.0)
+                .replacingOccurrences(of: "\u{FFFC}", with: " ")
+                .replacingOccurrences(of: "\u{2028}", with: " ")
+            let spoken = Self.filtered(original, blockWords: blockWords, pronunciations: pronunciations,
+                                       skipPromotions: skipPromotions)
+            guard spoken.unicodeScalars.contains(where: { CharacterSet.alphanumerics.contains($0) }) else { return nil }
+            return (part.0, part.1, spoken, spoken == original)
+        }
+        guard !spokenParts.isEmpty else { return }
         queuedSegments += 1
         let narrator = voice(for: voiceID)
         let dialogue = dialogueVoiceID.isEmpty ? narrator : voice(for: dialogueVoiceID)
         let base = Double(AVSpeechUtteranceDefaultSpeechRate)
         let rate = Float(min(max(base * speed, Double(AVSpeechUtteranceMinimumSpeechRate)),
                              Double(AVSpeechUtteranceMaximumSpeechRate)))
-        for (offset, part) in parts.enumerated() {
-            let spoken = text.substring(with: part.0)
-                .replacingOccurrences(of: "\u{FFFC}", with: " ")
-                .replacingOccurrences(of: "\u{2028}", with: " ")
-            let utterance = TokenUtterance(string: spoken)
+        for (offset, part) in spokenParts.enumerated() {
+            let utterance = TokenUtterance(string: part.text)
             nextToken += 1
             utterance.token = nextToken
             utterance.rate = rate
-            utterance.voice = part.1 ? dialogue : narrator
-            utterance.pitchMultiplier = part.1 ? Float(min(max(dialoguePitch, 0.5), 2.0)) : 1.0
-            let isLast = offset == parts.count - 1
+            utterance.voice = part.dialogue ? dialogue : narrator
+            utterance.pitchMultiplier = part.dialogue ? Float(min(max(dialoguePitch, 0.5), 2.0)) : Float(min(max(pitch, 0.5), 2.0))
+            let isLast = offset == spokenParts.count - 1
             utterance.postUtteranceDelay = isLast ? paragraphPause : 0
             pending[utterance.token] = Item(chapter: chapter, segment: index, segmentCount: segments.count,
-                                                        segmentRange: range, base: part.0.location,
-                                                        isFirst: offset == 0, isLast: isLast)
+                                                        segmentRange: range, base: part.range.location,
+                                                        isFirst: offset == 0, isLast: isLast, exact: part.exact)
             synthesizer.speak(utterance)
         }
     }
@@ -420,6 +528,92 @@ final class ReadAloudController: NSObject, ObservableObject {
     private func voice(for id: String) -> AVSpeechSynthesisVoice? {
         if !id.isEmpty, let voice = AVSpeechSynthesisVoice(identifier: id) { return voice }
         return AVSpeechSynthesisVoice(language: "zh-CN")
+    }
+
+    // MARK: 朗读过滤
+
+    private static let urlPattern = try? NSRegularExpression(
+        pattern: "(https?://|www\\.)[A-Za-z0-9._~:/?#\\[\\]@!$&'()*+,;=%-]+", options: [.caseInsensitive])
+    private static let promotionKeywords = [
+        "请收藏", "收藏本站", "记住本站", "本站网址", "最新章节", "手机阅读", "手机版阅读", "天才一秒",
+        "无弹窗", "免费阅读", "本章未完", "点击下一页", "百度搜索", "笔趣阁", "首发网址", "最快更新"
+    ]
+    private static let sentenceEndCharacters: Set<Character> = ["。", "！", "？", "!", "?", "；", ";", "…"]
+
+    /// 只影响朗读的文字处理：去网址、略过推广短句和含屏蔽词的句子，再做读音修正
+    static func filtered(_ raw: String, blockWords: [String], pronunciations: [Pronunciation],
+                         skipPromotions: Bool) -> String {
+        var text = raw
+        if skipPromotions, let regex = urlPattern {
+            text = regex.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: (text as NSString).length),
+                                                  withTemplate: "")
+        }
+        let words = blockWords.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        if skipPromotions || !words.isEmpty {
+            var sentences: [String] = []
+            var currentSentence = ""
+            for character in text {
+                currentSentence.append(character)
+                if sentenceEndCharacters.contains(character) {
+                    sentences.append(currentSentence)
+                    currentSentence = ""
+                }
+            }
+            if !currentSentence.isEmpty { sentences.append(currentSentence) }
+            let kept = sentences.filter { sentence in
+                if words.contains(where: { sentence.contains($0) }) { return false }
+                if skipPromotions, sentence.count <= 40,
+                   promotionKeywords.contains(where: { sentence.contains($0) }) { return false }
+                return true
+            }
+            if kept.count != sentences.count { text = kept.joined() }
+        }
+        for item in pronunciations where !item.from.isEmpty {
+            text = text.replacingOccurrences(of: item.from, with: item.to)
+        }
+        return text
+    }
+
+    // MARK: 试听、恢复默认
+
+    private let previewSynthesizer = AVSpeechSynthesizer()
+
+    /// 试听当前语音、语速、音调（朗读中不试听）
+    func previewVoice(_ id: String? = nil, sample: String = "你好，这是朗读试听。选一本喜欢的书，开始聆听吧。") {
+        guard !isActive else { return }
+        previewSynthesizer.stopSpeaking(at: .immediate)
+        let utterance = AVSpeechUtterance(string: sample)
+        utterance.voice = voice(for: id ?? voiceID)
+        let base = Double(AVSpeechUtteranceDefaultSpeechRate)
+        utterance.rate = Float(min(max(base * speed, Double(AVSpeechUtteranceMinimumSpeechRate)),
+                                   Double(AVSpeechUtteranceMaximumSpeechRate)))
+        utterance.pitchMultiplier = Float(min(max(pitch, 0.5), 2.0))
+        previewSynthesizer.speak(utterance)
+    }
+
+    func stopPreview() {
+        previewSynthesizer.stopSpeaking(at: .immediate)
+    }
+
+    /// 朗读设置恢复默认（屏蔽词、读音修正保留）
+    func resetSettings() {
+        speed = 1.0
+        voiceID = ""
+        pitch = 1.0
+        highlightEnabled = true
+        lightHighlightHex = Self.defaultLightHighlight
+        darkHighlightHex = Self.defaultDarkHighlight
+        wakeLock = false
+        dialogueEnabled = false
+        dialogueVoiceID = ""
+        dialoguePitch = 1.15
+        paragraphPause = 0.25
+        continuesChapters = true
+        followsPage = true
+        mixWithOthers = false
+        remoteSkipsParagraph = false
+        defaultSleep = 0
+        skipPromotions = true
     }
 
     // MARK: 切分
@@ -543,7 +737,7 @@ final class ReadAloudController: NSObject, ObservableObject {
     }
 
     fileprivate func willSpeak(_ id: Int, location: Int) {
-        guard let item = pending[id] else { return }
+        guard let item = pending[id], item.exact else { return }
         if item.chapter == chapter { noteProgress(item.base + location) }
         guard followsPage else { return }
         vm?.followSpeech(chapter: item.chapter, offset: item.base + location)
@@ -559,7 +753,7 @@ final class ReadAloudController: NSObject, ObservableObject {
 
     private func activateSession() {
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .spokenAudio, options: [])
+        try? session.setCategory(.playback, mode: .spokenAudio, options: mixWithOthers ? [.mixWithOthers] : [])
         try? session.setActive(true)
     }
 
@@ -621,11 +815,17 @@ final class ReadAloudController: NSObject, ObservableObject {
             return .success
         }
         center.nextTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.skipChapter(forward: true) }
+            Task { @MainActor in
+                guard let self else { return }
+                if self.remoteSkipsParagraph { self.skipSegment(forward: true) } else { self.skipChapter(forward: true) }
+            }
             return .success
         }
         center.previousTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.skipChapter(forward: false) }
+            Task { @MainActor in
+                guard let self else { return }
+                if self.remoteSkipsParagraph { self.skipSegment(forward: false) } else { self.skipChapter(forward: false) }
+            }
             return .success
         }
     }
@@ -806,6 +1006,10 @@ struct ReadAloudPanel: View {
                 speech.skipChapter(forward: false)
             }
             Spacer()
+            chapterButton("上一段", symbol: "chevron.backward.2", enabled: speech.isActive) {
+                speech.skipSegment(forward: false)
+            }
+            Spacer()
             Button {
                 speech.togglePlay(with: vm)
             } label: {
@@ -817,6 +1021,10 @@ struct ReadAloudPanel: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            Spacer()
+            chapterButton("下一段", symbol: "chevron.forward.2", enabled: speech.isActive) {
+                speech.skipSegment(forward: true)
+            }
             Spacer()
             chapterButton("下一章", symbol: "forward.fill", enabled: speech.canSkip(forward: true)) {
                 speech.skipChapter(forward: true)
@@ -831,7 +1039,7 @@ struct ReadAloudPanel: View {
                 Image(systemName: symbol).font(.system(size: 20))
                 Text(title).font(.system(size: 11))
             }
-            .frame(minWidth: 56, minHeight: 50)
+            .frame(minWidth: 44, minHeight: 50)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

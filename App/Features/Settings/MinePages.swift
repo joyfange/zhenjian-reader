@@ -216,19 +216,24 @@ struct FontManagerView: View {
 
 struct ReadAloudSettingsView: View {
     @ObservedObject var speech: ReadAloudController
+    @State private var confirmReset = false
+    @State private var personalVoice = ReadAloudController.personalVoiceStatus
+
+    private static let sleepOptions: [(value: Int, title: String, detail: String?)] = [
+        (0, "不定时", nil), (-1, "读完本章停止", nil), (15, "15 分钟", nil), (30, "30 分钟", nil),
+        (45, "45 分钟", nil), (60, "60 分钟", nil), (90, "90 分钟", nil)
+    ]
+
+    private var sleepTitle: String {
+        Self.sleepOptions.first { $0.value == speech.defaultSleep }?.title ?? "\(speech.defaultSleep) 分钟"
+    }
 
     var body: some View {
-        MinePage(title: "朗读") {
-            MinePageSection(title: "声音") {
-                HStack {
-                    Text("语速")
-                    Slider(value: $speech.speed, in: ReadAloudController.speedRange, step: 0.05)
-                    Text(String(format: "%.2f×", speech.speed))
-                        .font(.themed(.callout).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .frame(width: 52, alignment: .trailing)
-                }
-                .frame(minHeight: 50)
+        MinePage(title: "朗读设置") {
+            MinePageSection(title: "语音", footer: "语速范围 0.5× - 2.0×（iOS 系统语音的限制）；音调 0.5 低沉、1.0 正常、2.0 高亮。") {
+                sliderRow("语速", value: $speech.speed, range: ReadAloudController.speedRange, format: "%.2f×", width: 56)
+                MinePageDivider()
+                sliderRow("音调", value: $speech.pitch, range: 0.5...2.0, format: "%.2f", width: 44)
                 MinePageDivider()
                 NavigationLink {
                     VoicePickerPage(title: "旁白语音", noneTitle: "系统默认", selection: $speech.voiceID)
@@ -236,6 +241,20 @@ struct ReadAloudSettingsView: View {
                     valueRow("旁白语音", ReadAloudController.voiceTitle(speech.voiceID))
                 }
                 .buttonStyle(.plain)
+                MinePageDivider()
+                Button {
+                    speech.previewVoice()
+                } label: {
+                    HStack {
+                        Label(speech.isActive ? "朗读中不能试听" : "试听当前语音", systemImage: "play.circle")
+                            .foregroundStyle(speech.isActive ? Color.secondary : Color.accentColor)
+                        Spacer()
+                    }
+                    .frame(minHeight: 50)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(speech.isActive)
             }
             MinePageSection(title: "对白配音", footer: "引号里的对白换一种声音、音调来读，和旁白区分开。") {
                 Toggle("对白换声朗读", isOn: $speech.dialogueEnabled).frame(minHeight: 50)
@@ -248,37 +267,128 @@ struct ReadAloudSettingsView: View {
                     }
                     .buttonStyle(.plain)
                     MinePageDivider()
-                    HStack {
-                        Text("对白音调")
-                        Slider(value: $speech.dialoguePitch, in: 0.7...1.5, step: 0.05)
-                        Text(String(format: "%.2f", speech.dialoguePitch))
-                            .font(.themed(.callout).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .frame(width: 44, alignment: .trailing)
-                    }
-                    .frame(minHeight: 50)
+                    sliderRow("对白音调", value: $speech.dialoguePitch, range: 0.7...1.5, format: "%.2f", width: 44)
                 }
             }
             MinePageSection(title: "朗读方式") {
-                HStack {
-                    Text("段间停顿")
-                    Slider(value: $speech.paragraphPause, in: 0...1.5, step: 0.05)
-                    Text(String(format: "%.2f 秒", speech.paragraphPause))
-                        .font(.themed(.callout).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .frame(width: 62, alignment: .trailing)
-                }
-                .frame(minHeight: 50)
+                sliderRow("段间停顿", value: $speech.paragraphPause, range: 0...1.5, format: "%.2f 秒", width: 62)
                 MinePageDivider()
                 Toggle("读完自动读下一章", isOn: $speech.continuesChapters).frame(minHeight: 50)
                 MinePageDivider()
                 Toggle("翻页跟随朗读", isOn: $speech.followsPage).frame(minHeight: 50)
+            }
+            MinePageSection(title: "朗读过滤",
+                            footer: "只影响朗读，不改变正文显示。开启「跳过推广语和网址」后会略过「请收藏本站」这类推广短句和网址；屏蔽词所在的句子朗读时直接略过；读音修正把读错的字词换成正确读法再读。") {
+                Toggle("跳过推广语和网址", isOn: $speech.skipPromotions).frame(minHeight: 50)
                 MinePageDivider()
+                NavigationLink {
+                    ReadAloudBlockWordsPage(speech: speech)
+                } label: {
+                    valueRow("朗读屏蔽词", speech.blockWords.isEmpty ? "未设置" : "\(speech.blockWords.count) 条")
+                }
+                .buttonStyle(.plain)
+                MinePageDivider()
+                NavigationLink {
+                    ReadAloudPronunciationPage(speech: speech)
+                } label: {
+                    valueRow("读音修正", speech.pronunciations.isEmpty ? "未设置" : "\(speech.pronunciations.count) 条")
+                }
+                .buttonStyle(.plain)
+            }
+            MinePageSection(title: "朗读高亮", footer: "正在朗读的段落改用这个颜色的文字显示，翻页和滚动模式都一样。") {
                 Toggle("朗读高亮", isOn: $speech.highlightEnabled).frame(minHeight: 50)
+                if speech.highlightEnabled {
+                    MinePageDivider()
+                    ColorPicker("浅色主题高亮色", selection: hexBinding(\.lightHighlightHex), supportsOpacity: false)
+                        .frame(minHeight: 50)
+                    MinePageDivider()
+                    ColorPicker("深色主题高亮色", selection: hexBinding(\.darkHighlightHex), supportsOpacity: false)
+                        .frame(minHeight: 50)
+                }
+            }
+            MinePageSection(title: "定时与屏幕", footer: "默认定时在每次开始朗读时自动开启，朗读面板的「定时停止」可以临时改。屏幕常亮只防止自动锁屏，按电源键锁屏后朗读在后台继续。") {
+                NavigationLink {
+                    OptionListPage(title: "默认定时停止", options: Self.sleepOptions, selection: $speech.defaultSleep)
+                } label: {
+                    valueRow("默认定时停止", sleepTitle)
+                }
+                .buttonStyle(.plain)
                 MinePageDivider()
                 Toggle("朗读时保持屏幕常亮", isOn: $speech.wakeLock).frame(minHeight: 50)
             }
+            MinePageSection(title: "音频与控制", footer: "开启「与其他应用同时播放」后，朗读和音乐等其他音频一起播放；关闭时朗读独占音频。来电时朗读总会暂停。") {
+                Toggle("与其他应用同时播放", isOn: $speech.mixWithOthers).frame(minHeight: 50)
+                MinePageDivider()
+                NavigationLink {
+                    OptionListPage(title: "上一首 / 下一首",
+                                   options: [(value: false, title: "切换章节", detail: "耳机、锁屏、控制中心的上一首 / 下一首切换章节"),
+                                             (value: true, title: "切换段落", detail: "耳机、锁屏、控制中心的上一首 / 下一首切换段落")],
+                                   selection: $speech.remoteSkipsParagraph)
+                } label: {
+                    valueRow("上一首 / 下一首", speech.remoteSkipsParagraph ? "切换段落" : "切换章节")
+                }
+                .buttonStyle(.plain)
+            }
+            MinePageSection(title: "个人语音", footer: "授权后，你在「设置 › 辅助功能 › 个人语音」里录制的声音会出现在语音列表的「个人语音」分组里（iOS 17 起）。") {
+                HStack {
+                    Text("个人语音")
+                    Spacer()
+                    Text(personalVoice).foregroundStyle(.secondary)
+                }
+                .frame(minHeight: 50)
+                if personalVoice == "未设置" {
+                    MinePageDivider()
+                    Button {
+                        ReadAloudController.requestPersonalVoice { personalVoice = $0 }
+                    } label: {
+                        HStack {
+                            Text("允许使用个人语音").foregroundStyle(Color.accentColor)
+                            Spacer()
+                        }
+                        .frame(minHeight: 50)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            MinePageSection(title: nil) {
+                Button(role: .destructive) { confirmReset = true } label: {
+                    HStack {
+                        Text("恢复默认设置").foregroundStyle(.red)
+                        Spacer()
+                    }
+                    .frame(minHeight: 50)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
         }
+        .onDisappear { speech.stopPreview() }
+        .confirmationDialog("把朗读设置恢复为默认值？", isPresented: $confirmReset, titleVisibility: .visible) {
+            Button("恢复默认设置", role: .destructive) { speech.resetSettings() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("语音、语速、音调、对白、高亮、定时和音频设置恢复默认；屏蔽词和读音修正保留。")
+        }
+    }
+
+    private func hexBinding(_ keyPath: ReferenceWritableKeyPath<ReadAloudController, String>) -> Binding<Color> {
+        Binding(
+            get: { Color(uiColor: UIColor(readAloudHex: speech[keyPath: keyPath]) ?? .systemRed) },
+            set: { speech[keyPath: keyPath] = UIColor($0).readAloudHex })
+    }
+
+    private func sliderRow(_ title: String, value: Binding<Double>, range: ClosedRange<Double>,
+                           format: String, width: CGFloat) -> some View {
+        HStack {
+            Text(title)
+            Slider(value: value, in: range, step: 0.05)
+            Text(String(format: format, value.wrappedValue))
+                .font(.themed(.callout).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: width, alignment: .trailing)
+        }
+        .frame(minHeight: 50)
     }
 
     private func valueRow(_ title: String, _ value: String) -> some View {
@@ -295,6 +405,113 @@ struct ReadAloudSettingsView: View {
     }
 }
 
+/// 朗读屏蔽词：含这些词的句子朗读时略过
+struct ReadAloudBlockWordsPage: View {
+    @ObservedObject var speech: ReadAloudController
+    @State private var input = ""
+
+    var body: some View {
+        MinePage(title: "朗读屏蔽词") {
+            MinePageSection(title: "添加", footer: "可以一次输入多个，用空格或逗号隔开。只影响朗读，不改变正文显示。") {
+                HStack {
+                    TextField("例如：本章完", text: $input)
+                        .submitLabel(.done)
+                        .onSubmit(add)
+                    Button("添加", action: add)
+                        .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                .frame(minHeight: 50)
+            }
+            if !speech.blockWords.isEmpty {
+                MinePageSection(title: "已添加 \(speech.blockWords.count) 条") {
+                    ForEach(Array(speech.blockWords.enumerated()), id: \.offset) { index, word in
+                        if index > 0 { MinePageDivider() }
+                        HStack {
+                            Text(word)
+                            Spacer()
+                            Button {
+                                speech.blockWords.remove(at: index)
+                            } label: {
+                                Image(systemName: "minus.circle.fill").foregroundStyle(.red)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("删除\(word)")
+                        }
+                        .frame(minHeight: 46)
+                    }
+                }
+            }
+        }
+    }
+
+    private func add() {
+        let words = input
+            .components(separatedBy: CharacterSet(charactersIn: " ,，、\n"))
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !speech.blockWords.contains($0) }
+        guard !words.isEmpty else { return }
+        var seen = Set<String>()
+        speech.blockWords += words.filter { seen.insert($0).inserted }
+        input = ""
+    }
+}
+
+/// 读音修正：原文 → 读作
+struct ReadAloudPronunciationPage: View {
+    @ObservedObject var speech: ReadAloudController
+    @State private var from = ""
+    @State private var to = ""
+
+    var body: some View {
+        MinePage(title: "读音修正") {
+            MinePageSection(title: "添加", footer: "朗读时把「原文」换成「读作」再读，例如「长孙」读作「掌孙」。只影响朗读，不改变正文显示。") {
+                TextField("原文", text: $from).frame(minHeight: 46)
+                MinePageDivider()
+                TextField("读作", text: $to).frame(minHeight: 46)
+                MinePageDivider()
+                Button {
+                    let source = from.trimmingCharacters(in: .whitespaces)
+                    guard !source.isEmpty else { return }
+                    speech.pronunciations.removeAll { $0.from == source }
+                    speech.pronunciations.append(.init(from: source, to: to.trimmingCharacters(in: .whitespaces)))
+                    from = ""
+                    to = ""
+                } label: {
+                    HStack {
+                        Text("添加").foregroundStyle(Color.accentColor)
+                        Spacer()
+                    }
+                    .frame(minHeight: 46)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(from.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            if !speech.pronunciations.isEmpty {
+                MinePageSection(title: "已添加 \(speech.pronunciations.count) 条") {
+                    ForEach(Array(speech.pronunciations.enumerated()), id: \.element.id) { index, item in
+                        if index > 0 { MinePageDivider() }
+                        HStack {
+                            Text(item.from)
+                            Image(systemName: "arrow.right").font(.caption).foregroundStyle(.secondary)
+                            Text(item.to.isEmpty ? "（不读）" : item.to).foregroundStyle(.secondary)
+                            Spacer()
+                            Button {
+                                speech.pronunciations.removeAll { $0.id == item.id }
+                            } label: {
+                                Image(systemName: "minus.circle.fill").foregroundStyle(.red)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("删除\(item.from)")
+                        }
+                        .frame(minHeight: 46)
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// 中文语音列表，可试听
 struct VoicePickerPage: View {
     let title: String
@@ -305,7 +522,7 @@ struct VoicePickerPage: View {
     var body: some View {
         let voices = ReadAloudController.voiceOptions
         let groups = Dictionary(grouping: voices, by: \.group)
-        let order = ["普通话", "台湾国语", "粤语"]
+        let order = ["个人语音", "普通话", "台湾国语", "粤语"]
         let keys = groups.keys.sorted { (order.firstIndex(of: $0) ?? 99, $0) < (order.firstIndex(of: $1) ?? 99, $1) }
         MinePage(title: title) {
             MinePageSection(title: nil) {
