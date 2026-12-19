@@ -16,6 +16,10 @@ struct NotesView: View {
 
     @State private var filter: Filter = .all
     @State private var keyword = ""
+    @State private var isSelecting = false
+    @State private var selection = Set<UUID>()
+    @State private var confirmDelete = false
+    @State private var shareText: String?
 
     private var bookMap: [UUID: Book] {
         Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -64,11 +68,45 @@ struct NotesView: View {
             .toolbar {
                 if !annotations.isEmpty {
                     ToolbarItem(placement: .topBarTrailing) {
-                        ShareLink(item: markdown(), preview: SharePreview("枕间阅读笔记")) {
-                            Image(systemName: "square.and.arrow.up")
+                        SelectModeButton(isSelecting: $isSelecting) { selection.removeAll() }
+                    }
+                    if !isSelecting {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            ShareLink(item: markdown(), preview: SharePreview("枕间阅读笔记")) {
+                                Image(systemName: "square.and.arrow.up")
+                            }
                         }
                     }
                 }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if isSelecting {
+                    BatchSelectionBar(selection: $selection, all: shown.map(\.id), unit: "条", hint: "点笔记或书签选择", actions: [
+                        BatchAction(title: "复制", icon: "doc.on.doc") {
+                            UIPasteboard.general.string = markdown(only: selection)
+                        },
+                        BatchAction(title: "导出", icon: "square.and.arrow.up") {
+                            shareText = markdown(only: selection)
+                        },
+                        BatchAction(title: "删除", icon: "trash", destructive: true) { confirmDelete = true }
+                    ])
+                    .padding(.bottom, 64)
+                }
+            }
+            .confirmationDialog("删除选中的 \(selection.intersection(Set(shown.map(\.id))).count) 条？", isPresented: $confirmDelete,
+                                titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    for annotation in annotations where selection.contains(annotation.id) { context.delete(annotation) }
+                    try? context.save()
+                    selection.removeAll()
+                    if annotations.isEmpty { isSelecting = false }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("删除后无法恢复。")
+            }
+            .sheet(isPresented: Binding(get: { shareText != nil }, set: { if !$0 { shareText = nil } })) {
+                if let shareText { ActivitySheet(items: [shareText]) }
             }
         } }
     }
@@ -89,13 +127,15 @@ struct NotesView: View {
             ForEach(groups, id: \.book.id) { group in
                 Section {
                     ForEach(group.items) { annotation in
-                        Button {
-                            AppRouter.shared.open(group.book, paperColor: settings.paperColor(for: colorScheme),
-                                                  jump: .annotation(annotation.id), fromCover: false)
-                        } label: {
-                            AnnotationRow(annotation: annotation)
+                        SelectableRow(id: annotation.id, isSelecting: isSelecting, selection: $selection) {
+                            Button {
+                                AppRouter.shared.open(group.book, paperColor: settings.paperColor(for: colorScheme),
+                                                      jump: .annotation(annotation.id), fromCover: false)
+                            } label: {
+                                AnnotationRow(annotation: annotation)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                         .swipeActions {
                             Button(role: .destructive) {
                                 context.delete(annotation)
@@ -125,9 +165,11 @@ struct NotesView: View {
     }
 
     /// 导出成 Markdown：每本书一节，划线用引用，笔记跟在后面
-    private func markdown() -> String {
+    private func markdown(only ids: Set<UUID>? = nil) -> String {
         var lines = ["# 枕间阅读笔记", ""]
-        for group in groups {
+        for whole in groups {
+            let group = (book: whole.book, items: ids.map { set in whole.items.filter { set.contains($0.id) } } ?? whole.items)
+            if group.items.isEmpty { continue }
             lines.append("## 《\(group.book.title)》" + (group.book.author.isEmpty ? "" : " \(group.book.author)"))
             lines.append("")
             var chapter = ""

@@ -363,32 +363,38 @@ struct AppearanceToggleRow: View {
     }
 }
 
+/// 外观里的数值调节：统一用 ValueSlider（标题 + 数值，下面一整条带加减号的滑块）
 struct AppearanceSliderRow: View {
+    enum Format {
+        case percent
+        case points
+        case decimal(Int, String)
+    }
+
     let title: String
     @Binding var value: Double
     let range: ClosedRange<Double>
     var step: Double? = nil
-    let format: (Double) -> String
+    let format: Format
+
+    static let percent = Format.percent
+    static let points = Format.points
 
     var body: some View {
         AppearanceCard {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text(title).foregroundStyle(.primary)
-                    Spacer()
-                    Text(format(value)).font(.themed(.subheadline).monospacedDigit()).foregroundStyle(.secondary)
-                }
-                if let step {
-                    Slider(value: $value, in: range, step: step)
-                } else {
-                    Slider(value: $value, in: range)
-                }
+            switch format {
+            case .percent:
+                ValueSlider(title: title, value: $value, range: range, step: step ?? 0.01,
+                            format: ValueSlider.percent, unit: "%", inputScale: 100)
+            case .points:
+                ValueSlider(title: title, value: $value, range: range, step: step ?? 1,
+                            format: ValueSlider.integer, unit: "pt")
+            case .decimal(let digits, let unit):
+                ValueSlider(title: title, value: $value, range: range, step: step ?? 0.1,
+                            format: ValueSlider.decimals(digits), unit: unit)
             }
         }
     }
-
-    static func percent(_ value: Double) -> String { "\(Int((value * 100).rounded()))%" }
-    static func points(_ value: Double) -> String { "\(Int(value.rounded())) pt" }
 }
 
 struct AppearanceColorRow: View {
@@ -629,6 +635,11 @@ struct AppearanceThemeSwitchPage: View {
     @AppStorage(AppAppearance.key) private var themeMode = 0
     @State private var editingDark = false
     @State private var editor: ThemeColorPresetDraft?
+    @State private var isSelecting = false
+    @State private var selection = Set<String>()
+    @State private var confirmDelete = false
+
+    private var customIDs: [String] { (settings.customColorThemes ?? []).map(\.id) }
 
     private var settings: ThemeCustomization { model.settings }
     private var slotIsDark: Bool { settings.separateDarkTheme && editingDark }
@@ -687,6 +698,28 @@ struct AppearanceThemeSwitchPage: View {
             // 已经强制深色时，进来直接编辑深色那一套
             if settings.separateDarkTheme, !settings.darkThemeFollowsSystem { editingDark = themeMode == 2 }
         }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                SelectModeButton(isSelecting: $isSelecting, disabled: customIDs.isEmpty) { selection.removeAll() }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if isSelecting {
+                BatchSelectionBar(selection: $selection, all: customIDs, unit: "个", hint: "选择自己新建的配色（内置配色不能删除）", actions: [
+                    BatchAction(title: "删除", icon: "trash", destructive: true) { confirmDelete = true }
+                ])
+            }
+        }
+        .confirmationDialog("删除选中的 \(selection.count) 个配色？", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                delete(selection)
+                selection.removeAll()
+                if customIDs.isEmpty { isSelecting = false }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("正在使用的配色被删除后会回到默认配色。")
+        }
         .sheet(item: $editor) { draft in
             ThemeColorPresetEditor(draft: draft) { preset in
                 save(preset)
@@ -702,13 +735,15 @@ struct AppearanceThemeSwitchPage: View {
             ForEach(ThemeColorPreset.all(settings)) { preset in
                 tile(preset)
             }
-            Button {
-                editor = ThemeColorPresetDraft(preset: nil)
-            } label: {
-                ThemeColorPresetNewTile()
+            if !isSelecting {
+                Button {
+                    editor = ThemeColorPresetDraft(preset: nil)
+                } label: {
+                    ThemeColorPresetNewTile()
+                }
+                .buttonStyle(.plain)
+                .disabled((settings.customColorThemes?.count ?? 0) >= ThemeColorPreset.maximumCustom)
             }
-            .buttonStyle(.plain)
-            .disabled((settings.customColorThemes?.count ?? 0) >= ThemeColorPreset.maximumCustom)
         }
         .padding(.horizontal, 14)
         .padding(.top, 16)
@@ -720,6 +755,30 @@ struct AppearanceThemeSwitchPage: View {
     @ViewBuilder
     private func tile(_ preset: ThemeColorPreset) -> some View {
         let selected = selectedID == preset.id
+        if isSelecting {
+            Button {
+                guard preset.isCustom else { return }
+                if selection.contains(preset.id) { selection.remove(preset.id) } else { selection.insert(preset.id) }
+            } label: {
+                ThemeColorPresetTile(preset: preset, selected: false, linked: false, dark: slotIsDark)
+                    .opacity(preset.isCustom ? 1 : 0.35)
+                    .overlay(alignment: .topTrailing) {
+                        if preset.isCustom {
+                            SelectionCircle(selected: selection.contains(preset.id))
+                                .background(Circle().fill(Color(uiColor: .systemBackground)).padding(3))
+                                .offset(x: 4, y: -4)
+                        }
+                    }
+            }
+            .buttonStyle(.plain)
+            .disabled(!preset.isCustom)
+        } else {
+            normalTile(preset, selected: selected)
+        }
+    }
+
+    @ViewBuilder
+    private func normalTile(_ preset: ThemeColorPreset, selected: Bool) -> some View {
         let button = Button { select(preset.id) } label: {
             ThemeColorPresetTile(preset: preset, selected: selected, linked: settings.bindReaderTheme && selected, dark: slotIsDark)
         }
@@ -728,7 +787,7 @@ struct AppearanceThemeSwitchPage: View {
         if preset.isCustom {
             button.contextMenu {
                 Button { editor = ThemeColorPresetDraft(preset: preset) } label: { Label("编辑", systemImage: "pencil") }
-                Button(role: .destructive) { delete(preset.id) } label: { Label("删除", systemImage: "trash") }
+                Button(role: .destructive) { delete([preset.id]) } label: { Label("删除", systemImage: "trash") }
             }
         } else {
             button
@@ -762,13 +821,15 @@ struct AppearanceThemeSwitchPage: View {
         }
     }
 
-    private func delete(_ id: String) {
+    private func delete(_ ids: Set<String>) {
         model.colorTheme { value in
-            let list = (value.customColorThemes ?? []).filter { $0.id != id }
+            let list = (value.customColorThemes ?? []).filter { !ids.contains($0.id) }
             value.customColorThemes = list.isEmpty ? nil : list
             let fallback = ThemeColorPreset.builtIns.first?.id
-            if value.colorThemeID == id { value.colorThemeID = fallback }
-            if value.darkColorThemeID == id { value.darkColorThemeID = value.separateDarkTheme ? fallback : nil }
+            if let current = value.colorThemeID, ids.contains(current) { value.colorThemeID = fallback }
+            if let current = value.darkColorThemeID, ids.contains(current) {
+                value.darkColorThemeID = value.separateDarkTheme ? fallback : nil
+            }
         }
         model.commit()
     }
@@ -1501,7 +1562,7 @@ struct AppearanceCardPage: View {
                 AppearanceSliderRow(title: "边框大小", value: Binding(
                     get: { model.settings.cardBorderWidth },
                     set: { value in model.custom { $0.cardBorderWidth = (value * 10).rounded() / 10 } }
-                ), range: 0...4, step: 0.1) { String(format: "%.1f pt", $0) }
+                ), range: 0...4, step: 0.1, format: .decimal(1, "pt"))
                 AppearanceSliderRow(title: "卡片圆角", value: Binding(
                     get: { swatch.cardRadius ?? 14 },
                     set: { value in editSwatch { $0.cardRadius = value.rounded() } }

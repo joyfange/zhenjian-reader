@@ -145,6 +145,12 @@ struct ReaderView: View {
                 .presentationDetents([.medium, .large])
                 .glassSheetBackground()
         }
+        .sheet(item: $vm.replaceDraft) { rule in
+            ReplaceRuleEditor(rule: rule, groups: ReplaceRuleStore.shared.groups, bookTitle: vm.book.title) {
+                ReplaceRuleStore.shared.save($0)
+            }
+            .glassSheetBackground()
+        }
         .sheet(item: $vm.noteEditing) { annotation in
             NoteEditor(annotation: annotation) { text in vm.saveNote(annotation, text: text) }
                 .presentationDetents([.medium])
@@ -506,6 +512,9 @@ struct TOCView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var tab = 0
     @State private var showRules = false
+    @State private var isSelecting = false
+    @State private var selection = Set<UUID>()
+    @State private var confirmDelete = false
 
     private var bookmarks: [Annotation] { vm.annotations.filter(\.isBookmark) }
     private var highlights: [Annotation] { vm.annotations.filter { !$0.isBookmark } }
@@ -518,6 +527,10 @@ struct TOCView: View {
                                selection: $tab)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
+                .onChange(of: tab) {
+                    isSelecting = false
+                    selection.removeAll()
+                }
                 switch tab {
                 case 1: bookmarkList
                 case 2: highlightList
@@ -530,11 +543,39 @@ struct TOCView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") { dismiss() }
                 }
+                if tab != 0 {
+                    ToolbarItem(placement: .topBarLeading) {
+                        SelectModeButton(isSelecting: $isSelecting, disabled: (tab == 1 ? bookmarks : highlights).isEmpty) {
+                            selection.removeAll()
+                        }
+                    }
+                }
                 if vm.isTXT && tab == 0 {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("目录规则") { showRules = true }
                     }
                 }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if isSelecting, tab != 0 {
+                    let items = tab == 1 ? bookmarks : highlights
+                    BatchSelectionBar(selection: $selection, all: items.map(\.id), unit: "条", actions: [
+                        BatchAction(title: "复制", icon: "doc.on.doc") {
+                            UIPasteboard.general.string = items.filter { selection.contains($0.id) }
+                                .map { $0.note.isEmpty ? $0.text : "\($0.text)\n\($0.note)" }
+                                .joined(separator: "\n\n")
+                        },
+                        BatchAction(title: "删除", icon: "trash", destructive: true) { confirmDelete = true }
+                    ])
+                }
+            }
+            .confirmationDialog("删除选中的 \(selection.count) 条？", isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    for item in vm.annotations where selection.contains(item.id) { vm.delete(item) }
+                    selection.removeAll()
+                    isSelecting = false
+                }
+                Button("取消", role: .cancel) {}
             }
             .sheet(isPresented: $showRules) {
                 TOCRulePicker(vm: vm) { dismiss() }
@@ -612,6 +653,7 @@ struct TOCView: View {
                 emptyRow("还没有书签", detail: "阅读时点上方的书签按钮添加")
             }
             ForEach(bookmarks) { bookmark in
+                SelectableRow(id: bookmark.id, isSelecting: isSelecting, selection: $selection) {
                 Button {
                     vm.open(bookmark)
                     dismiss()
@@ -626,6 +668,7 @@ struct TOCView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                }
                 .listRowBackground(Color.clear)
             }
             .onDelete { offsets in
@@ -643,6 +686,7 @@ struct TOCView: View {
                 emptyRow("还没有高亮和笔记", detail: "长按正文选中一句，再选颜色或写笔记")
             }
             ForEach(highlights) { item in
+                SelectableRow(id: item.id, isSelecting: isSelecting, selection: $selection) {
                 Button {
                     vm.open(item)
                     dismiss()
@@ -663,6 +707,7 @@ struct TOCView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                }
                 .listRowBackground(Color.clear)
                 .swipeActions {
                     Button(role: .destructive) { vm.delete(item) } label: { Label("删除", systemImage: "trash") }
@@ -713,6 +758,7 @@ struct SelectionBar: View {
                     Spacer(minLength: 4)
                     barButton("笔记", icon: "square.and.pencil") { vm.noteForSelection() }
                     barButton("复制", icon: "doc.on.doc") { vm.copySelection() }
+                    barButton("净化", icon: "wand.and.stars") { vm.replaceSelection() }
                     if selection.annotationID != nil {
                         barButton("删除", icon: "trash") { vm.deleteSelectionAnnotation() }
                     }

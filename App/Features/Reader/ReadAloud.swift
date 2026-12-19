@@ -1481,15 +1481,8 @@ struct ReadAloudDialoguePage: View {
                     }
                     .frame(minHeight: 50)
                     Rectangle().fill(Color.secondary.opacity(0.18)).frame(height: 0.6)
-                    HStack {
-                        Text("对白音调")
-                        Slider(value: $speech.dialoguePitch, in: 0.7...1.5, step: 0.05)
-                        Text(String(format: "%.2f", speech.dialoguePitch))
-                            .font(.callout.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .frame(width: 44, alignment: .trailing)
-                    }
-                    .frame(minHeight: 50)
+                    ValueSlider(title: "对白音调", value: $speech.dialoguePitch, range: 0.7...1.5, step: 0.05,
+                                format: ValueSlider.decimals(2), note: "范围 0.7 - 1.5")
                 }
             }
             readAloudFootnote("「」“”『』和英文引号里的话按对白处理，其余是旁白。旁白用「语音源」里选的声音。")
@@ -1548,15 +1541,8 @@ struct ReadAloudMorePage: View {
         VStack(spacing: 14) {
             ReadAloudSubpageHeader(title: "更多朗读设置", onBack: onBack)
             ReadAloudCard {
-                HStack {
-                    Text("段间停顿")
-                    Slider(value: $speech.paragraphPause, in: 0...1.5, step: 0.05)
-                    Text(String(format: "%.2f 秒", speech.paragraphPause))
-                        .font(.callout.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .frame(width: 62, alignment: .trailing)
-                }
-                .frame(minHeight: 50)
+                ValueSlider(title: "段间停顿", value: $speech.paragraphPause, range: 0...1.5, step: 0.05,
+                            format: ValueSlider.decimals(2), unit: "秒", note: "范围 0 - 1.5 秒")
                 Rectangle().fill(Color.secondary.opacity(0.18)).frame(height: 0.6)
                 Toggle("读完自动读下一章", isOn: $speech.continuesChapters).frame(minHeight: 50)
                 Rectangle().fill(Color.secondary.opacity(0.18)).frame(height: 0.6)

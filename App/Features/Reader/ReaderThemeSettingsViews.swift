@@ -654,10 +654,15 @@ struct ReaderThemeManagerView: View {
     @ObservedObject var settings: ReaderSettings
     let systemDark: Bool
     @Environment(\.dismiss) private var dismiss
+    @State private var isSelecting = false
+    @State private var selection = Set<String>()
+    @State private var confirmDelete = false
 
     var body: some View {
         let _ = settings.themeRevision
         let current = settings.effectiveTheme(systemDark: systemDark)
+        let selectable = (ReaderThemeLibrary.themes(dark: false, includeHidden: true)
+                          + ReaderThemeLibrary.themes(dark: true, includeHidden: true)).map(\.id).filter { $0 != current.id }
         let hidden = ReaderThemeLibrary.hiddenIDs()
         let deleted = ReaderThemeLibrary.builtins.filter { ReaderThemeLibrary.deletedIDs().contains($0.id) }
         NavigationStack {
@@ -665,7 +670,7 @@ struct ReaderThemeManagerView: View {
                 VStack(spacing: 14) {
                     group("浅色主题", dark: false, current: current, hidden: hidden)
                     group("深色主题", dark: true, current: current, hidden: hidden)
-                    if !deleted.isEmpty {
+                    if !deleted.isEmpty, !isSelecting {
                         SettingsCard(title: "已删除的内置主题") {
                             ForEach(deleted, id: \.id) { item in
                                 HStack {
@@ -679,7 +684,7 @@ struct ReaderThemeManagerView: View {
                             }
                         }
                     }
-                    Text("关掉的主题不会出现在色块里；当前正在用的主题始终显示。长按色块可以删除主题，删掉的内置主题可以在这里恢复。")
+                    Text("关掉的主题不会出现在色块里；当前正在用的主题始终显示、不能隐藏或删除。点「选择」可以多选显示、隐藏或删除，删掉的内置主题可以在这里恢复。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -692,7 +697,35 @@ struct ReaderThemeManagerView: View {
             .navigationTitle("管理主题")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+                ToolbarItem(placement: .topBarLeading) {
+                    SelectModeButton(isSelecting: $isSelecting) { selection.removeAll() }
+                }
+                if !isSelecting {
+                    ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if isSelecting {
+                    BatchSelectionBar(selection: $selection, all: selectable, unit: "个", hint: "选择主题（正在用的不能选）", actions: [
+                        BatchAction(title: "显示", icon: "eye") {
+                            settings.updateThemes { selection.forEach { ReaderThemeLibrary.setHidden($0, false) } }
+                        },
+                        BatchAction(title: "隐藏", icon: "eye.slash") {
+                            settings.updateThemes { selection.forEach { ReaderThemeLibrary.setHidden($0, true) } }
+                        },
+                        BatchAction(title: "删除", icon: "trash", destructive: true) { confirmDelete = true }
+                    ])
+                }
+            }
+            .confirmationDialog("删除选中的 \(selection.count) 个主题？", isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    let ids = selection.filter { $0 != current.id }
+                    settings.updateThemes { ids.forEach { ReaderThemeLibrary.delete($0) } }
+                    selection.removeAll()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("内置主题删除后可以在这里恢复，新建的主题删除后无法恢复。")
             }
         }
     }
@@ -700,6 +733,23 @@ struct ReaderThemeManagerView: View {
     private func group(_ title: String, dark: Bool, current: ReaderTheme, hidden: Set<String>) -> some View {
         SettingsCard(title: title) {
             ForEach(ReaderThemeLibrary.themes(dark: dark, includeHidden: true), id: \.id) { theme in
+                if isSelecting {
+                    SelectableRow(id: theme.id, isSelecting: theme != current, selection: $selection) {
+                        HStack(spacing: 10) {
+                            Circle().fill(settings.palette(for: theme).background.color)
+                                .frame(width: 22, height: 22)
+                                .overlay(Circle().stroke(Color.gray.opacity(0.3), lineWidth: 0.5))
+                            Text(theme.name)
+                            if theme == current { Text("使用中").font(.caption).foregroundStyle(.secondary) }
+                            Spacer()
+                            if hidden.contains(theme.id), theme != current {
+                                Text("已隐藏").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .frame(minHeight: 34)
+                        .opacity(theme == current ? 0.5 : 1)
+                    }
+                } else {
                 Toggle(isOn: Binding(
                     get: { theme == current || !hidden.contains(theme.id) },
                     set: { on in settings.updateThemes { ReaderThemeLibrary.setHidden(theme.id, !on) } })) {
@@ -712,6 +762,7 @@ struct ReaderThemeManagerView: View {
                     }
                 }
                 .disabled(theme == current)
+                }
             }
         }
     }

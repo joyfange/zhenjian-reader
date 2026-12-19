@@ -122,6 +122,8 @@ final class ReaderViewModel: ObservableObject {
     }
     @Published private(set) var annotations: [Annotation] = []
     @Published var noteEditing: Annotation?
+    /// 选中文字后新建的净化规则（Yuedu）
+    @Published var replaceDraft: ReplaceRule?
     /// 搜索跳转后标出的关键词
     private var searchMark: (chapter: Int, range: NSRange)?
     private var context: ModelContext?
@@ -590,6 +592,23 @@ final class ReaderViewModel: ObservableObject {
     func delete(_ annotation: Annotation) {
         context?.delete(annotation)
         save()
+    }
+
+    /// 用选中的文字新建一条净化规则：按文字原样匹配、替换为空（删除），默认只用于这本书
+    func replaceSelection() {
+        guard let selection else { return }
+        let pattern = selection.text
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.selection = nil
+        guard !pattern.isEmpty else { return }
+        var rule = ReplaceRule()
+        rule.pattern = pattern
+        rule.isRegex = false
+        rule.scope = book.title
+        replaceDraft = rule
     }
 
     func copySelection() {

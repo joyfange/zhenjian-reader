@@ -482,34 +482,12 @@ struct HTTPSourcesPage: View {
     }
 
     private var batchBar: some View {
-        let allIDs = Set(filtered.map(\.id))
-        let allSelected = !allIDs.isEmpty && allIDs.isSubset(of: selection)
-        return HStack(spacing: 18) {
-            Button(allSelected ? "取消全选" : "全选") {
-                if allSelected { selection.subtract(allIDs) } else { selection.formUnion(allIDs) }
-            }
-            Button("反选") { selection = allIDs.subtracting(selection) }
-            Spacer()
-            Text("已选 \(selection.count)").font(.footnote).foregroundStyle(.secondary)
-            Button {
+        BatchSelectionBar(selection: $selection, all: filtered.map(\.id), unit: "个", hint: "选择朗读源，或拖动右侧把手排序", actions: [
+            BatchAction(title: "导出", icon: "square.and.arrow.up") {
                 if let url = store.exportFile(selection) { exportURL = url }
-            } label: {
-                Image(systemName: "square.and.arrow.up")
-            }
-            .disabled(selection.isEmpty)
-            Button {
-                pendingDelete = selection
-            } label: {
-                Image(systemName: "trash").foregroundStyle(selection.isEmpty ? Color.secondary : Color.red)
-            }
-            .disabled(selection.isEmpty)
-        }
-        .font(.system(size: 15, weight: .semibold))
-        .padding(.horizontal, 18)
-        .frame(height: 52)
-        .glassPanel(in: Capsule())
-        .padding(.horizontal, 12)
-        .padding(.bottom, 6)
+            },
+            BatchAction(title: "删除", icon: "trash", destructive: true) { pendingDelete = selection }
+        ])
     }
 
     private func importFile() {

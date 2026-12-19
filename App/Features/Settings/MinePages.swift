@@ -140,6 +140,13 @@ struct FontManagerView: View {
     @State private var fonts: [ImportedFont] = []
     @State private var pendingDelete: ImportedFont?
     @State private var message: String?
+    @State private var isSelecting = false
+    /// 多选：预设字体和导入字体的 PostScript 名
+    @State private var selection = Set<String>()
+    @State private var confirmBatchDelete = false
+
+    private var selectedFonts: [ImportedFont] { fonts.filter { selection.contains($0.postScriptName) } }
+    private var selectedPresets: [Preset] { presets.filter { selection.contains($0.id) } }
 
     private var hiddenPresets: Set<String> { Set(hiddenPresetsRaw.split(separator: ",").map(String.init)) }
     private var presets: [Preset] {
@@ -170,13 +177,18 @@ struct FontManagerView: View {
             GlassSegmented(options: Part.allCases.map { (value: $0, title: $0.title) }, selection: $part,
                            icons: ["book", "rectangle.3.group"])
 
-            previewCard
+            if !isSelecting { previewCard }
 
             MinePageSection(title: part == .book ? "阅读正文使用的字体" : "应用界面使用的字体",
                             footer: part == .book
                             ? "用于 TXT 正文；EPUB 在关闭「使用书内样式」后也会使用。"
                             : "书架、笔记、统计、我的等页面的文字都用这个字体，大小仍随系统字号缩放；回到主页面切换一次标签后生效。") {
-                if part == .book {
+                if isSelecting {
+                    Text("系统默认、衬线、圆体不能隐藏或删除")
+                        .font(.themed(.caption))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                } else if part == .book {
                     optionRow("系统默认", detail: "系统内置", fontName: nil,
                               selected: settings.customFontName == nil && settings.fontDesign == .system) {
                         settings.customFontName = nil
@@ -201,43 +213,92 @@ struct FontManagerView: View {
                 }
                 ForEach(presets) { preset in
                     MinePageDivider()
-                    optionRow(preset.name, detail: preset.latinOnly ? "系统内置 · 仅英文和数字生效" : "系统内置",
-                              fontName: preset.id, selected: currentPostScript == preset.id,
-                              menu: [PopoverMenuItem(title: "隐藏这个预设字体", icon: "eye.slash") { hidePreset(preset.id) }]) {
-                        select(preset.id)
+                    SelectableRow(id: preset.id, isSelecting: isSelecting, selection: $selection) {
+                        optionRow(preset.name, detail: preset.latinOnly ? "系统内置 · 仅英文和数字生效" : "系统内置",
+                                  fontName: preset.id, selected: currentPostScript == preset.id,
+                                  menu: isSelecting ? [] : [PopoverMenuItem(title: "隐藏这个预设字体", icon: "eye.slash") { hidePresets([preset.id]) }]) {
+                            select(preset.id)
+                        }
                     }
                 }
                 ForEach(fonts) { font in
                     MinePageDivider()
-                    optionRow(font.displayName, detail: "已导入 · \(font.fileName)", fontName: font.postScriptName,
-                              selected: currentPostScript == font.postScriptName,
-                              menu: [PopoverMenuItem(title: "删除字体", icon: "trash", destructive: true, afterDismiss: true) {
-                                  pendingDelete = font
-                              }]) {
-                        select(font.postScriptName)
+                    SelectableRow(id: font.postScriptName, isSelecting: isSelecting, selection: $selection) {
+                        optionRow(font.displayName, detail: "已导入 · \(font.fileName)", fontName: font.postScriptName,
+                                  selected: currentPostScript == font.postScriptName,
+                                  menu: isSelecting ? [] : [PopoverMenuItem(title: "删除字体", icon: "trash", destructive: true, afterDismiss: true) {
+                                      pendingDelete = font
+                                  }]) {
+                            select(font.postScriptName)
+                        }
                     }
                 }
             }
 
-            MinePageSection(title: "管理", footer: "支持 TTF、OTF、TTC，可以一次选多个；字体文件只保存在本机，书籍字体和界面字体共用。点字体右侧「…」可以删除导入的字体或隐藏预设字体。") {
-                Button { importFonts() } label: {
-                    Label("导入字体", systemImage: "plus")
-                        .foregroundStyle(Color.accentColor)
-                        .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                if !hiddenPresets.isEmpty {
+            if !hiddenPresets.isEmpty, !isSelecting {
+                MinePageSection(title: "已隐藏的预设字体", footer: "点「显示」放回上面的列表。") {
+                    let hidden = Self.presetCandidates.filter { hiddenPresets.contains($0.id) }
+                    ForEach(Array(hidden.enumerated()), id: \.element.id) { index, preset in
+                        if index > 0 { MinePageDivider() }
+                        HStack {
+                            Text(preset.name).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("显示") { showPresets([preset.id]) }
+                        }
+                        .frame(minHeight: 46)
+                    }
                     MinePageDivider()
                     Button { hiddenPresetsRaw = "" } label: {
-                        Label("恢复隐藏的预设字体（\(hiddenPresets.count) 个）", systemImage: "arrow.uturn.backward")
-                            .foregroundStyle(.primary)
+                        Label("全部显示（\(hidden.count) 个）", systemImage: "eye")
+                            .foregroundStyle(Color.accentColor)
                             .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
             }
+
+            if !isSelecting {
+                MinePageSection(title: "管理", footer: "支持 TTF、OTF、TTC，可以一次选多个；字体文件只保存在本机，书籍字体和界面字体共用。点右上角「选择」可以多选隐藏预设字体、删除导入的字体。") {
+                    Button { importFonts() } label: {
+                        Label("导入字体", systemImage: "plus")
+                            .foregroundStyle(Color.accentColor)
+                            .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                SelectModeButton(isSelecting: $isSelecting, disabled: presets.isEmpty && fonts.isEmpty) { selection.removeAll() }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if isSelecting {
+                BatchSelectionBar(selection: $selection, all: presets.map(\.id) + fonts.map(\.postScriptName), unit: "个",
+                                  hint: "选择预设字体或导入的字体", actions: [
+                    BatchAction(title: "隐藏预设", icon: "eye.slash") {
+                        let ids = selectedPresets.map(\.id)
+                        if ids.isEmpty { message = "选中的里面没有预设字体" } else { hidePresets(ids) }
+                        selection.subtract(ids)
+                    },
+                    BatchAction(title: "删除导入", icon: "trash", destructive: true) {
+                        if selectedFonts.isEmpty { message = "选中的里面没有导入的字体" } else { confirmBatchDelete = true }
+                    }
+                ])
+            }
+        }
+        .confirmationDialog("删除选中的 \(Set(selectedFonts.map(\.fileName)).count) 个字体文件？", isPresented: $confirmBatchDelete,
+                            titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                for font in selectedFonts { delete(font) }
+                selection.removeAll()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("同一个文件里的字体会一起删除；书籍和界面里正在使用的会恢复为系统默认。")
         }
         .onAppear { fonts = FontStore.list() }
         .confirmationDialog("删除字体「\(pendingDelete?.displayName ?? "")」？",
@@ -343,12 +404,16 @@ struct FontManagerView: View {
         appearance.commit()
     }
 
-    private func hidePreset(_ id: String) {
+    private func hidePresets(_ list: [String]) {
         var ids = hiddenPresets
-        ids.insert(id)
+        ids.formUnion(list)
         hiddenPresetsRaw = ids.sorted().joined(separator: ",")
-        if settings.customFontName == id { settings.customFontName = nil }
-        if interfaceFont == id { setInterfaceFont(nil) }
+        if let current = settings.customFontName, list.contains(current) { settings.customFontName = nil }
+        if let current = interfaceFont, list.contains(current) { setInterfaceFont(nil) }
+    }
+
+    private func showPresets(_ list: [String]) {
+        hiddenPresetsRaw = hiddenPresets.subtracting(list).sorted().joined(separator: ",")
     }
 
     private func importFonts() {
@@ -418,7 +483,7 @@ struct ReadAloudSettingsView: View {
             }
             // 1. 默认怎么读
             MinePageSection(title: "默认朗读",
-                            footer: "语速 0.5× - 5×：系统语音最快 2×（iOS 限制），微软在线语音最快 3×，更快只对朗读源和云端语音有效。音调 0.5 低沉、1.0 正常、2.0 高亮。单本书可以在朗读面板的「本书语音」里单独指定。") {
+                            footer: "单本书可以在朗读面板的「本书语音」里单独指定语音。") {
                 NavigationLink {
                     VoicePickerPage(title: "默认语音", noneTitle: "系统默认", selection: $speech.voiceID)
                 } label: {
@@ -426,9 +491,12 @@ struct ReadAloudSettingsView: View {
                 }
                 .buttonStyle(.plain)
                 MinePageDivider()
-                sliderRow("语速", value: $speech.speed, range: ReadAloudController.speedRange, format: "%.2f×", width: 56)
+                ValueSlider(title: "语速", value: $speech.speed, range: ReadAloudController.speedRange, step: 0.05,
+                            format: ValueSlider.decimals(2), unit: "×",
+                            note: "范围 0.5 - 5.0。系统语音最快 2×（iOS 限制），微软在线最快 3×，更快只对朗读源和云端语音有效")
                 MinePageDivider()
-                sliderRow("音调", value: $speech.pitch, range: 0.5...2.0, format: "%.2f", width: 44)
+                ValueSlider(title: "音调", value: $speech.pitch, range: 0.5...2.0, step: 0.05,
+                            format: ValueSlider.decimals(2), note: "范围 0.5 - 2.0（0.5 低沉、1.0 正常、2.0 高亮）")
                 MinePageDivider()
                 Button {
                     speech.previewVoice()
@@ -480,7 +548,8 @@ struct ReadAloudSettingsView: View {
                     }
                     .buttonStyle(.plain)
                     MinePageDivider()
-                    sliderRow("对白音调", value: $speech.dialoguePitch, range: 0.7...1.5, format: "%.2f", width: 44)
+                    ValueSlider(title: "对白音调", value: $speech.dialoguePitch, range: 0.7...1.5, step: 0.05,
+                                format: ValueSlider.decimals(2), note: "范围 0.7 - 1.5，和旁白拉开差别更容易分辨")
                 }
                 MinePageDivider()
                 NavigationLink { AIRoleSettingsPage() } label: {
@@ -490,7 +559,8 @@ struct ReadAloudSettingsView: View {
             }
             // 4. 怎么读
             MinePageSection(title: "朗读方式") {
-                sliderRow("段间停顿", value: $speech.paragraphPause, range: 0...1.5, format: "%.2f 秒", width: 62)
+                ValueSlider(title: "段间停顿", value: $speech.paragraphPause, range: 0...1.5, step: 0.05,
+                            format: ValueSlider.decimals(2), unit: "秒", note: "范围 0 - 1.5 秒，每段读完后停顿的时间")
                 MinePageDivider()
                 Toggle("读完自动读下一章", isOn: $speech.continuesChapters).frame(minHeight: 50)
                 MinePageDivider()
@@ -502,10 +572,12 @@ struct ReadAloudSettingsView: View {
             }
             // 5. 在线朗读
             MinePageSection(title: "在线朗读",
-                            footer: "预下载：提前合成后面几段，减少段落之间的等待；同时合成：一次并行请求几段，太多可能被限流。在线语音会缓存在本机，重读同一段不再下载，超过 200 MB 时自动清理最久没用的。") {
-                stepperRow("预下载段数", value: $speech.preloadCount, range: 1...10, unit: "段")
+                            footer: "在线语音会缓存在本机，重读同一段不再下载，超过 200 MB 时自动清理最久没用的。") {
+                ValueSlider(title: "预下载段数", value: $speech.preloadCount, range: 1...10, unit: "段",
+                            note: "范围 1 - 10，提前合成后面几段，减少段落之间的等待")
                 MinePageDivider()
-                stepperRow("同时合成", value: $speech.concurrency, range: 1...5, unit: "段")
+                ValueSlider(title: "同时合成", value: $speech.concurrency, range: 1...5, unit: "段",
+                            note: "范围 1 - 5，一次并行请求几段，太多可能被限流")
                 MinePageDivider()
                 Button {
                     confirmClearCache = true
@@ -605,33 +677,10 @@ struct ReadAloudSettingsView: View {
         cacheSize = await Task.detached(priority: .utility) { TTSDiskCache.size() }.value
     }
 
-    private func stepperRow(_ title: String, value: Binding<Int>, range: ClosedRange<Int>, unit: String) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            Text("\(value.wrappedValue) \(unit)").foregroundStyle(.secondary)
-            Stepper("", value: value, in: range).labelsHidden()
-        }
-        .frame(minHeight: 50)
-    }
-
     private func hexBinding(_ keyPath: ReferenceWritableKeyPath<ReadAloudController, String>) -> Binding<Color> {
         Binding(
             get: { Color(uiColor: UIColor(readAloudHex: speech[keyPath: keyPath]) ?? .systemRed) },
             set: { speech[keyPath: keyPath] = UIColor($0).readAloudHex })
-    }
-
-    private func sliderRow(_ title: String, value: Binding<Double>, range: ClosedRange<Double>,
-                           format: String, width: CGFloat) -> some View {
-        HStack {
-            Text(title)
-            Slider(value: value, in: range, step: 0.05)
-            Text(String(format: format, value.wrappedValue))
-                .font(.themed(.callout).monospacedDigit())
-                .foregroundStyle(.secondary)
-                .frame(width: width, alignment: .trailing)
-        }
-        .frame(minHeight: 50)
     }
 
     private func valueRow(_ title: String, _ value: String) -> some View {
@@ -652,37 +701,64 @@ struct ReadAloudSettingsView: View {
 struct ReadAloudBlockWordsPage: View {
     @ObservedObject var speech: ReadAloudController
     @State private var input = ""
+    @State private var isSelecting = false
+    @State private var selection = Set<String>()
 
     var body: some View {
         MinePage(title: "朗读屏蔽词") {
-            MinePageSection(title: "添加", footer: "可以一次输入多个，用空格或逗号隔开。只影响朗读，不改变正文显示。") {
-                HStack {
-                    TextField("例如：本章完", text: $input)
-                        .submitLabel(.done)
-                        .onSubmit(add)
-                    Button("添加", action: add)
-                        .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
+            if !isSelecting {
+                MinePageSection(title: "添加", footer: "可以一次输入多个，用空格或逗号隔开。只影响朗读，不改变正文显示。") {
+                    HStack {
+                        TextField("例如：本章完", text: $input)
+                            .submitLabel(.done)
+                            .onSubmit(add)
+                        Button("添加", action: add)
+                            .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                    .frame(minHeight: 50)
                 }
-                .frame(minHeight: 50)
             }
             if !speech.blockWords.isEmpty {
-                MinePageSection(title: "已添加 \(speech.blockWords.count) 条") {
-                    ForEach(Array(speech.blockWords.enumerated()), id: \.offset) { index, word in
+                MinePageSection(title: "已添加 \(speech.blockWords.count) 条", footer: isSelecting ? nil : "点右侧减号删除一条；点右上角「选择」可以多选删除或复制。") {
+                    ForEach(Array(speech.blockWords.enumerated()), id: \.element) { index, word in
                         if index > 0 { MinePageDivider() }
-                        HStack {
-                            Text(word)
-                            Spacer()
-                            Button {
-                                speech.blockWords.remove(at: index)
-                            } label: {
-                                Image(systemName: "minus.circle.fill").foregroundStyle(.red)
+                        SelectableRow(id: word, isSelecting: isSelecting, selection: $selection) {
+                            HStack {
+                                Text(word)
+                                Spacer()
+                                if !isSelecting {
+                                    Button {
+                                        speech.blockWords.removeAll { $0 == word }
+                                    } label: {
+                                        Image(systemName: "minus.circle.fill").foregroundStyle(.red)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("删除\(word)")
+                                }
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("删除\(word)")
+                            .frame(minHeight: 46)
                         }
-                        .frame(minHeight: 46)
                     }
                 }
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                SelectModeButton(isSelecting: $isSelecting, disabled: speech.blockWords.isEmpty) { selection.removeAll() }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if isSelecting {
+                BatchSelectionBar(selection: $selection, all: speech.blockWords, unit: "条", actions: [
+                    BatchAction(title: "复制", icon: "doc.on.doc") {
+                        UIPasteboard.general.string = speech.blockWords.filter { selection.contains($0) }.joined(separator: "\n")
+                    },
+                    BatchAction(title: "删除", icon: "trash", destructive: true) {
+                        speech.blockWords.removeAll { selection.contains($0) }
+                        selection.removeAll()
+                        if speech.blockWords.isEmpty { isSelecting = false }
+                    }
+                ])
             }
         }
     }
@@ -704,6 +780,8 @@ struct ReadAloudPronunciationPage: View {
     @ObservedObject var speech: ReadAloudController
     @State private var from = ""
     @State private var to = ""
+    @State private var isSelecting = false
+    @State private var selection = Set<UUID>()
 
     var body: some View {
         MinePage(title: "读音修正") {
@@ -731,25 +809,45 @@ struct ReadAloudPronunciationPage: View {
                 .disabled(from.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             if !speech.pronunciations.isEmpty {
-                MinePageSection(title: "已添加 \(speech.pronunciations.count) 条") {
+                MinePageSection(title: "已添加 \(speech.pronunciations.count) 条", footer: isSelecting ? nil : "点右侧减号删除一条；点右上角「选择」可以多选删除。") {
                     ForEach(Array(speech.pronunciations.enumerated()), id: \.element.id) { index, item in
                         if index > 0 { MinePageDivider() }
-                        HStack {
-                            Text(item.from)
-                            Image(systemName: "arrow.right").font(.caption).foregroundStyle(.secondary)
-                            Text(item.to.isEmpty ? "（不读）" : item.to).foregroundStyle(.secondary)
-                            Spacer()
-                            Button {
-                                speech.pronunciations.removeAll { $0.id == item.id }
-                            } label: {
-                                Image(systemName: "minus.circle.fill").foregroundStyle(.red)
+                        SelectableRow(id: item.id, isSelecting: isSelecting, selection: $selection) {
+                            HStack {
+                                Text(item.from)
+                                Image(systemName: "arrow.right").font(.caption).foregroundStyle(.secondary)
+                                Text(item.to.isEmpty ? "（不读）" : item.to).foregroundStyle(.secondary)
+                                Spacer()
+                                if !isSelecting {
+                                    Button {
+                                        speech.pronunciations.removeAll { $0.id == item.id }
+                                    } label: {
+                                        Image(systemName: "minus.circle.fill").foregroundStyle(.red)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("删除\(item.from)")
+                                }
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("删除\(item.from)")
+                            .frame(minHeight: 46)
                         }
-                        .frame(minHeight: 46)
                     }
                 }
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                SelectModeButton(isSelecting: $isSelecting, disabled: speech.pronunciations.isEmpty) { selection.removeAll() }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if isSelecting {
+                BatchSelectionBar(selection: $selection, all: speech.pronunciations.map(\.id), unit: "条", actions: [
+                    BatchAction(title: "删除", icon: "trash", destructive: true) {
+                        speech.pronunciations.removeAll { selection.contains($0.id) }
+                        selection.removeAll()
+                        if speech.pronunciations.isEmpty { isSelecting = false }
+                    }
+                ])
             }
         }
     }

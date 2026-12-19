@@ -252,52 +252,14 @@ struct TOCRulesView: View {
     // MARK: 多选
 
     private var batchBar: some View {
-        let allIDs = Set(filtered.map(\.id))
-        let allSelected = !allIDs.isEmpty && allIDs.isSubset(of: selection)
-        return VStack(spacing: 10) {
-            HStack {
-                Text(selection.isEmpty ? "选择规则，或拖动右侧把手排序" : "已选 \(selection.count) 条")
-                    .font(.footnote).foregroundStyle(.secondary)
-                Spacer()
-                Button(allSelected ? "取消全选" : "全选") {
-                    if allSelected { selection.subtract(allIDs) } else { selection.formUnion(allIDs) }
-                }
-                .font(.footnote.weight(.semibold))
-                Button("反选") {
-                    selection = allIDs.subtracting(selection)
-                }
-                .font(.footnote.weight(.semibold))
-                .padding(.leading, 10)
-            }
-            HStack(spacing: 0) {
-                batchButton("启用", "checkmark.circle") { store.setEnabled(true, ids: selection) }
-                batchButton("停用", "nosign") { store.setEnabled(false, ids: selection) }
-                batchButton("置顶", "arrow.up.to.line") { store.moveToTop(selection) }
-                batchButton("置底", "arrow.down.to.line") { store.moveToBottom(selection) }
-                batchButton("导出", "square.and.arrow.up") { exportURL = store.exportFile(selection) }
-                batchButton("删除", "trash", destructive: true) { pendingDelete = selection }
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .glassPanel(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .padding(.horizontal, 12)
-        .padding(.bottom, 6)
-    }
-
-    private func batchButton(_ title: String, _ icon: String, destructive: Bool = false,
-                             action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 17))
-                Text(title).font(.system(size: 11))
-            }
-            .foregroundStyle(selection.isEmpty ? Color.secondary : (destructive ? Color.red : Color.primary))
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(selection.isEmpty)
+        BatchSelectionBar(selection: $selection, all: filtered.map(\.id), unit: "条", hint: "选择规则，或拖动右侧把手排序", actions: [
+            BatchAction(title: "启用", icon: "checkmark.circle") { store.setEnabled(true, ids: selection) },
+            BatchAction(title: "停用", icon: "nosign") { store.setEnabled(false, ids: selection) },
+            BatchAction(title: "置顶", icon: "arrow.up.to.line") { store.moveToTop(selection) },
+            BatchAction(title: "置底", icon: "arrow.down.to.line") { store.moveToBottom(selection) },
+            BatchAction(title: "导出", icon: "square.and.arrow.up") { exportURL = store.exportFile(selection) },
+            BatchAction(title: "删除", icon: "trash", destructive: true) { pendingDelete = selection }
+        ])
     }
 
     // MARK: 导入

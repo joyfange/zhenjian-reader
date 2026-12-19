@@ -834,6 +834,9 @@ struct ShelfGroupsView: View {
     @State private var renaming: ShelfStore.Group?
     @State private var name = ""
     @State private var adding = false
+    @State private var isSelecting = false
+    @State private var selection = Set<UUID>()
+    @State private var confirmDelete = false
 
     var body: some View {
         NavigationStack {
@@ -844,18 +847,20 @@ struct ShelfGroupsView: View {
                         .foregroundStyle(.secondary)
                 }
                 ForEach(store.groups) { group in
-                    Button {
-                        name = group.name
-                        renaming = group
-                    } label: {
-                        HStack {
-                            Label(group.name, systemImage: "folder")
-                            Spacer()
-                            Text("\(store.membership.values.filter { $0 == group.id }.count) 本").foregroundStyle(.secondary)
+                    SelectableRow(id: group.id, isSelecting: isSelecting, selection: $selection) {
+                        Button {
+                            name = group.name
+                            renaming = group
+                        } label: {
+                            HStack {
+                                Label(group.name, systemImage: "folder")
+                                Spacer()
+                                Text("\(store.membership.values.filter { $0 == group.id }.count) 本").foregroundStyle(.secondary)
+                            }
+                            .contentShape(Rectangle())
                         }
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
                 .onDelete { offsets in
                     for index in offsets { store.deleteGroup(store.groups[index].id) }
@@ -863,16 +868,38 @@ struct ShelfGroupsView: View {
                 .onMove { store.moveGroups(from: $0, to: $1) }
             }.glassListRow() }
             .scrollContentBackground(.hidden)
+            .environment(\.editMode, .constant(isSelecting ? .active : .inactive))
             .navigationTitle("管理分组")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { EditButton() }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        name = ""
-                        adding = true
-                    } label: { Image(systemName: "plus") }
+                ToolbarItem(placement: .topBarLeading) {
+                    SelectModeButton(isSelecting: $isSelecting, disabled: store.groups.isEmpty) { selection.removeAll() }
                 }
+                if !isSelecting {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            name = ""
+                            adding = true
+                        } label: { Image(systemName: "plus") }
+                    }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if isSelecting {
+                    BatchSelectionBar(selection: $selection, all: store.groups.map(\.id), unit: "个", hint: "点分组选择，拖动右侧把手排序", actions: [
+                        BatchAction(title: "删除", icon: "trash", destructive: true) { confirmDelete = true }
+                    ])
+                }
+            }
+            .confirmationDialog("删除选中的 \(selection.count) 个分组？", isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    for id in selection { store.deleteGroup(id) }
+                    selection.removeAll()
+                    if store.groups.isEmpty { isSelecting = false }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("只删除分组，书会回到「全部」里，不会被删除。")
             }
             .alert("重命名分组", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
                 TextField("分组名称", text: $name)

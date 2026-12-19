@@ -83,9 +83,8 @@ struct ReaderSettingsSheet: View {
 
     private var textCard: some View {
         SettingsCard(title: "文字") {
-            StepperRow(title: "字号", value: "\(Int(settings.fontSize))",
-                       minus: { settings.fontSize = max(12, settings.fontSize - 1) },
-                       plus: { settings.fontSize = min(40, settings.fontSize + 1) })
+            ValueSlider(title: "字号", value: $settings.fontSize, range: 12...40, step: 1,
+                        format: ValueSlider.integer, unit: "pt")
             VStack(alignment: .leading, spacing: 8) {
                 Text("字体").font(.subheadline)
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -139,24 +138,12 @@ struct ReaderSettingsSheet: View {
 
     private var layoutCard: some View {
         SettingsCard(title: "排版") {
-            StepperRow(title: "行距", value: "\(Int(settings.lineSpacing))",
-                       minus: { settings.lineSpacing = max(0, settings.lineSpacing - 1) },
-                       plus: { settings.lineSpacing = min(40, settings.lineSpacing + 1) })
-            StepperRow(title: "段距", value: "\(Int(settings.paragraphSpacing))",
-                       minus: { settings.paragraphSpacing = max(0, settings.paragraphSpacing - 2) },
-                       plus: { settings.paragraphSpacing = min(60, settings.paragraphSpacing + 2) })
-            StepperRow(title: "字距", value: String(format: "%.2f", settings.letterSpacing),
-                       minus: { settings.letterSpacing = max(0, ((settings.letterSpacing - 0.05) * 100).rounded() / 100) },
-                       plus: { settings.letterSpacing = min(0.5, ((settings.letterSpacing + 0.05) * 100).rounded() / 100) })
-            StepperRow(title: "首行缩进", value: "\(settings.indent) 字",
-                       minus: { settings.indent = max(0, settings.indent - 1) },
-                       plus: { settings.indent = min(4, settings.indent + 1) })
-            StepperRow(title: "左右边距", value: "\(Int(settings.margin))",
-                       minus: { settings.margin = max(4, settings.margin - 2) },
-                       plus: { settings.margin = min(64, settings.margin + 2) })
-            StepperRow(title: "上下边距", value: "\(Int(settings.verticalMargin))",
-                       minus: { settings.verticalMargin = max(0, settings.verticalMargin - 2) },
-                       plus: { settings.verticalMargin = min(60, settings.verticalMargin + 2) })
+            ValueSlider(title: "行距", value: $settings.lineSpacing, range: 0...40, step: 1, format: ValueSlider.integer, unit: "pt")
+            ValueSlider(title: "段距", value: $settings.paragraphSpacing, range: 0...60, step: 2, format: ValueSlider.integer, unit: "pt")
+            ValueSlider(title: "字距", value: $settings.letterSpacing, range: 0...0.5, step: 0.05, format: ValueSlider.decimals(2))
+            ValueSlider(title: "首行缩进", value: $settings.indent, range: 0...4, unit: "字")
+            ValueSlider(title: "左右边距", value: $settings.margin, range: 4...64, step: 2, format: ValueSlider.integer, unit: "pt")
+            ValueSlider(title: "上下边距", value: $settings.verticalMargin, range: 0...60, step: 2, format: ValueSlider.integer, unit: "pt")
             Toggle("两端对齐", isOn: $settings.justified)
             Button("恢复默认排版") { settings.resetTypography() }
                 .font(.subheadline)
@@ -168,9 +155,8 @@ struct ReaderSettingsSheet: View {
 
     private var titleCard: some View {
         SettingsCard(title: "章节标题") {
-            StepperRow(title: "标题字号", value: "+\(Int(settings.titleSizeDelta))",
-                       minus: { settings.titleSizeDelta = max(0, settings.titleSizeDelta - 1) },
-                       plus: { settings.titleSizeDelta = min(16, settings.titleSizeDelta + 1) })
+            ValueSlider(title: "标题字号（比正文大）", value: $settings.titleSizeDelta, range: 0...16, step: 1,
+                        format: { "+" + ValueSlider.integer($0) }, unit: "pt")
             Toggle("标题居中", isOn: $settings.titleCentered)
             Toggle("标题加粗", isOn: $settings.titleBold)
             if isEPUB {
@@ -264,36 +250,6 @@ struct SettingsCard<Content: View>: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassPanel(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-    }
-}
-
-private struct StepperRow: View {
-    let title: String
-    let value: String
-    let minus: () -> Void
-    let plus: () -> Void
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Text(title).font(.subheadline)
-            Spacer()
-            roundButton("minus", action: minus)
-            Text(value)
-                .font(.subheadline.monospacedDigit())
-                .frame(minWidth: 48)
-            roundButton("plus", action: plus)
-        }
-    }
-
-    private func roundButton(_ icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 13, weight: .semibold))
-                .frame(width: 34, height: 30)
-                .background(Color.primary.opacity(0.07), in: Capsule())
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
     }
 }
 
