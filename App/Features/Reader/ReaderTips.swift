@@ -253,9 +253,9 @@ enum ReaderTipFormatter {
 final class ReaderTipBarView: UIView {
     enum Position { case header, footer }
 
-    private let left = UILabel()
-    private let center = UILabel()
-    private let right = UILabel()
+    private let leftLabel = UILabel()
+    private let centerLabel = UILabel()
+    private let rightLabel = UILabel()
     private let line = UIView()
     private let progressTrack = UIView()
     private let progressFill = UIView()
@@ -266,10 +266,10 @@ final class ReaderTipBarView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
-        left.textAlignment = .left
-        center.textAlignment = .center
-        right.textAlignment = .right
-        for label in [left, center, right] {
+        leftLabel.textAlignment = .left
+        centerLabel.textAlignment = .center
+        rightLabel.textAlignment = .right
+        for label in [leftLabel, centerLabel, rightLabel] {
             label.lineBreakMode = .byTruncatingTail
             addSubview(label)
         }
@@ -291,9 +291,9 @@ final class ReaderTipBarView: UIView {
         let color = textColor.withAlphaComponent(min(max(config.opacity, 0.2), 1))
         let font = UIFont.monospacedDigitSystemFont(ofSize: CGFloat(min(max(config.fontSize, 9), 14)), weight: .regular)
         let now = Date()
-        left.attributedText = ReaderTipFormatter.attributed(bar.left, values: values, config: config, font: font, color: color, now: now)
-        center.attributedText = ReaderTipFormatter.attributed(bar.center, values: values, config: config, font: font, color: color, now: now)
-        right.attributedText = ReaderTipFormatter.attributed(bar.right, values: values, config: config, font: font, color: color, now: now)
+        leftLabel.attributedText = ReaderTipFormatter.attributed(bar.left, values: values, config: config, font: font, color: color, now: now)
+        centerLabel.attributedText = ReaderTipFormatter.attributed(bar.center, values: values, config: config, font: font, color: color, now: now)
+        rightLabel.attributedText = ReaderTipFormatter.attributed(bar.right, values: values, config: config, font: font, color: color, now: now)
         line.backgroundColor = textColor.withAlphaComponent(min(config.opacity, 1) * 0.35)
         line.isHidden = !(position == .header ? config.headerLine : config.footerLine)
         let showsBar = position == .footer && config.footerProgressBar
@@ -311,8 +311,8 @@ final class ReaderTipBarView: UIView {
         let gap: CGFloat = 8
         if bar.center == .none {
             // 没有中间格：左右按内容分配，长的一边（通常是章节名）可以多占
-            let leftWidth = left.attributedText == nil ? 0 : left.intrinsicContentSize.width
-            let rightWidth = right.attributedText == nil ? 0 : right.intrinsicContentSize.width
+            let leftWidth = leftLabel.attributedText == nil ? 0 : leftLabel.intrinsicContentSize.width
+            let rightWidth = rightLabel.attributedText == nil ? 0 : rightLabel.intrinsicContentSize.width
             let available = max(width - gap, 0)
             var rightFrameWidth = min(rightWidth, available)
             var leftFrameWidth = available - rightFrameWidth
@@ -320,14 +320,14 @@ final class ReaderTipBarView: UIView {
                 rightFrameWidth = max(available / 2, available - leftWidth)
                 leftFrameWidth = available - rightFrameWidth
             }
-            left.frame = CGRect(x: 0, y: 0, width: leftFrameWidth, height: height)
-            right.frame = CGRect(x: width - rightFrameWidth, y: 0, width: rightFrameWidth, height: height)
-            center.frame = .zero
+            leftLabel.frame = CGRect(x: 0, y: 0, width: leftFrameWidth, height: height)
+            rightLabel.frame = CGRect(x: width - rightFrameWidth, y: 0, width: rightFrameWidth, height: height)
+            centerLabel.frame = .zero
         } else {
             let third = (width - gap * 2) / 3
-            left.frame = CGRect(x: 0, y: 0, width: third, height: height)
-            center.frame = CGRect(x: third + gap, y: 0, width: third, height: height)
-            right.frame = CGRect(x: width - third, y: 0, width: third, height: height)
+            leftLabel.frame = CGRect(x: 0, y: 0, width: third, height: height)
+            centerLabel.frame = CGRect(x: third + gap, y: 0, width: third, height: height)
+            rightLabel.frame = CGRect(x: width - third, y: 0, width: third, height: height)
         }
         let lineY = position == .header ? height + 3 : -4
         line.frame = CGRect(x: 0, y: lineY, width: width, height: 0.5)
