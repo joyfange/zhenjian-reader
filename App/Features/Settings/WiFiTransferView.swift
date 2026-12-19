@@ -54,7 +54,7 @@ struct WiFiTransferView: View {
                     }
                 }
             }
-        }.listRowBackground(GlassListRowBackground()) }
+        }.glassListRow() }
         .scrollContentBackground(.hidden)
         .themePage(.settings)
         .navigationTitle("局域网传书")

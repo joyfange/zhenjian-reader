@@ -861,7 +861,7 @@ struct ShelfGroupsView: View {
                     for index in offsets { store.deleteGroup(store.groups[index].id) }
                 }
                 .onMove { store.moveGroups(from: $0, to: $1) }
-            }.listRowBackground(GlassListRowBackground()) }
+            }.glassListRow() }
             .scrollContentBackground(.hidden)
             .navigationTitle("管理分组")
             .navigationBarTitleDisplayMode(.inline)

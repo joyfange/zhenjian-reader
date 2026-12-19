@@ -86,28 +86,73 @@ enum TXTChapterParser {
         !pattern.isEmpty && (try? NSRegularExpression(pattern: "^(?:" + pattern + ")", options: [.anchorsMatchLines])) != nil
     }
 
+    /// 自动分章（参照 Yuedu）：目录规则里所有启用的规则各自匹配，取找到章节最多的一条，数量相同取靠前的；
+    /// 都找不到 3 章时按长度分段。
     static func parse(_ text: String) -> [Chapter] {
         let ns = text as NSString
-        let full = NSRange(location: 0, length: ns.length)
-        var best: [NSRange] = []
-        for set in ruleSets {
-            let pattern = "^(?:" + set.patterns.map { "(?:\($0))" }.joined(separator: "|") + ")"
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines]) else { continue }
-            let ranges = regex.matches(in: text, options: [], range: full).map(\.range).filter { $0.length > 0 }
-            if ranges.count > best.count { best = ranges }
+        var best: (ranges: [NSRange], rule: TXTTocRule)?
+        for rule in TXTTocRuleStore.snapshot() where rule.enable {
+            guard let ranges = matchRanges(ns, rule: rule) else { continue }
+            if ranges.count > (best?.ranges.count ?? 0) { best = (ranges, rule) }
         }
-        // 「我的规则」里启用的规则也参加比较：哪条找到的章节最多就用哪条（参照 Yuedu）
-        for custom in TOCRuleStore.enabledPatterns() {
-            guard let regex = try? NSRegularExpression(pattern: "^(?:" + custom + ")", options: [.anchorsMatchLines]) else { continue }
-            let ranges = regex.matches(in: text, options: [], range: full).map(\.range).filter { $0.length > 0 }
-            if ranges.count > best.count { best = ranges }
-        }
-
-        guard best.count >= 3 else { return splitBySize(ns) }
-        return chapters(ns, best)
+        guard let best, best.ranges.count >= 3 else { return splitBySize(ns) }
+        return chapters(ns, best.ranges, titleScript: best.rule.replacement)
     }
 
-    private static func chapters(_ ns: NSString, _ best: [NSRange]) -> [Chapter] {
+    /// 用一条目录规则分章；找不到 2 章返回 nil
+    static func parse(_ text: String, rule: TXTTocRule) -> [Chapter]? {
+        let ns = text as NSString
+        guard let ranges = matchRanges(ns, rule: rule), ranges.count >= 2 else { return nil }
+        return chapters(ns, ranges, titleScript: rule.replacement)
+    }
+
+    /// 一条规则能找到的章节标题（编辑页预览、阅读页统计用）
+    static func titles(_ text: String, rule: TXTTocRule, limit: Int = .max) -> (titles: [String], count: Int) {
+        let ns = text as NSString
+        guard let ranges = matchRanges(ns, rule: rule) else { return ([], 0) }
+        let processor = TitleProcessor(script: rule.replacement)
+        let titles = ranges.prefix(limit).map { processor.process(ns.substring(with: $0).trimmingCharacters(in: trimSet)) }
+        return (titles, ranges.count)
+    }
+
+    /// 规则在全文里的标题位置（章节正则 + 分卷正则）。正则写法与 legado 相同：多行模式，不自动加 ^。
+    /// 分卷标题只在后面紧跟章节标题时才算一章（参照 Yuedu），避免章节正文里的卷名列表被误分。
+    static func matchRanges(_ ns: NSString, rule: TXTTocRule) -> [NSRange]? {
+        let chapterPattern = rule.rule.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !chapterPattern.isEmpty,
+              let chapterRegex = try? NSRegularExpression(pattern: rule.rule, options: [.anchorsMatchLines]) else { return nil }
+        let full = NSRange(location: 0, length: ns.length)
+        var ranges = chapterRegex.matches(in: ns as String, options: [], range: full).map(\.range).filter { $0.length > 0 }
+        let volumePattern = rule.volumeRule.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !volumePattern.isEmpty, !ranges.isEmpty,
+           let volumeRegex = try? NSRegularExpression(pattern: rule.volumeRule, options: [.anchorsMatchLines]) {
+            let starts = Set(ranges.map(\.location))
+            var extra: [NSRange] = []
+            for match in volumeRegex.matches(in: ns as String, options: [], range: full) where match.range.length > 0 {
+                let volume = match.range
+                guard !ranges.contains(where: { NSIntersectionRange($0, volume).length > 0 }) else { continue }
+                // 卷名这一行结束后，跳过空白，下一处必须是章节标题
+                let lineEnd = ns.range(of: "\n", options: [], range: NSRange(location: NSMaxRange(volume), length: ns.length - NSMaxRange(volume)))
+                var position = lineEnd.location == NSNotFound ? ns.length : lineEnd.location
+                while position < ns.length, let scalar = UnicodeScalar(ns.character(at: position)),
+                      CharacterSet.whitespacesAndNewlines.contains(scalar) || scalar == "\u{3000}" {
+                    position += 1
+                }
+                if starts.contains(where: { $0 >= NSMaxRange(volume) && $0 <= position }) {
+                    // 卷标题从行首算起
+                    let lineStart = ns.lineRange(for: NSRange(location: volume.location, length: 0)).location
+                    extra.append(NSRange(location: lineStart, length: NSMaxRange(volume) - lineStart))
+                }
+            }
+            if !extra.isEmpty {
+                ranges = (ranges + extra).sorted { $0.location < $1.location }
+            }
+        }
+        return ranges
+    }
+
+    private static func chapters(_ ns: NSString, _ best: [NSRange], titleScript: String = "") -> [Chapter] {
+        let processor = TitleProcessor(script: titleScript)
         var chapters: [Chapter] = []
         if best[0].location > 0 {
             let preface = ns.substring(with: NSRange(location: 0, length: best[0].location))
@@ -117,7 +162,7 @@ enum TXTChapterParser {
         }
         for (index, range) in best.enumerated() {
             let end = index + 1 < best.count ? best[index + 1].location : ns.length
-            let title = ns.substring(with: range).trimmingCharacters(in: trimSet)
+            let title = processor.process(ns.substring(with: range).trimmingCharacters(in: trimSet))
             chapters.append(Chapter(title: title, start: range.location, length: end - range.location))
         }
         return chapters

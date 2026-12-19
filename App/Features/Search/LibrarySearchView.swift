@@ -92,7 +92,7 @@ struct LibrarySearchView: View {
                         }
                     }
                 }
-            }.listRowBackground(GlassListRowBackground()) }
+            }.glassListRow() }
             .scrollContentBackground(.hidden)
             .navigationTitle("搜索")
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "书名、作者或正文")

@@ -525,7 +525,7 @@ struct ReplaceRuleEditor: View {
                         Text(preview).foregroundStyle(.secondary)
                     }
                 }
-            }.listRowBackground(GlassListRowBackground()) }
+            }.glassListRow() }
             .scrollContentBackground(.hidden)
             .navigationTitle(rule.name.isEmpty ? "替换规则" : rule.name)
             .navigationBarTitleDisplayMode(.inline)

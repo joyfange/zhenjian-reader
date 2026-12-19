@@ -104,7 +104,7 @@ struct NotesView: View {
                                 Label("删除", systemImage: "trash")
                             }
                         }
-                        .listRowBackground(GlassListRowBackground())
+                        .glassListRow()
                     }
                 } header: {
                     HStack(spacing: 10) {

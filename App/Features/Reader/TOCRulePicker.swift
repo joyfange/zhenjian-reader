@@ -8,14 +8,13 @@ struct TOCRulePicker: View {
 
     private enum Choice: Hashable {
         case auto
-        case preset(String)
-        case saved(UUID)
+        case rule(UUID)
         case custom
         case bySize
     }
 
     @AppStorage("toc.customPattern") private var customPattern = ""
-    @ObservedObject private var savedRules = TOCRuleStore.shared
+    @ObservedObject private var store = TXTTocRuleStore.shared
     @State private var counts: [String: Int] = [:]
     @State private var customCount: Int?
     @State private var pending: Choice?
@@ -30,19 +29,18 @@ struct TOCRulePicker: View {
                 } footer: {
                     Text("当前 \(vm.chapters.count) 章。重新分章后，书签和笔记可能偏到相邻位置。")
                 }
-                Section("内置规则") {
-                    ForEach(TXTChapterParser.tocRules) { rule in
-                        row(title: rule.name, detail: rule.example, count: counts[rule.name]) { pending = .preset(rule.name) }
-                    }
-                }
-                if !savedRules.rules.isEmpty {
-                    Section("我的规则") {
-                        ForEach(savedRules.rules) { rule in
-                            row(title: rule.name, detail: rule.pattern, count: counts["saved-" + rule.id.uuidString]) {
-                                pending = .saved(rule.id)
-                            }
+                Section {
+                    ForEach(store.rules) { rule in
+                        row(title: rule.name + (rule.enable ? "" : "（未启用）"),
+                            detail: rule.example.isEmpty ? rule.rule : rule.example.replacingOccurrences(of: "\n", with: "  "),
+                            count: counts[rule.id.uuidString]) {
+                            pending = .rule(rule.id)
                         }
                     }
+                } header: {
+                    Text("目录规则")
+                } footer: {
+                    Text("规则在「我的 › TXT 目录规则」里管理；「自动识别」只比较启用的规则。")
                 }
                 Section {
                     TextField("正则，例如 第.{1,8}章.*", text: $customPattern, axis: .vertical)
@@ -70,7 +68,7 @@ struct TOCRulePicker: View {
                 Section {
                     row(title: "按字数切分", detail: "每章约 6000 字", count: nil) { pending = .bySize }
                 }
-            }.listRowBackground(GlassListRowBackground()) }
+            }.glassListRow() }
             .scrollContentBackground(.hidden)
             .disabled(working)
             .overlay { if working { ProgressView() } }
@@ -121,12 +119,11 @@ struct TOCRulePicker: View {
 
     private func countPresets() async {
         let text = vm.sourceText
-        var patterns = TXTChapterParser.tocRules.map { ($0.name, $0.pattern) }
-        patterns += savedRules.rules.filter { TXTChapterParser.isValid($0.pattern) }.map { ("saved-" + $0.id.uuidString, $0.pattern) }
-        let rules = patterns
+        let rules = store.rules
         let result = await Task.detached(priority: .userInitiated) {
             var counts: [String: Int] = [:]
-            for (key, pattern) in rules { counts[key] = TXTChapterParser.count(text, pattern: pattern) }
+            let ns = text as NSString
+            for rule in rules { counts[rule.id.uuidString] = TXTChapterParser.matchRanges(ns, rule: rule)?.count ?? 0 }
             return counts
         }.value
         counts = result
@@ -150,20 +147,18 @@ struct TOCRulePicker: View {
     private func apply(_ choice: Choice) {
         pending = nil
         let text = vm.sourceText
-        let pattern: String?
-        switch choice {
-        case .auto, .bySize: pattern = nil
-        case .preset(let name): pattern = TXTChapterParser.tocRules.first { $0.name == name }?.pattern
-        case .saved(let id): pattern = savedRules.rules.first { $0.id == id }?.pattern
-        case .custom: pattern = customPattern
-        }
+        let pattern: String? = choice == .custom ? customPattern : nil
+        var selectedRule: TXTTocRule?
+        if case .rule(let id) = choice { selectedRule = store.rule(id) }
+        let ruleToApply = selectedRule
         working = true
         Task {
             let chapters = await Task.detached(priority: .userInitiated) { () -> [Chapter]? in
                 switch choice {
                 case .auto: return TXTChapterParser.parse(text)
                 case .bySize: return TXTChapterParser.splitBySize(text as NSString)
-                case .preset, .saved, .custom: return pattern.flatMap { TXTChapterParser.parse(text, pattern: $0) }
+                case .rule: return ruleToApply.flatMap { TXTChapterParser.parse(text, rule: $0) }
+                case .custom: return pattern.flatMap { TXTChapterParser.parse(text, pattern: $0) }
                 }
             }.value
             working = false

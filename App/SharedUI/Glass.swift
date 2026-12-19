@@ -63,9 +63,21 @@ struct GlassGroup<Content: View>: View {
     }
 }
 
-/// 列表行的玻璃底：系统列表行默认是不透明的白色（深色模式灰色），放在玻璃界面里很突兀，统一换成毛玻璃
+/// 列表行的玻璃底（参照 legado 的独立玻璃行）：每行一块和卡片同款的主题玻璃，四周留一点空隙，
+/// 不再用系统不透明的白色行，也不用会被背景染色的材质
 struct GlassListRowBackground: View {
     var body: some View {
-        Rectangle().fill(.ultraThinMaterial)
+        Color.clear
+            .glassPanel(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .padding(.horizontal, 2)
+            .padding(.vertical, 3)
+    }
+}
+
+extension View {
+    /// 列表行改成独立的玻璃行（隐藏分隔线）
+    func glassListRow() -> some View {
+        listRowBackground(GlassListRowBackground())
+            .listRowSeparator(.hidden)
     }
 }

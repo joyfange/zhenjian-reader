@@ -6,7 +6,7 @@ struct MineView: View {
     @EnvironmentObject private var settings: ReaderSettings
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var rules = ReplaceRuleStore.shared
-    @ObservedObject private var tocRules = TOCRuleStore.shared
+    @ObservedObject private var tocRules = TXTTocRuleStore.shared
     @Environment(\.appTheme) private var appTheme
     @AppStorage(AppAppearance.key) private var appearanceRaw = 0
     @AppStorage(WebDAVConfig.autoKey) private var autoBackup = false
@@ -48,7 +48,7 @@ struct MineView: View {
                             ReplaceRulesView(bookTitle: nil)
                         }
                         linkRow("TXT 目录规则", icon: "list.bullet.indent",
-                                value: tocRules.rules.isEmpty ? nil : "\(tocRules.rules.count) 条自定义") {
+                                value: "\(tocRules.enabledCount) 条启用") {
                             TOCRulesView()
                         }
                     }
@@ -253,7 +253,7 @@ struct AcknowledgementsView: View {
             } footer: {
                 Text("枕间阅读的代码为原创实现。功能设计参考了开源阅读软件 legado 及其 iOS 移植，在此致谢。")
             }
-        }.listRowBackground(GlassListRowBackground()) }
+        }.glassListRow() }
         .scrollContentBackground(.hidden)
         .themePage(.settings)
         .navigationTitle("开源许可")

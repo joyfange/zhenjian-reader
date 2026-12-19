@@ -242,7 +242,7 @@ struct HTTPTTSSourceEditor: View {
                         }
                     }
                 }
-                .listRowBackground(GlassListRowBackground())
+                .glassListRow()
             }
             .scrollContentBackground(.hidden)
             .navigationTitle(source.name.isEmpty ? "朗读源" : source.name)

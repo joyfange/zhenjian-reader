@@ -57,7 +57,7 @@ struct BackupView: View {
                 Text(autoBackup ? lastBackupText + "。打开 App 时，距上次超过一天会自动备份。" : "打开后，每天第一次打开 App 时自动备份。")
             }
             .disabled(!config.isComplete)
-        }.listRowBackground(GlassListRowBackground()) }
+        }.glassListRow() }
         .scrollContentBackground(.hidden)
         .themePage(.settings)
         .navigationTitle("备份与恢复")
@@ -83,7 +83,7 @@ struct BackupView: View {
                     } label: {
                         Text(displayName(name))
                     }
-                }.listRowBackground(GlassListRowBackground()) }
+                }.glassListRow() }
 .scrollContentBackground(.hidden)
                 .overlay {
                     if remoteFiles.isEmpty { ContentUnavailableView("没有备份", systemImage: "icloud.slash") }
