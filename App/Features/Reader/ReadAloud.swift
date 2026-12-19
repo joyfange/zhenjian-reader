@@ -14,8 +14,9 @@ final class ReadAloudController: NSObject, ObservableObject {
     /// 全局唯一：退出阅读页、切到后台、锁屏都继续读（参考 legado），书架底部显示迷你播放条
     static let shared = ReadAloudController()
 
-    static let speedPresets: [Double] = [0.8, 1.0, 1.2, 1.5, 2.0]
-    static let speedRange: ClosedRange<Double> = 0.5...2.0
+    static let speedPresets: [Double] = [0.8, 1.0, 1.25, 1.5, 2.0, 3.0]
+    /// 语速 0.5× - 5×（legado）：系统语音最快 2×（iOS 限制），微软在线最快 3×，朗读源和云端语音按各自上限
+    static let speedRange: ClosedRange<Double> = 0.5...5.0
     static let sleepMinutes = [15, 30, 45, 60, 90]
     static let defaultLightHighlight = "#D0312D"
     static let defaultDarkHighlight = "#FF8A65"
@@ -42,6 +43,8 @@ final class ReadAloudController: NSObject, ObservableObject {
         static let pronunciations = "tts.pronunciations"
         static let highlightStyle = "tts.highlightStyle"
         static let preload = "tts.preload"
+        static let concurrency = "tts.concurrency"
+        static let bookVoices = "tts.bookVoices"
     }
 
     /// 朗读高亮样式（参照 Yuedu 的朗读底色框）
@@ -85,6 +88,10 @@ final class ReadAloudController: NSObject, ObservableObject {
     }
     /// 在线语音预先下载后面几段（参照 legado「预下载段数」）
     @Published var preloadCount: Int { didSet { save(preloadCount, Keys.preload); mixed.preload = preloadCount } }
+    /// 在线语音同时合成的段数（Yuedu 的预合成并行数）
+    @Published var concurrency: Int { didSet { save(concurrency, Keys.concurrency); mixed.concurrency = concurrency } }
+    /// 每本书单独指定的旁白语音（legado：单本书可以单独指定朗读源）；书 ID → 语音
+    @Published private(set) var bookVoices: [String: String]
     /// 在线语音出错时的提示（面板上显示一会儿）
     @Published var onlineError: String?
     @Published var wakeLock: Bool { didSet { save(wakeLock, Keys.wakeLock); applyIdleTimer() } }
@@ -168,6 +175,9 @@ final class ReadAloudController: NSObject, ObservableObject {
         highlightStyle = HighlightStyle(rawValue: defaults.integer(forKey: Keys.highlightStyle)) ?? .text
         let storedPreload = defaults.integer(forKey: Keys.preload)
         preloadCount = storedPreload > 0 ? min(storedPreload, 10) : 3
+        let storedConcurrency = defaults.integer(forKey: Keys.concurrency)
+        concurrency = storedConcurrency > 0 ? min(storedConcurrency, 5) : 2
+        bookVoices = (defaults.dictionary(forKey: Keys.bookVoices) as? [String: String]) ?? [:]
         let storedNarratorPitch = defaults.double(forKey: Keys.pitch)
         pitch = storedNarratorPitch > 0 ? min(max(storedNarratorPitch, 0.5), 2.0) : 1.0
         mixWithOthers = defaults.object(forKey: Keys.mix) as? Bool ?? false
@@ -180,6 +190,7 @@ final class ReadAloudController: NSObject, ObservableObject {
         super.init()
         synthesizer.delegate = self
         mixed.preload = preloadCount
+        mixed.concurrency = concurrency
         mixed.onStart = { [weak self] token in self?.didStart(token) }
         mixed.onFinish = { [weak self] token in self?.didFinish(token) }
         mixed.onError = { [weak self] message in
@@ -192,9 +203,24 @@ final class ReadAloudController: NSObject, ObservableObject {
     private let mixed = MixedSpeechPlayer()
     private var mixedMode = false
 
+    /// 正在读的这本书用的旁白语音：本书单独指定的优先，否则用默认
+    var narratorVoice: String {
+        guard let id = vm?.book.id.uuidString, let voice = bookVoices[id] else { return voiceID }
+        return voice
+    }
+
+    func bookVoice(_ book: UUID) -> String? { bookVoices[book.uuidString] }
+
+    /// 给一本书单独指定旁白语音；nil 表示跟随默认
+    func setBookVoice(_ voice: String?, for book: UUID) {
+        bookVoices[book.uuidString] = voice
+        save(bookVoices, Keys.bookVoices)
+        if vm?.book.id == book { restartCurrentSegment() }
+    }
+
     /// 当前设置里有没有在线语音（旁白、对白、AI 角色）
     private var usesOnlineVoice: Bool {
-        if VoiceRef(voiceID).isOnline { return true }
+        if VoiceRef(narratorVoice).isOnline { return true }
         if dialogueEnabled, VoiceRef(dialogueVoiceID).isOnline { return true }
         let ai = AIRoleStore.shared
         if ai.enabled, ai.allVoices.contains(where: { VoiceRef($0).isOnline }) { return true }
@@ -276,9 +302,14 @@ final class ReadAloudController: NSObject, ObservableObject {
             .sorted { ($0.language, -$0.quality.rawValue, $0.name) < ($1.language, -$1.quality.rawValue, $1.name) }
             .map { voice in
                 let quality = voice.quality == .premium ? " · 高级" : (voice.quality == .enhanced ? " · 增强" : "")
-                let group = isPersonalVoice(voice) ? "个人语音" : regionName(voice.language)
+                let group = isPersonalVoice(voice) ? "个人语音" : (isNoveltyVoice(voice) ? "趣味音色" : regionName(voice.language))
                 return VoiceOption(id: voice.identifier, title: voice.name + quality, group: group)
             }
+    }
+
+    static func isNoveltyVoice(_ voice: AVSpeechSynthesisVoice) -> Bool {
+        if #available(iOS 17.0, *) { return voice.voiceTraits.contains(.isNoveltyVoice) }
+        return false
     }
 
     static func isPersonalVoice(_ voice: AVSpeechSynthesisVoice) -> Bool {
@@ -322,6 +353,8 @@ final class ReadAloudController: NSObject, ObservableObject {
         switch VoiceRef(id) {
         case .edge(let name): return "微软 · " + EdgeVoice.title(for: name)
         case .http(let sourceID): return HTTPTTSStore.shared.source(sourceID).map { "朗读源 · " + $0.name } ?? fallback
+        case .azure(let name): return "Azure · " + (CloudTTSStore.shared.azureVoice(name)?.title ?? name)
+        case .openai(let name): return "语音接口 · " + name
         case .system:
             guard !id.isEmpty, let voice = AVSpeechSynthesisVoice(identifier: id) else { return fallback }
             return voice.name
@@ -339,15 +372,34 @@ final class ReadAloudController: NSObject, ObservableObject {
             if map[group] == nil { order.append(group) }
             map[group, default: []].append(item)
         }
-        for voice in EdgeVoice.all {
+        for voice in EdgeVoice.builtIn {
             let group = "微软在线 · " + voice.group
             if map[group] == nil { order.append(group) }
             map[group, default: []].append(VoiceOption(id: voice.id, title: voice.title, group: group))
+        }
+        // 在「微软在线语音」页里收藏的其他音色
+        let builtInNames = Set(EdgeVoice.builtIn.map(\.name))
+        let favorites = EdgeVoiceFavorites.names.filter { !builtInNames.contains($0) }
+        if !favorites.isEmpty {
+            order.append("微软在线 · 收藏")
+            map["微软在线 · 收藏"] = favorites.map { VoiceOption(id: VoiceRef.edgeID($0), title: EdgeVoice.title(for: $0), group: "微软在线 · 收藏") }
         }
         let sources = HTTPTTSStore.shared.sources
         if !sources.isEmpty {
             order.append("朗读源")
             map["朗读源"] = sources.map { VoiceOption(id: VoiceRef.httpID($0.id), title: $0.name, group: "朗读源") }
+        }
+        let cloud = CloudTTSStore.shared
+        if cloud.hasAzureKey {
+            let azure = cloud.azureVoices.filter { $0.locale.hasPrefix("zh") }
+            if !azure.isEmpty {
+                order.append("Azure 语音")
+                map["Azure 语音"] = azure.map { VoiceOption(id: $0.id, title: $0.title, group: "Azure 语音") }
+            }
+        }
+        if cloud.hasOpenAIKey {
+            order.append("语音接口")
+            map["语音接口"] = CloudTTSStore.openAIVoices.map { VoiceOption(id: VoiceRef.openAIID($0), title: $0, group: "语音接口") }
         }
         return order.map { ($0, map[$0] ?? []) }
     }
@@ -619,17 +671,22 @@ final class ReadAloudController: NSObject, ObservableObject {
         let base = Double(AVSpeechUtteranceDefaultSpeechRate)
         let rate = Float(min(max(base * speed, Double(AVSpeechUtteranceMinimumSpeechRate)),
                              Double(AVSpeechUtteranceMaximumSpeechRate)))
-        let defaultDialogue = dialogueEnabled && !dialogueVoiceID.isEmpty ? dialogueVoiceID : voiceID
+        let narrator = narratorVoice
+        let defaultDialogue = dialogueEnabled && !dialogueVoiceID.isEmpty ? dialogueVoiceID : narrator
         for (offset, part) in spokenParts.enumerated() {
             nextToken += 1
             let token = nextToken
             // 这一句用的语音：AI 角色 → 对白语音 → 旁白语音
-            var voiceRef = voiceID
+            var voiceRef = narrator
+            var pitchFactor = 1.0
+            var style: String?
             if part.dialogue {
                 voiceRef = ai.voice(book: vm.book.id, chapter: chapter, location: part.range.location) ?? defaultDialogue
+                pitchFactor = ai.pitchFactor(book: vm.book.id, chapter: chapter, location: part.range.location)
+                style = ai.emotion(book: vm.book.id, chapter: chapter, location: part.range.location)
             }
             let usesDialoguePitch = part.dialogue && dialogueEnabled
-            let partPitch = Float(min(max(usesDialoguePitch ? dialoguePitch : pitch, 0.5), 2.0))
+            let partPitch = Float(min(max((usesDialoguePitch ? dialoguePitch : pitch) * pitchFactor, 0.5), 2.0))
             let isLast = offset == spokenParts.count - 1
             pending[token] = Item(chapter: chapter, segment: index, segmentCount: segments.count,
                                   segmentRange: range, base: part.range.location,
@@ -637,7 +694,7 @@ final class ReadAloudController: NSObject, ObservableObject {
             if mixedMode {
                 mixed.enqueue(MixedSpeechPlayer.Job(token: token, text: part.text, voice: voiceRef, rate: rate,
                                                     pitch: partPitch, speed: speed,
-                                                    postDelay: isLast ? paragraphPause : 0))
+                                                    postDelay: isLast ? paragraphPause : 0, style: style))
             } else {
                 let utterance = TokenUtterance(string: part.text)
                 utterance.token = token
@@ -708,7 +765,7 @@ final class ReadAloudController: NSObject, ObservableObject {
         guard !isActive else { return }
         previewSynthesizer.stopSpeaking(at: .immediate)
         OnlineVoicePreview.shared.stop()
-        let target = id ?? voiceID
+        let target = id ?? narratorVoice
         if VoiceRef(target).isOnline {
             OnlineVoicePreview.shared.play(voice: target, text: sample, speed: speed, pitch: pitch) { [weak self] message in
                 self?.onlineError = "试听失败：\(message)"
@@ -757,6 +814,7 @@ final class ReadAloudController: NSObject, ObservableObject {
         defaultSleep = 0
         skipPromotions = true
         preloadCount = 3
+        concurrency = 2
     }
 
     // MARK: 切分
@@ -1238,6 +1296,12 @@ struct ReadAloudPanel: View {
             }
             .padding(3)
             .background(Capsule().fill(Color.primary.opacity(0.07)))
+            if speech.speed > 2.01, !VoiceRef(speech.narratorVoice).isOnline {
+                Text("系统语音最快 2×（iOS 限制），需要更快请改用在线语音")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.primary.opacity(0.05)))
@@ -1281,7 +1345,16 @@ struct ReadAloudPanel: View {
             PopoverMenu(items: ReadAloudController.voiceMenuItems(selection: speech.voiceID, noneTitle: "系统默认") {
                 speech.voiceID = $0
             }) {
-                settingRow("语音源", value: ReadAloudController.voiceTitle(speech.voiceID), accessory: "chevron.up.chevron.down")
+                settingRow("默认语音", value: ReadAloudController.voiceTitle(speech.voiceID), accessory: "chevron.up.chevron.down")
+            }
+            divider
+            PopoverMenu(items: [PopoverMenuItem(title: "跟随默认语音", checked: speech.bookVoice(vm.book.id) == nil) {
+                speech.setBookVoice(nil, for: vm.book.id)
+            }] + ReadAloudController.voiceMenuItems(selection: speech.bookVoice(vm.book.id) ?? "\u{0}", noneTitle: "系统默认") {
+                speech.setBookVoice($0, for: vm.book.id)
+            }) {
+                settingRow("本书语音", value: speech.bookVoice(vm.book.id).map { ReadAloudController.voiceTitle($0) } ?? "跟随默认",
+                           accessory: "chevron.up.chevron.down")
             }
             divider
             Button { setPage(.dialogue) } label: {

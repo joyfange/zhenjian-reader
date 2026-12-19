@@ -389,37 +389,52 @@ struct FontManagerView: View {
 
 struct ReadAloudSettingsView: View {
     @ObservedObject var speech: ReadAloudController
+    @ObservedObject private var sources = HTTPTTSStore.shared
+    @ObservedObject private var cloud = CloudTTSStore.shared
+    @ObservedObject private var ai = AIRoleStore.shared
     @State private var confirmReset = false
-    @State private var personalVoice = ReadAloudController.personalVoiceStatus
+    @State private var cacheSize: Int?
+    @State private var confirmClearCache = false
 
     private static let sleepOptions: [(value: Int, title: String, detail: String?)] = [
         (0, "不定时", nil), (-1, "读完本章停止", nil), (15, "15 分钟", nil), (30, "30 分钟", nil),
         (45, "45 分钟", nil), (60, "60 分钟", nil), (90, "90 分钟", nil)
     ]
 
-    private var sleepTitle: String {
-        Self.sleepOptions.first { $0.value == speech.defaultSleep }?.title ?? "\(speech.defaultSleep) 分钟"
+    private var cloudSummary: String {
+        var parts: [String] = []
+        if cloud.hasAzureKey { parts.append("Azure") }
+        if cloud.hasOpenAIKey { parts.append("语音接口") }
+        return parts.isEmpty ? "未设置" : parts.joined(separator: "、")
     }
 
     var body: some View {
         MinePage(title: "朗读设置") {
-            MinePageSection(title: "语音", footer: "语速范围 0.5× - 2.0×（iOS 系统语音的限制）；音调 0.5 低沉、1.0 正常、2.0 高亮。") {
+            if let error = speech.onlineError {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.themed(.footnote))
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 6)
+            }
+            // 1. 默认怎么读
+            MinePageSection(title: "默认朗读",
+                            footer: "语速 0.5× - 5×：系统语音最快 2×（iOS 限制），微软在线语音最快 3×，更快只对朗读源和云端语音有效。音调 0.5 低沉、1.0 正常、2.0 高亮。单本书可以在朗读面板的「本书语音」里单独指定。") {
+                NavigationLink {
+                    VoicePickerPage(title: "默认语音", noneTitle: "系统默认", selection: $speech.voiceID)
+                } label: {
+                    valueRow("默认语音", ReadAloudController.voiceTitle(speech.voiceID))
+                }
+                .buttonStyle(.plain)
+                MinePageDivider()
                 sliderRow("语速", value: $speech.speed, range: ReadAloudController.speedRange, format: "%.2f×", width: 56)
                 MinePageDivider()
                 sliderRow("音调", value: $speech.pitch, range: 0.5...2.0, format: "%.2f", width: 44)
-                MinePageDivider()
-                NavigationLink {
-                    VoicePickerPage(title: "旁白语音", noneTitle: "系统默认", selection: $speech.voiceID)
-                } label: {
-                    valueRow("旁白语音", ReadAloudController.voiceTitle(speech.voiceID))
-                }
-                .buttonStyle(.plain)
                 MinePageDivider()
                 Button {
                     speech.previewVoice()
                 } label: {
                     HStack {
-                        Label(speech.isActive ? "朗读中不能试听（先停止朗读）" : "试听当前语音", systemImage: "play.circle")
+                        Label(speech.isActive ? "朗读中不能试听（先停止朗读）" : "试听", systemImage: "play.circle")
                             .foregroundStyle(speech.isActive ? Color.secondary : Color.accentColor)
                         Spacer()
                     }
@@ -429,7 +444,32 @@ struct ReadAloudSettingsView: View {
                 .buttonStyle(.plain)
                 .disabled(speech.isActive)
             }
-            MinePageSection(title: "对白配音", footer: "引号里的对白换一种声音、音调来读，和旁白区分开。") {
+            // 2. 声音从哪里来
+            MinePageSection(title: "语音来源",
+                            footer: "系统语音不用联网；微软在线语音免费、声音自然；朗读源与 legado 格式一致，可以导入别人分享的；云端语音用你自己的密钥，能按语气朗读。在线语音某段失败时会自动改用系统语音继续读。") {
+                NavigationLink { SystemVoicesPage(speech: speech) } label: {
+                    valueRow("系统语音", "\(ReadAloudController.voiceOptions.count) 个")
+                }
+                .buttonStyle(.plain)
+                MinePageDivider()
+                NavigationLink { EdgeVoicesPage(speech: speech) } label: {
+                    valueRow("微软在线语音", "免费")
+                }
+                .buttonStyle(.plain)
+                MinePageDivider()
+                NavigationLink { HTTPSourcesPage(speech: speech) } label: {
+                    valueRow("朗读源", sources.sources.isEmpty ? "未添加" : "\(sources.sources.count) 个")
+                }
+                .buttonStyle(.plain)
+                MinePageDivider()
+                NavigationLink { CloudVoicesPage(speech: speech) } label: {
+                    valueRow("云端语音", cloudSummary)
+                }
+                .buttonStyle(.plain)
+            }
+            // 3. 对白与角色
+            MinePageSection(title: "对白与角色",
+                            footer: "对白换声：引号里的对白换一种声音、音调来读。AI 多角色：用大模型判断每句对白是谁说的，按角色、性别、年龄和语气换声音。") {
                 Toggle("对白换声朗读", isOn: $speech.dialogueEnabled).frame(minHeight: 50)
                 if speech.dialogueEnabled {
                     MinePageDivider()
@@ -442,38 +482,48 @@ struct ReadAloudSettingsView: View {
                     MinePageDivider()
                     sliderRow("对白音调", value: $speech.dialoguePitch, range: 0.7...1.5, format: "%.2f", width: 44)
                 }
-            }
-            MinePageSection(title: "在线朗读", footer: "微软在线语音和朗读源需要联网，声音更自然；选中后在「旁白语音」「对白语音」里就能用。某段在线语音失败时会自动改用系统语音继续读。") {
-                NavigationLink {
-                    OnlineVoicesPage(speech: speech)
-                } label: {
-                    valueRow("在线语音与朗读源", HTTPTTSStore.shared.sources.isEmpty ? "微软在线" : "\(HTTPTTSStore.shared.sources.count) 个朗读源")
-                }
-                .buttonStyle(.plain)
                 MinePageDivider()
-                HStack {
-                    Text("预下载段数")
-                    Spacer()
-                    Text("\(speech.preloadCount) 段").foregroundStyle(.secondary)
-                    Stepper("", value: $speech.preloadCount, in: 1...10).labelsHidden()
-                }
-                .frame(minHeight: 50)
-            }
-            MinePageSection(title: "AI 多角色", footer: "用大模型判断每句对白是谁说的，按角色换语音朗读（参照 legado）。需要自己的 OpenAI 兼容接口密钥。") {
-                NavigationLink {
-                    AIRoleSettingsPage()
-                } label: {
-                    valueRow("AI 多角色朗读", AIRoleStore.shared.enabled ? "已开启" : "关闭")
+                NavigationLink { AIRoleSettingsPage() } label: {
+                    valueRow("AI 多角色朗读", ai.enabled ? "已开启" : "关闭")
                 }
                 .buttonStyle(.plain)
             }
+            // 4. 怎么读
             MinePageSection(title: "朗读方式") {
                 sliderRow("段间停顿", value: $speech.paragraphPause, range: 0...1.5, format: "%.2f 秒", width: 62)
                 MinePageDivider()
                 Toggle("读完自动读下一章", isOn: $speech.continuesChapters).frame(minHeight: 50)
                 MinePageDivider()
                 Toggle("翻页跟随朗读", isOn: $speech.followsPage).frame(minHeight: 50)
+                MinePageDivider()
+                PopoverPickerRow(title: "耳机 / 锁屏上一首、下一首",
+                                 options: [(value: false, title: "切换章节"), (value: true, title: "切换段落")],
+                                 selection: $speech.remoteSkipsParagraph)
             }
+            // 5. 在线朗读
+            MinePageSection(title: "在线朗读",
+                            footer: "预下载：提前合成后面几段，减少段落之间的等待；同时合成：一次并行请求几段，太多可能被限流。在线语音会缓存在本机，重读同一段不再下载，超过 200 MB 时自动清理最久没用的。") {
+                stepperRow("预下载段数", value: $speech.preloadCount, range: 1...10, unit: "段")
+                MinePageDivider()
+                stepperRow("同时合成", value: $speech.concurrency, range: 1...5, unit: "段")
+                MinePageDivider()
+                Button {
+                    confirmClearCache = true
+                } label: {
+                    HStack {
+                        Text("TTS 缓存").foregroundStyle(.primary)
+                        Spacer()
+                        Text(cacheSize.map { $0 > 0 ? ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) : "无缓存" } ?? "…")
+                            .foregroundStyle(.secondary)
+                        Text("清除").foregroundStyle((cacheSize ?? 0) > 0 ? Color.red : Color.secondary)
+                    }
+                    .frame(minHeight: 50)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled((cacheSize ?? 0) == 0)
+            }
+            // 6. 读什么
             MinePageSection(title: "朗读过滤",
                             footer: "只影响朗读，不改变正文显示。开启「跳过推广语和网址」后会略过「请收藏本站」这类推广短句和网址；屏蔽词所在的句子朗读时直接略过；读音修正把读错的字词换成正确读法再读。") {
                 Toggle("跳过推广语和网址", isOn: $speech.skipPromotions).frame(minHeight: 50)
@@ -492,6 +542,7 @@ struct ReadAloudSettingsView: View {
                 }
                 .buttonStyle(.plain)
             }
+            // 7. 看起来
             MinePageSection(title: "朗读高亮", footer: "文字变色：正在读的段落改用高亮色文字；底色框：在正在读的段落下面铺一层浅浅的高亮色（参照 Yuedu）。翻页和滚动模式都一样。") {
                 Toggle("朗读高亮", isOn: $speech.highlightEnabled).frame(minHeight: 50)
                 if speech.highlightEnabled {
@@ -507,41 +558,16 @@ struct ReadAloudSettingsView: View {
                         .frame(minHeight: 50)
                 }
             }
-            MinePageSection(title: "定时与屏幕", footer: "默认定时在每次开始朗读时自动开启，朗读面板的「定时停止」可以临时改。屏幕常亮只防止自动锁屏，按电源键锁屏后朗读在后台继续。") {
+            // 8. 定时、屏幕与音频
+            MinePageSection(title: "定时、屏幕与音频",
+                            footer: "默认定时在每次开始朗读时自动开启，朗读面板的「定时停止」可以临时改。屏幕常亮只防止自动锁屏，按电源键锁屏后朗读在后台继续。开启「与其他应用同时播放」后朗读和音乐一起播放，关闭时朗读独占音频；来电时朗读总会暂停。") {
                 PopoverPickerRow(title: "默认定时停止",
                                  options: Self.sleepOptions.map { (value: $0.value, title: $0.title) },
                                  selection: $speech.defaultSleep)
                 MinePageDivider()
                 Toggle("朗读时保持屏幕常亮", isOn: $speech.wakeLock).frame(minHeight: 50)
-            }
-            MinePageSection(title: "音频与控制", footer: "开启「与其他应用同时播放」后，朗读和音乐等其他音频一起播放；关闭时朗读独占音频。来电时朗读总会暂停。") {
-                Toggle("与其他应用同时播放", isOn: $speech.mixWithOthers).frame(minHeight: 50)
                 MinePageDivider()
-                PopoverPickerRow(title: "上一首 / 下一首",
-                                 options: [(value: false, title: "切换章节"), (value: true, title: "切换段落")],
-                                 selection: $speech.remoteSkipsParagraph)
-            }
-            MinePageSection(title: "个人语音", footer: "授权后，你在「设置 › 辅助功能 › 个人语音」里录制的声音会出现在语音列表的「个人语音」分组里（iOS 17 起）。") {
-                HStack {
-                    Text("个人语音")
-                    Spacer()
-                    Text(personalVoice).foregroundStyle(.secondary)
-                }
-                .frame(minHeight: 50)
-                if personalVoice == "未设置" {
-                    MinePageDivider()
-                    Button {
-                        ReadAloudController.requestPersonalVoice { personalVoice = $0 }
-                    } label: {
-                        HStack {
-                            Text("允许使用个人语音").foregroundStyle(Color.accentColor)
-                            Spacer()
-                        }
-                        .frame(minHeight: 50)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
+                Toggle("与其他应用同时播放", isOn: $speech.mixWithOthers).frame(minHeight: 50)
             }
             MinePageSection(title: nil) {
                 Button(role: .destructive) { confirmReset = true } label: {
@@ -555,13 +581,38 @@ struct ReadAloudSettingsView: View {
                 .buttonStyle(.plain)
             }
         }
+        .task { await refreshCacheSize() }
         .onDisappear { speech.stopPreview() }
         .confirmationDialog("把朗读设置恢复为默认值？", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("恢复默认设置", role: .destructive) { speech.resetSettings() }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("语音、语速、音调、对白、高亮、定时和音频设置恢复默认；屏蔽词和读音修正保留。")
+            Text("语音、语速、音调、对白、高亮、定时、音频和在线朗读设置恢复默认；朗读源、云端语音、AI 设置、屏蔽词和读音修正保留。")
         }
+        .confirmationDialog("清除 TTS 缓存？", isPresented: $confirmClearCache, titleVisibility: .visible) {
+            Button("清除", role: .destructive) {
+                TTSDiskCache.clear()
+                OnlineAudioFetcher.clearMemory()
+                cacheSize = 0
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("已下载的在线语音会被删除，再读时重新下载。")
+        }
+    }
+
+    private func refreshCacheSize() async {
+        cacheSize = await Task.detached(priority: .utility) { TTSDiskCache.size() }.value
+    }
+
+    private func stepperRow(_ title: String, value: Binding<Int>, range: ClosedRange<Int>, unit: String) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text("\(value.wrappedValue) \(unit)").foregroundStyle(.secondary)
+            Stepper("", value: value, in: range).labelsHidden()
+        }
+        .frame(minHeight: 50)
     }
 
     private func hexBinding(_ keyPath: ReferenceWritableKeyPath<ReadAloudController, String>) -> Binding<Color> {
