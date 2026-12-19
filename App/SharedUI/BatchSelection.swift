@@ -39,7 +39,7 @@ struct SelectionCircle: View {
     var body: some View {
         Image(systemName: selected ? "checkmark.circle.fill" : "circle")
             .font(.system(size: 21))
-            .foregroundStyle(selected ? Color.accentColor : Color.secondary.opacity(0.6))
+            .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.secondary.opacity(0.6)))
             .frame(width: 26)
             .transition(.move(edge: .leading).combined(with: .opacity))
             .accessibilityLabel(selected ? "已选中" : "未选中")
@@ -127,5 +127,19 @@ struct BatchSelectionBar<ID: Hashable>: View {
         .padding(.horizontal, 12)
         .padding(.bottom, 6)
         .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+}
+
+/// 单选标记（参照 Yuedu）：选中是强调色实心圆勾，未选是空心圆
+struct RadioMark: View {
+    let selected: Bool
+
+    var body: some View {
+        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+            .font(.system(size: 21))
+            .symbolRenderingMode(.palette)
+            .foregroundStyle(selected ? AnyShapeStyle(Color.white) : AnyShapeStyle(Color.secondary.opacity(0.5)),
+                             selected ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.secondary.opacity(0.5)))
+            .accessibilityLabel(selected ? "已选择" : "未选择")
     }
 }

@@ -500,7 +500,7 @@ struct BookshelfView: View {
                 .font(.system(size: 10, weight: .bold))
                 .foregroundStyle(.white)
                 .padding(5)
-                .background(Circle().fill(Color.orange))
+                .background(Circle().fill(Color.accentColor))
         }
     }
 

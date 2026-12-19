@@ -712,7 +712,7 @@ struct TOCView: View {
                 .swipeActions {
                     Button(role: .destructive) { vm.delete(item) } label: { Label("删除", systemImage: "trash") }
                     Button { vm.noteEditing = item } label: { Label("笔记", systemImage: "square.and.pencil") }
-                        .tint(.blue)
+                        .tint(Color.accentColor)
                 }
             }
         }

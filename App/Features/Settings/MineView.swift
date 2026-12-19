@@ -142,9 +142,12 @@ struct MineView: View {
 struct MineRowIcon: View {
     let systemName: String
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var appTheme
 
+    /// 点缀色：经典主题是暖棕，外观主题跟随强调色
     private var detail: Color {
-        colorScheme == .dark ? Color(red: 0.82, green: 0.67, blue: 0.52) : Color(red: 0.73, green: 0.57, blue: 0.42)
+        if !appTheme.isStandard { return Color.accentColor }
+        return colorScheme == .dark ? Color(red: 0.82, green: 0.67, blue: 0.52) : Color(red: 0.73, green: 0.57, blue: 0.42)
     }
 
     var body: some View {

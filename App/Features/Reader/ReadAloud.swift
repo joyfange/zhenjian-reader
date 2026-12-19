@@ -1333,7 +1333,7 @@ struct ReadAloudPanel: View {
     }
 
     private var settingsCard: some View {
-        VStack(spacing: 0) {
+        CardStack(style: .tinted, cornerRadius: 18, horizontalPadding: 14, minHeight: 50) {
             PopoverMenu(items: [PopoverMenuItem(title: "本章结束", checked: speech.sleepMode == -1) { speech.setSleep(-1) }]
                         + ReadAloudController.sleepMinutes.map { minutes in
                             PopoverMenuItem(title: "\(minutes) 分钟", checked: speech.sleepMode == minutes) { speech.setSleep(minutes) }
@@ -1372,8 +1372,6 @@ struct ReadAloudPanel: View {
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 14)
-        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.primary.opacity(0.05)))
     }
 
     private var groupedVoices: [(String, [ReadAloudController.VoiceOption])] {
@@ -1387,7 +1385,7 @@ struct ReadAloudPanel: View {
     }
 
     private var divider: some View {
-        Rectangle().fill(Color.secondary.opacity(0.18)).frame(height: 0.6)
+        MinePageDivider()
     }
 
     private func settingRow(_ title: String, value: String, accessory: String) -> some View {
@@ -1434,10 +1432,8 @@ private struct ReadAloudCard<Content: View>: View {
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        VStack(spacing: 0) { content() }
+        CardStack(style: .tinted, cornerRadius: 18, horizontalPadding: 14, minHeight: 50) { content() }
             .font(.system(size: 16))
-            .padding(.horizontal, 14)
-            .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.primary.opacity(0.05)))
     }
 }
 
@@ -1461,7 +1457,7 @@ struct ReadAloudDialoguePage: View {
             ReadAloudCard {
                 Toggle("对白换声朗读", isOn: $speech.dialogueEnabled).frame(minHeight: 50)
                 if speech.dialogueEnabled {
-                    Rectangle().fill(Color.secondary.opacity(0.18)).frame(height: 0.6)
+                    MinePageDivider()
                     HStack {
                         Text("对白语音")
                         Spacer()
@@ -1480,7 +1476,7 @@ struct ReadAloudDialoguePage: View {
                         }
                     }
                     .frame(minHeight: 50)
-                    Rectangle().fill(Color.secondary.opacity(0.18)).frame(height: 0.6)
+                    MinePageDivider()
                     ValueSlider(title: "对白音调", value: $speech.dialoguePitch, range: 0.7...1.5, step: 0.05,
                                 format: ValueSlider.decimals(2), note: "范围 0.7 - 1.5")
                 }
@@ -1501,12 +1497,12 @@ struct ReadAloudHighlightPage: View {
             ReadAloudCard {
                 Toggle("朗读高亮", isOn: $speech.highlightEnabled).frame(minHeight: 50)
                 if speech.highlightEnabled {
-                    Rectangle().fill(Color.secondary.opacity(0.18)).frame(height: 0.6)
+                    MinePageDivider()
                     ColorPicker("高亮颜色（浅色主题）", selection: colorBinding(\.lightHighlightHex,
                                                                           fallback: ReadAloudController.defaultLightHighlight),
                                 supportsOpacity: false)
                         .frame(minHeight: 50)
-                    Rectangle().fill(Color.secondary.opacity(0.18)).frame(height: 0.6)
+                    MinePageDivider()
                     ColorPicker("高亮颜色（深色主题）", selection: colorBinding(\.darkHighlightHex,
                                                                           fallback: ReadAloudController.defaultDarkHighlight),
                                 supportsOpacity: false)
@@ -1543,9 +1539,9 @@ struct ReadAloudMorePage: View {
             ReadAloudCard {
                 ValueSlider(title: "段间停顿", value: $speech.paragraphPause, range: 0...1.5, step: 0.05,
                             format: ValueSlider.decimals(2), unit: "秒", note: "范围 0 - 1.5 秒")
-                Rectangle().fill(Color.secondary.opacity(0.18)).frame(height: 0.6)
+                MinePageDivider()
                 Toggle("读完自动读下一章", isOn: $speech.continuesChapters).frame(minHeight: 50)
-                Rectangle().fill(Color.secondary.opacity(0.18)).frame(height: 0.6)
+                MinePageDivider()
                 Toggle("翻页跟随朗读", isOn: $speech.followsPage).frame(minHeight: 50)
             }
             readAloudFootnote("关闭翻页跟随后可以边听边自由翻看，正在读的段落仍会标色。锁屏上可以暂停、切换上一章和下一章。")

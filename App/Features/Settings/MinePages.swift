@@ -20,9 +20,8 @@ struct MinePageSection<Content: View>: View {
                     .foregroundStyle(.secondary)
                     .padding(.leading, 6)
             }
-            VStack(spacing: 0) { content }
-                .padding(.horizontal, 16)
-                .glassPanel(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            // 每一项一条独立的玻璃长条（MinePageDivider 表示换下一条）
+            CardStack(minHeight: 52) { content }
             if let footer {
                 Text(footer)
                     .font(.themed(.caption))
@@ -33,10 +32,9 @@ struct MinePageSection<Content: View>: View {
     }
 }
 
+/// 分组里「换下一条长条」的标记（不画分隔线）
 struct MinePageDivider: View {
-    var body: some View {
-        Rectangle().fill(Color.secondary.opacity(0.18)).frame(height: 0.6)
-    }
+    var body: some View { CardBreak() }
 }
 
 /// 页面骨架：滚动 + 统一边距 + 行内标题
@@ -85,11 +83,7 @@ struct OptionListPage<Value: Hashable>: View {
                                 }
                             }
                             Spacer()
-                            if selection == option.value {
-                                Image(systemName: "checkmark")
-                                    .font(.themed(.body).weight(.semibold))
-                                    .foregroundStyle(Color.accentColor)
-                            }
+                            RadioMark(selected: selection == option.value)
                         }
                         .frame(minHeight: 50)
                         .contentShape(Rectangle())
@@ -369,9 +363,7 @@ struct FontManagerView: View {
                         }
                     }
                     Spacer()
-                    if selected {
-                        Image(systemName: "checkmark").font(.themed(.body).weight(.semibold)).foregroundStyle(Color.accentColor)
-                    }
+                    RadioMark(selected: selected)
                 }
                 .padding(.vertical, 10)
                 .contentShape(Rectangle())
@@ -896,9 +888,7 @@ struct VoicePickerPage: View {
             HStack {
                 Text(title).foregroundStyle(.primary)
                 Spacer()
-                if selection == id {
-                    Image(systemName: "checkmark").font(.themed(.body).weight(.semibold)).foregroundStyle(Color.accentColor)
-                }
+                RadioMark(selected: selection == id)
             }
             .frame(minHeight: 48)
             .contentShape(Rectangle())

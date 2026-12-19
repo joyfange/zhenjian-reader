@@ -468,11 +468,7 @@ struct AppearanceChoicePage<Value: Hashable>: View {
                             HStack {
                                 Text(options[index].1).foregroundStyle(.primary)
                                 Spacer(minLength: 8)
-                                if options[index].0 == selection {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundStyle(.tint)
-                                }
+                                RadioMark(selected: options[index].0 == selection)
                             }
                         }
                     }

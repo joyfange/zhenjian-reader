@@ -23,6 +23,11 @@ struct ValueSlider: View {
 
     @State private var editing = false
     @State private var input = ""
+    /// 拖动中的位置：滑块跟手只改它，设置按格（step）去重、限频写回，避免每一像素都触发整页重排导致卡顿
+    @State private var dragValue: Double?
+    @State private var lastCommit = Date.distantPast
+
+    private var shownValue: Double { dragValue ?? value }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -33,7 +38,7 @@ struct ValueSlider: View {
                     input = format(value)
                     editing = true
                 } label: {
-                    Text(format(value))
+                    Text(format(snap(shownValue)))
                         .font(.system(.callout, design: .rounded).monospacedDigit())
                         .foregroundStyle(.primary)
                         .padding(.horizontal, 12)
@@ -49,8 +54,9 @@ struct ValueSlider: View {
             }
             HStack(spacing: 12) {
                 stepButton("minus", delta: -step)
-                Slider(value: Binding(get: { value }, set: { value = snap($0) }), in: range)
-                    .accessibilityLabel(title)
+                Slider(value: Binding(get: { shownValue }, set: { drag($0) }), in: range,
+                       onEditingChanged: { isEditing in if !isEditing { endDrag() } })
+                .accessibilityLabel(title)
                 stepButton("plus", delta: step)
             }
             if let note {
@@ -74,6 +80,26 @@ struct ValueSlider: View {
         }
     }
 
+    private func drag(_ raw: Double) {
+        let clamped = min(max(raw, range.lowerBound), range.upperBound)
+        dragValue = clamped
+        let snapped = snap(clamped)
+        let now = Date()
+        // 数值真的变了、且离上次写回超过 1/15 秒才写回
+        if snapped != value, now.timeIntervalSince(lastCommit) > 1.0 / 15 {
+            value = snapped
+            lastCommit = now
+        }
+    }
+
+    private func endDrag() {
+        if let dragValue {
+            let snapped = snap(dragValue)
+            if snapped != value { value = snapped }
+        }
+        dragValue = nil
+    }
+
     private func snap(_ raw: Double) -> Double {
         let clamped = min(max(raw, range.lowerBound), range.upperBound)
         guard step > 0 else { return clamped }
@@ -88,10 +114,11 @@ struct ValueSlider: View {
         return Button {
             value = snap(value + delta)
         } label: {
+            // 加减号跟随主题强调色（白色符号 + 强调色圆底）
             Image(systemName: "\(icon).circle.fill")
                 .font(.system(size: 26))
                 .symbolRenderingMode(.palette)
-                .foregroundStyle(Color(uiColor: .systemBackground), enabled ? Color.primary : Color.secondary.opacity(0.35))
+                .foregroundStyle(Color.white, enabled ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.secondary.opacity(0.3)))
                 .frame(width: 34, height: 34)
                 .contentShape(Rectangle())
         }

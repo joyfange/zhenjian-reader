@@ -7,6 +7,16 @@ struct StatsView: View {
     @ObservedObject private var stats = ReadingStatsStore.shared
     @EnvironmentObject private var settings: ReaderSettings
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var appTheme
+
+    /// 统计卡片的主色：经典主题保持原来的蓝紫，外观主题跟随强调色
+    private var heroColors: [Color] {
+        appTheme.isStandard
+            ? [Color(red: 0.36, green: 0.42, blue: 0.95), Color(red: 0.55, green: 0.33, blue: 0.85)]
+            : [Color.accentColor, Color.accentColor.opacity(0.72)]
+    }
+
+    private var chartColor: Color { appTheme.isStandard ? Color.orange : Color.accentColor }
     @Query private var books: [Book]
     @Query private var annotations: [Annotation]
     @AppStorage("stats.dailyGoal") private var dailyGoal = 30
@@ -134,8 +144,7 @@ struct StatsView: View {
         .padding(20)
         .background {
             ZStack(alignment: .bottomTrailing) {
-                LinearGradient(colors: [Color(red: 0.36, green: 0.42, blue: 0.95), Color(red: 0.55, green: 0.33, blue: 0.85)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                LinearGradient(colors: heroColors, startPoint: .topLeading, endPoint: .bottomTrailing)
                 Image(systemName: "books.vertical.fill")
                     .font(.system(size: 120))
                     .foregroundStyle(.white.opacity(0.08))
@@ -143,7 +152,7 @@ struct StatsView: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .shadow(color: Color(red: 0.4, green: 0.35, blue: 0.9).opacity(0.3), radius: 16, y: 8)
+        .shadow(color: (heroColors.first ?? .accentColor).opacity(0.3), radius: 16, y: 8)
     }
 
     private var periodPicker: some View {
@@ -316,7 +325,7 @@ struct StatsView: View {
             }
             Chart(Array(summary.hours.enumerated()), id: \.offset) { item in
                 BarMark(x: .value("时", item.offset), y: .value("分钟", Double(item.element) / 60))
-                    .foregroundStyle(item.offset == peak ? Color.orange.gradient : Color.orange.opacity(0.35).gradient)
+                    .foregroundStyle(item.offset == peak ? chartColor.gradient : chartColor.opacity(0.35).gradient)
                     .cornerRadius(3)
             }
             .chartXScale(domain: 0...23)
@@ -421,7 +430,8 @@ struct StatsView: View {
     }
 
     private func color(level: Int) -> Color {
-        level == 0 ? Color.secondary.opacity(0.14) : Color.green.opacity(0.22 + Double(level) * 0.19)
+        level == 0 ? Color.secondary.opacity(0.14)
+            : (appTheme.isStandard ? Color.green : Color.accentColor).opacity(0.22 + Double(level) * 0.19)
     }
 
     // MARK: 排行
@@ -478,7 +488,9 @@ struct StatsView: View {
                                 ZStack(alignment: .leading) {
                                     Capsule().fill(Color.secondary.opacity(0.12))
                                     Capsule()
-                                        .fill(LinearGradient(colors: [Color.accentColor, Color.purple], startPoint: .leading, endPoint: .trailing))
+                                        .fill(LinearGradient(colors: appTheme.isStandard ? [Color.accentColor, Color.purple]
+                                                                : [Color.accentColor.opacity(0.6), Color.accentColor],
+                                                             startPoint: .leading, endPoint: .trailing))
                                         .frame(width: max(6, proxy.size.width * CGFloat(item.seconds) / CGFloat(top)))
                                 }
                             }

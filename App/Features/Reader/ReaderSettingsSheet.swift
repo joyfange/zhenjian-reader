@@ -164,6 +164,7 @@ struct ReaderSettingsSheet: View {
                 Text("关闭后 EPUB 的颜色、字体、对齐与缩进都按上面的设置显示。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .cardFootnote()
             }
         }
     }
@@ -193,6 +194,7 @@ struct ReaderSettingsSheet: View {
                      : "文字从上到下成列、从右往左排，翻页方向随之反过来：点左侧或向右滑翻到下一页。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .cardFootnote()
             }
         }
     }
@@ -241,15 +243,15 @@ struct SettingsCard<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        // 标题在外，每一项一条独立的玻璃长条
+        VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.secondary)
-            content
+                .padding(.leading, 6)
+            CardStack(verticalPadding: 12, minHeight: 50) { content }
         }
-        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .glassPanel(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 }
 

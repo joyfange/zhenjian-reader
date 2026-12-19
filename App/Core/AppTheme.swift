@@ -1029,6 +1029,8 @@ struct AppThemeChrome: ViewModifier {
         let fontName = theme.isStandard ? nil : theme.customization.fontPostScriptName.flatMap { $0.isEmpty ? nil : $0 }
         return content
             .tint(theme.isStandard ? nil : palette.accent)
+            // Color.accentColor（勾选、图标、选中项等）也跟随主题强调色
+            .accentColor(theme.isStandard ? nil : palette.accent)
             .foregroundStyle(palette.primary, palette.secondary, palette.tertiary)
             .font(fontName.map { Font.custom($0, size: 17, relativeTo: .body) })
     }

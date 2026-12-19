@@ -160,6 +160,7 @@ struct ReaderThemeSection: View {
                 Label("文字和背景颜色太接近，阅读时可能看不清。", systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundStyle(.orange)
+                    .cardFootnote()
             }
             if current.isBuiltin, ReaderThemeLibrary.override(current.id) != nil {
                 Button {
@@ -180,6 +181,7 @@ struct ReaderThemeSection: View {
                       systemImage: "link")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .cardFootnote()
             }
             Toggle("跟随系统深色模式", isOn: $settings.followSystemAppearance)
             footnote(settings.followSystemAppearance
@@ -359,7 +361,7 @@ struct ReaderThemeSection: View {
     }
 
     private func footnote(_ text: String) -> some View {
-        Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).cardFootnote()
     }
 }
 
@@ -494,6 +496,7 @@ struct ReaderThemeEditorView: View {
                             Label("文字和背景颜色太接近，阅读时可能看不清。", systemImage: "exclamationmark.triangle")
                                 .font(.caption)
                                 .foregroundStyle(.orange)
+                                .cardFootnote()
                         }
                     }
                     SettingsCard(title: "背景图片") {
@@ -524,6 +527,7 @@ struct ReaderThemeEditorView: View {
                         Text("背景图铺满阅读页，文字颜色仍按上面的设置；不用背景图时显示背景颜色。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .cardFootnote()
                     }
                 }
                 .padding(16)
