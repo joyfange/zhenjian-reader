@@ -229,8 +229,23 @@ struct ReaderSettingsSheet: View {
 
     private var displayCard: some View {
         SettingsCard(title: "显示") {
-            Toggle("显示页眉（章节名）", isOn: $settings.showHeader)
-            Toggle("显示页脚（时间、电量、进度）", isOn: $settings.showFooter)
+            NavigationLink {
+                ReaderTipSettingsPage(settings: settings, systemDark: systemDark)
+            } label: {
+                HStack {
+                    Text("页眉与页脚")
+                    Spacer()
+                    Text(settings.showHeader || settings.showFooter
+                         ? [settings.showHeader ? "页眉" : nil, settings.showFooter ? "页脚" : nil].compactMap { $0 }.joined(separator: "、")
+                         : "已隐藏")
+                        .foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
             Toggle("阅读时屏幕常亮", isOn: $settings.keepScreenOn)
         }
     }

@@ -1254,9 +1254,12 @@ struct ReadAloudPanel: View {
         .opacity(enabled ? 1 : 0.35)
     }
 
+    /// 1× / 1.25× / 1.5×：最多两位小数、去掉末尾的 0，始终带 ×
     private func speedLabel(_ value: Double) -> String {
-        let rounded = (value * 10).rounded() / 10
-        return rounded == rounded.rounded() ? "\(Int(rounded))×" : String(format: "%.1f×", rounded)
+        var text = String(format: "%.2f", value)
+        while text.hasSuffix("0") { text.removeLast() }
+        if text.hasSuffix(".") { text.removeLast() }
+        return text + "×"
     }
 
     private var rateCard: some View {
@@ -1282,6 +1285,8 @@ struct ReadAloudPanel: View {
                     } label: {
                         Text(speedLabel(preset))
                             .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                             .frame(maxWidth: .infinity, minHeight: 32)
                             .background {
                                 if selected {

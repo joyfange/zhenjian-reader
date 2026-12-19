@@ -9,6 +9,8 @@ struct PageGeometry: Equatable {
     var verticalMargin: CGFloat = 8
     var showHeader: Bool = true
     var showFooter: Bool = true
+    /// 页眉页脚的内容与样式
+    var tips = ReaderTipConfig.standard
 
     static let headerHeight: CGFloat = 26
     static let footerHeight: CGFloat = 24

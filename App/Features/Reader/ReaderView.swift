@@ -48,7 +48,8 @@ struct ReaderView: View {
                 margin: CGFloat(settings.margin),
                 verticalMargin: CGFloat(settings.verticalMargin),
                 showHeader: settings.showHeader,
-                showFooter: settings.showFooter)
+                showFooter: settings.showFooter,
+                tips: settings.tipConfig)
             let style = settings.layoutStyle(systemDark: systemDark, replaceRevision: replaceRules.revision)
             ZStack {
                 Color(uiColor: palette.backgroundColor).ignoresSafeArea()

@@ -209,8 +209,7 @@ struct FontManagerView: View {
                     MinePageDivider()
                     SelectableRow(id: preset.id, isSelecting: isSelecting, selection: $selection) {
                         optionRow(preset.name, detail: preset.latinOnly ? "系统内置 · 仅英文和数字生效" : "系统内置",
-                                  fontName: preset.id, selected: currentPostScript == preset.id,
-                                  menu: isSelecting ? [] : [PopoverMenuItem(title: "隐藏这个预设字体", icon: "eye.slash") { hidePresets([preset.id]) }]) {
+                                  fontName: preset.id, selected: currentPostScript == preset.id) {
                             select(preset.id)
                         }
                     }
@@ -219,10 +218,7 @@ struct FontManagerView: View {
                     MinePageDivider()
                     SelectableRow(id: font.postScriptName, isSelecting: isSelecting, selection: $selection) {
                         optionRow(font.displayName, detail: "已导入 · \(font.fileName)", fontName: font.postScriptName,
-                                  selected: currentPostScript == font.postScriptName,
-                                  menu: isSelecting ? [] : [PopoverMenuItem(title: "删除字体", icon: "trash", destructive: true, afterDismiss: true) {
-                                      pendingDelete = font
-                                  }]) {
+                                  selected: currentPostScript == font.postScriptName) {
                             select(font.postScriptName)
                         }
                     }
@@ -253,20 +249,23 @@ struct FontManagerView: View {
             }
 
             if !isSelecting {
-                MinePageSection(title: "管理", footer: "支持 TTF、OTF、TTC，可以一次选多个；字体文件只保存在本机，书籍字体和界面字体共用。点右上角「选择」可以多选隐藏预设字体、删除导入的字体。") {
-                    Button { importFonts() } label: {
-                        Label("导入字体", systemImage: "plus")
-                            .foregroundStyle(Color.accentColor)
-                            .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
+                Text("点右上角 + 导入字体（TTF、OTF、TTC，可以一次选多个），字体文件只保存在本机，书籍字体和界面字体共用；点「选择」可以多选隐藏预设字体、删除导入的字体。")
+                    .font(.themed(.caption))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
             }
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 SelectModeButton(isSelecting: $isSelecting, disabled: presets.isEmpty && fonts.isEmpty) { selection.removeAll() }
+            }
+            if !isSelecting {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { importFonts() } label: {
+                        Image(systemName: "plus").font(.system(size: 17, weight: .semibold)).frame(width: 34, height: 34)
+                    }
+                    .accessibilityLabel("导入字体")
+                }
             }
         }
         .safeAreaInset(edge: .bottom) {

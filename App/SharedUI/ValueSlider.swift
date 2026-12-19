@@ -29,8 +29,15 @@ struct ValueSlider: View {
 
     private var shownValue: Double { dragValue ?? value }
 
+    /// 数值和单位放在同一个小胶囊里：× 和 % 紧贴数字，其余单位隔一个空格
+    private func label(_ number: Double) -> String {
+        let text = format(number)
+        guard let unit, !unit.isEmpty else { return text }
+        return ["×", "%"].contains(unit) ? text + unit : text + " " + unit
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(title).foregroundStyle(.primary)
                 Spacer(minLength: 8)
@@ -38,21 +45,19 @@ struct ValueSlider: View {
                     input = format(value)
                     editing = true
                 } label: {
-                    Text(format(snap(shownValue)))
-                        .font(.system(.callout, design: .rounded).monospacedDigit())
+                    Text(label(snap(shownValue)))
+                        .font(.system(.subheadline, design: .rounded).monospacedDigit().weight(.medium))
                         .foregroundStyle(.primary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
-                        .frame(minWidth: 50)
-                        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 3)
+                        .frame(minWidth: 44)
+                        .background(Color.primary.opacity(0.07), in: Capsule())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("\(title) \(format(value))\(unit ?? "")，点按输入")
-                if let unit {
-                    Text(unit).font(.themed(.subheadline)).foregroundStyle(.secondary)
-                }
+                .accessibilityLabel("\(title) \(label(value))，点按输入")
             }
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 stepButton("minus", delta: -step)
                 Slider(value: Binding(get: { shownValue }, set: { drag($0) }), in: range,
                        onEditingChanged: { isEditing in if !isEditing { endDrag() } })
@@ -61,12 +66,12 @@ struct ValueSlider: View {
             }
             if let note {
                 Text(note)
-                    .font(.themed(.caption))
+                    .font(.themed(.caption2))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(.vertical, 12)
+        .padding(.vertical, 9)
         .alert(title, isPresented: $editing) {
             TextField(format(value), text: $input)
                 .keyboardType(.decimalPad)
@@ -116,10 +121,10 @@ struct ValueSlider: View {
         } label: {
             // 加减号跟随主题强调色（白色符号 + 强调色圆底）
             Image(systemName: "\(icon).circle.fill")
-                .font(.system(size: 26))
+                .font(.system(size: 22))
                 .symbolRenderingMode(.palette)
                 .foregroundStyle(Color.white, enabled ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.secondary.opacity(0.3)))
-                .frame(width: 34, height: 34)
+                .frame(width: 28, height: 28)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

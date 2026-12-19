@@ -63,6 +63,8 @@ struct PageContent {
     var highlights: [PageHighlight] = []
     var isBookmarked = false
     var vertical = false
+    /// 页眉页脚用的数据
+    var tips = ReaderTipValues()
 }
 
 @MainActor
@@ -130,6 +132,8 @@ final class ReaderViewModel: ObservableObject {
     private var resolvedHighlights: [Int: [(Annotation, NSRange)]] = [:]
 
     private(set) var geometry = PageGeometry(size: .zero, insets: .zero, margin: 24)
+    /// 这次打开阅读页的时间（页眉页脚「本次阅读时长」）
+    let sessionStart = Date()
     private(set) var style: LayoutStyle = .default
     private var cache: [Int: ChapterLayout] = [:]
 
@@ -335,7 +339,11 @@ final class ReaderViewModel: ObservableObject {
                            progress: progress(of: p),
                            highlights: highlights,
                            isBookmarked: bookmarked,
-                           vertical: style.vertical)
+                           vertical: style.vertical,
+                           tips: ReaderTipValues(bookTitle: book.title, chapterTitle: chapters[p.chapter].title,
+                                                 page: p.page + 1, pageCount: max(layout.pages.count, 1),
+                                                 chapterNumber: p.chapter + 1, chapterCount: max(chapters.count, 1),
+                                                 totalProgress: progress(of: p), sessionStart: sessionStart))
     }
 
     /// 翻页完成后记录进度

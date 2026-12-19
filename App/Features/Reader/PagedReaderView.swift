@@ -556,8 +556,8 @@ final class CoverPager: ReaderPagerController, UIGestureRecognizerDelegate {
 final class ScrollPager: ReaderPagerController, UITableViewDataSource, UITableViewDelegate {
     private let table = UITableView(frame: .zero, style: .plain)
     private let backgroundImage = UIImageView()
-    private let header = UILabel()
-    private let footer = UILabel()
+    private let header = ReaderTipBarView(frame: .zero)
+    private let footer = ReaderTipBarView(frame: .zero)
     private var rows: [PagePosition] = []
     private var windowChapters: ClosedRange<Int> = 0...0
     private var lastReported: PagePosition?
@@ -584,12 +584,8 @@ final class ScrollPager: ReaderPagerController, UITableViewDataSource, UITableVi
         table.register(ScrollPageCell.self, forCellReuseIdentifier: ScrollPageCell.reuseID)
         view.addSubview(table)
 
-        for label in [header, footer] {
-            label.font = .systemFont(ofSize: 12)
-            view.addSubview(label)
-        }
-        footer.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        footer.textAlignment = .right
+        view.addSubview(header)
+        view.addSubview(footer)
         reload()
     }
 
@@ -613,8 +609,6 @@ final class ScrollPager: ReaderPagerController, UITableViewDataSource, UITableVi
         guard isViewLoaded else { return }
         let palette = vm.style.palette
         backgroundImage.image = palette.backgroundImagePath.flatMap { ReaderImageCache.image(at: $0) }
-        header.textColor = palette.secondaryColor
-        footer.textColor = palette.secondaryColor
         header.isHidden = !vm.geometry.showHeader
         footer.isHidden = !vm.geometry.showFooter
         layoutFrames()
@@ -641,8 +635,11 @@ final class ScrollPager: ReaderPagerController, UITableViewDataSource, UITableVi
 
     private func updateLabels(_ position: PagePosition) {
         let content = vm.content(for: position)
-        header.text = content.chapterTitle
-        footer.text = "\(content.pageLabel)  " + String(format: "%.1f%%", content.progress * 100)
+        let color = vm.style.palette.textColor
+        let tips = vm.geometry.tips
+        header.configure(position: .header, config: tips, values: content.tips, textColor: color)
+        footer.configure(position: .footer, config: tips, values: content.tips, textColor: color)
+        // 滚动时一屏可能跨两页，「章节首页不显示页眉」只在翻页模式里生效
     }
 
     override func hitPage(at point: CGPoint) -> (content: PageContent, textView: CoreTextPageView)? {
@@ -854,33 +851,17 @@ final class PageContentViewController: UIViewController {
             view.addSubview(ribbon)
         }
 
-        if geometry.showHeader {
-            let header = UILabel(frame: geometry.headerFrame)
-            header.font = .systemFont(ofSize: 12)
-            header.textColor = palette.secondaryColor
-            header.text = content.chapterTitle
+        let tips = geometry.tips
+        if geometry.showHeader, !(tips.hideHeaderOnChapterStart && content.tips.isChapterStart) {
+            let header = ReaderTipBarView(frame: geometry.headerFrame)
+            header.configure(position: .header, config: tips, values: content.tips, textColor: palette.textColor)
             view.addSubview(header)
         }
 
         if geometry.showFooter {
-            UIDevice.current.isBatteryMonitoringEnabled = true
-            let level = UIDevice.current.batteryLevel
-            var status = Self.timeFormatter.string(from: Date())
-            if level >= 0 { status += "  电量 \(Int(level * 100))%" }
-            let footerFrame = geometry.footerFrame
-
-            let left = UILabel(frame: CGRect(x: footerFrame.minX, y: footerFrame.minY, width: footerFrame.width / 2, height: footerFrame.height))
-            left.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-            left.textColor = palette.secondaryColor
-            left.text = status
-            view.addSubview(left)
-
-            let right = UILabel(frame: CGRect(x: footerFrame.midX, y: footerFrame.minY, width: footerFrame.width / 2, height: footerFrame.height))
-            right.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-            right.textColor = palette.secondaryColor
-            right.textAlignment = .right
-            right.text = "\(content.pageLabel)  " + String(format: "%.1f%%", content.progress * 100)
-            view.addSubview(right)
+            let footer = ReaderTipBarView(frame: geometry.footerFrame)
+            footer.configure(position: .footer, config: tips, values: content.tips, textColor: palette.textColor)
+            view.addSubview(footer)
         }
     }
 }

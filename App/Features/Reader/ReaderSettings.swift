@@ -170,6 +170,12 @@ final class ReaderSettings: ObservableObject {
     @Published var pageTurn: PageTurnStyle { didSet { save(pageTurn.rawValue, Keys.pageTurn) } }
     @Published var showHeader: Bool { didSet { save(showHeader, Keys.showHeader) } }
     @Published var showFooter: Bool { didSet { save(showFooter, Keys.showFooter) } }
+    /// 页眉页脚每格显示的内容与样式
+    @Published var tipConfig: ReaderTipConfig {
+        didSet {
+            if let data = try? JSONEncoder().encode(tipConfig) { UserDefaults.standard.set(data, forKey: Keys.tipConfig) }
+        }
+    }
     @Published var keepScreenOn: Bool { didSet { save(keepScreenOn, Keys.keepScreenOn) } }
     @Published var useSystemBrightness: Bool { didSet { save(useSystemBrightness, Keys.useSystemBrightness) } }
     @Published var brightness: Double { didSet { save(brightness, Keys.brightness) } }
@@ -203,6 +209,7 @@ final class ReaderSettings: ObservableObject {
         static let pageTurn = "reader.pageTurn"
         static let showHeader = "reader.showHeader"
         static let showFooter = "reader.showFooter"
+        static let tipConfig = "reader.tipConfig"
         static let keepScreenOn = "reader.keepScreenOn"
         static let useSystemBrightness = "reader.useSystemBrightness"
         static let brightness = "reader.brightness"
@@ -243,6 +250,8 @@ final class ReaderSettings: ObservableObject {
         _pageTurn = Published(initialValue: PageTurnStyle(rawValue: d.string(forKey: Keys.pageTurn) ?? "") ?? .cover)
         _showHeader = Published(initialValue: bool(Keys.showHeader, true))
         _showFooter = Published(initialValue: bool(Keys.showFooter, true))
+        _tipConfig = Published(initialValue: d.data(forKey: Keys.tipConfig)
+            .flatMap { try? JSONDecoder().decode(ReaderTipConfig.self, from: $0) } ?? .standard)
         _keepScreenOn = Published(initialValue: bool(Keys.keepScreenOn, true))
         _useSystemBrightness = Published(initialValue: bool(Keys.useSystemBrightness, true))
         _brightness = Published(initialValue: double(Keys.brightness, 0.6))
