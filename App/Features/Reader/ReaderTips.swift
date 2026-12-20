@@ -607,9 +607,7 @@ struct ReaderTipSettingsPage: View {
             if settings.showHeader || settings.showFooter {
                 styleSection
                 positionSection
-                if config.usesCustomText || config.usesCustomDate {
-                    contentSection
-                }
+
             }
             MinePageSection(title: "方案", footer: "导出会把页眉页脚设置复制成一段文字，可以发给别人；别人复制后点「导入」即可。") {
                 actionRow("导出到剪贴板", icon: "square.and.arrow.up") {
@@ -754,12 +752,15 @@ struct ReaderTipSettingsPage: View {
     private func slotRow(_ title: String, _ path: WritableKeyPath<ReaderTipConfig, ReaderTipSlot>) -> some View {
         let kinds = settings.tipConfig[keyPath: path]
         return NavigationLink {
-            ReaderTipSlotPicker(title: title, selection: binding(path))
+            ReaderTipSlotPicker(title: title, selection: binding(path),
+                                customText: binding(\.customText), customDateFormat: binding(\.customDateFormat))
         } label: {
             HStack(spacing: 8) {
                 Text(title)
                 Spacer(minLength: 12)
-                Text(kinds.isEmpty ? "不显示" : kinds.map(\.title).joined(separator: " + "))
+                Text(kinds.isEmpty ? "不显示" : kinds.map { kind in
+                    kind == .customText && !config.customText.isEmpty ? "「\(config.customText)」" : kind.title
+                }.joined(separator: " + "))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Image(systemName: "chevron.right")
@@ -811,6 +812,12 @@ struct ReaderTipSettingsPage: View {
 private struct ReaderTipSlotPicker: View {
     let title: String
     @Binding var selection: ReaderTipSlot
+    /// 自定义文字、自定义日期格式：选中这一项时就在它下面直接填写（所有位置共用）
+    @Binding var customText: String
+    @Binding var customDateFormat: String
+    @State private var textDraft = ""
+    @State private var formatDraft = ""
+    @FocusState private var focused: ReaderTipKind?
 
     var body: some View {
         MinePage(title: "\(title)侧内容") {
@@ -833,10 +840,62 @@ private struct ReaderTipSlotPicker: View {
                     ForEach(Array(group.1.enumerated()), id: \.element) { index, kind in
                         if index > 0 { MinePageDivider() }
                         row(kind)
+                        if kind == .customText, selection.contains(.customText) {
+                            inputRow(placeholder: "输入要显示的文字，例如：好好学习", text: $textDraft, kind: .customText)
+                        }
+                        if kind == .customDate, selection.contains(.customDate) {
+                            inputRow(placeholder: "日期格式，例如 yyyy-MM-dd、M月d日 EEEE", text: $formatDraft, kind: .customDate)
+                        }
                     }
                 }
             }
         }
+        .onAppear {
+            textDraft = customText
+            formatDraft = customDateFormat
+        }
+        .onDisappear(perform: commit)
+        .onChange(of: focused) { _, _ in commit() }
+    }
+
+    /// 输入时不逐字重排正文：离开输入框、按完成或返回时才保存
+    private func commit() {
+        let text = String(textDraft.prefix(60))
+        if text != customText { customText = text }
+        let format = formatDraft.trimmingCharacters(in: .whitespaces)
+        if format != customDateFormat { customDateFormat = format.isEmpty ? "yyyy-MM-dd" : format }
+    }
+
+    private func inputRow(placeholder: String, text: Binding<String>, kind: ReaderTipKind) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            TextField(placeholder, text: text)
+                .focused($focused, equals: kind)
+                .submitLabel(.done)
+                .onSubmit(commit)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .padding(.horizontal, 12)
+                .frame(height: 40)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.06)))
+            if kind == .customDate {
+                Text("预览：" + previewDate)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if text.wrappedValue.isEmpty {
+                Text("还没有填写，页面上不会显示这一项。")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+        }
+        .padding(.bottom, 10)
+    }
+
+    private var previewDate: String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        let format = formatDraft.trimmingCharacters(in: .whitespaces)
+        formatter.dateFormat = format.isEmpty ? "yyyy-MM-dd" : format
+        return formatter.string(from: Date())
     }
 
     private func row(_ kind: ReaderTipKind) -> some View {

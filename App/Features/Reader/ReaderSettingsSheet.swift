@@ -11,6 +11,7 @@ struct ReaderSettingsSheet: View {
     @ObservedObject private var replaceRules = ReplaceRuleStore.shared
     @State private var fonts: [ImportedFont] = []
     @State private var message: String?
+    @State private var confirmsReset = false
 
     /// 「我的」里按分区单独打开：字体与排版、主题与背景、翻页与显示
     enum Focus: String, Hashable {
@@ -92,18 +93,33 @@ struct ReaderSettingsSheet: View {
 
     // MARK: 更多设置（分类）
 
+    /// 阅读页样式面板的「更多设置」：只放面板和其它入口里没有的设置（参照 Yuedu 阅读设置的其余项）
     private var moreSettings: some View {
         ScrollView {
             VStack(spacing: 14) {
-                CardStack(verticalPadding: 12, minHeight: 50) {
-                    categoryLink("文字与排版", icon: "textformat.size") { page("文字与排版") { textCard; layoutCard } }
-                    categoryLink("章节标题", icon: "textformat") { page("章节标题") { titleCard } }
-                    categoryLink("主题与背景", icon: "paintpalette") { page("主题与背景") { themeCard } }
-                    categoryLink("页眉与页脚", icon: "rectangle.topthird.inset.filled") {
-                        ReaderTipSettingsPage(settings: settings, systemDark: systemDark)
+                SettingsCard(title: "排版") {
+                    Toggle("竖排", isOn: $settings.verticalText)
+                    Text(settings.pageTurn == .scroll
+                         ? "滚动翻页时保持横排，换成其他翻页方式后生效。"
+                         : "文字从上到下成列、从右往左排，翻页方向随之反过来：点左侧或向右滑翻到下一页。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .cardFootnote()
+                    if isEPUB {
+                        Toggle("使用书内样式", isOn: $settings.publisherStyles)
+                        Text("关闭后 EPUB 的颜色、字体、对齐与缩进都按阅读设置显示。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .cardFootnote()
                     }
-                    categoryLink("翻页与屏幕", icon: "book.pages") { page("翻页与屏幕") { pageTurnCard; screenCard } }
-                    categoryLink("文字处理", icon: "wand.and.stars") { page("文字处理") { textProcessingCard } }
+                }
+                SettingsCard(title: "屏幕") {
+                    Toggle("阅读时屏幕常亮", isOn: $settings.keepScreenOn)
+                }
+                SettingsCard(title: "恢复") {
+                    Button("恢复默认排版") { confirmsReset = true }
+                        .font(.subheadline)
+                        .frame(maxWidth: .infinity, alignment: .center)
                 }
             }
             .padding(.horizontal, 16)
@@ -112,8 +128,14 @@ struct ReaderSettingsSheet: View {
             .frame(maxWidth: .infinity)
         }
         .scrollContentBackground(.hidden)
-        .navigationTitle(embedded ? "更多设置" : "阅读设置")
+        .navigationTitle("更多设置")
         .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("恢复默认排版？", isPresented: $confirmsReset, titleVisibility: .visible) {
+            Button("恢复默认", role: .destructive) { settings.resetTypography() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("字号、行距、段距、字距、缩进、边距、加粗和标题样式回到默认值，主题和页眉页脚不变。")
+        }
     }
 
     private func categoryLink<Destination: View>(_ title: String, icon: String,

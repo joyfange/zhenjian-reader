@@ -122,6 +122,8 @@ final class ReaderViewModel: ObservableObject {
     @Published var settingsFocus: ReaderSettingsSheet.Focus = .all
     /// 目录打开时停在哪一页：0 目录，1 书签，2 笔记
     @Published var tocTab = 0
+    /// 书籍卡片「替换净化」：直接打开净化规则
+    @Published var showReplaceRules = false
     @Published var showSearch = false
     @Published var showReadAloud = false
     var speech: ReadAloudController { .shared }

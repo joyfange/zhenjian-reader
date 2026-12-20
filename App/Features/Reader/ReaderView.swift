@@ -161,6 +161,18 @@ struct ReaderView: View {
                 .presentationDetents([.medium, .large])
                 .glassSheetBackground()
         }
+        .sheet(isPresented: $vm.showReplaceRules) {
+            NavigationStack {
+                ReplaceRulesView(bookTitle: vm.book.title)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("完成") { vm.showReplaceRules = false }.fontWeight(.semibold)
+                        }
+                    }
+            }
+            .presentationDetents([.large])
+            .glassSheetBackground()
+        }
         .sheet(item: $vm.replaceDraft) { rule in
             ReplaceRuleEditor(rule: rule, groups: ReplaceRuleStore.shared.groups, bookTitle: vm.book.title) {
                 ReplaceRuleStore.shared.save($0)
@@ -545,20 +557,21 @@ struct ReaderMenu: View {
                     vm.showMenu = false
                     vm.showTOC = true
                 }
-                bookAction("全文搜索", icon: "magnifyingglass") {
-                    vm.showMenu = false
-                    vm.showSearch = true
-                }
                 bookAction("替换净化", icon: "wand.and.stars") {
-                    openSettings(.textProcessing)
-                }
-                bookAction(vm.autoPaging ? "停止自动" : "自动翻页", icon: vm.autoPaging ? "stop.circle" : "play.circle") {
-                    showsBookCard = false
-                    if vm.autoPaging { vm.stopAutoPage() } else { vm.startAutoPage() }
-                }
-                bookAction("听书", icon: "speaker.wave.2") {
                     vm.showMenu = false
-                    if vm.speech.isActive { vm.showReadAloud = true } else { vm.speech.start(with: vm) }
+                    vm.showReplaceRules = true
+                }
+                bookAction("本章开头", icon: "arrow.up.to.line") {
+                    showsBookCard = false
+                    vm.jump(toChapter: vm.position.chapter)
+                }
+                bookAction("回到书首", icon: "book.closed") {
+                    showsBookCard = false
+                    vm.jump(toChapter: 0)
+                }
+                bookAction("复制章节名", icon: "text.quote") {
+                    UIPasteboard.general.string = vm.currentChapterTitle
+                    showsBookCard = false
                 }
                 bookAction("复制书名", icon: "doc.on.doc") {
                     UIPasteboard.general.string = vm.book.title
@@ -651,16 +664,24 @@ struct ReaderMenu: View {
             }
             pageModeRow
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
-                styleTile("文字排版", icon: "textformat.size") { openSettings(.typography) }
                 styleTile("间距设置", icon: "text.alignleft") { showsSpacing = true }
+                styleTile("标题样式", icon: "textformat") { openSettings(.titleStyle) }
+                styleTile("页眉页脚", icon: "doc.text") { openSettings(.headerFooter) }
+                styleTile("主题背景", icon: "paintpalette") { openSettings(.theme) }
                 styleTile("朗读设置", icon: "speaker.wave.2") {
                     vm.showMenu = false
                     vm.showReadAloud = true
                 }
-                styleTile("主题背景", icon: "paintpalette") { openSettings(.theme) }
-                styleTile("标题样式", icon: "textformat") { openSettings(.titleStyle) }
-                styleTile("页眉页脚", icon: "doc.text") { openSettings(.headerFooter) }
-                styleTile("文字处理", icon: "wand.and.stars") { openSettings(.textProcessing) }
+                PopoverMenu(items: ChineseConversion.allCases.map { mode in
+                    PopoverMenuItem(title: mode.title, checked: settings.chineseConversion == mode) {
+                        settings.chineseConversion = mode
+                    }
+                }) {
+                    tileLabel(settings.chineseConversion == .off ? "繁简转换" : settings.chineseConversion.title,
+                              icon: "character.book.closed.zh", active: settings.chineseConversion != .off)
+                }
+                .accessibilityLabel("繁简转换")
+                styleTile("文字加粗", icon: "bold", active: settings.boldText) { settings.boldText.toggle() }
                 styleTile("更多设置", icon: "ellipsis.circle") { openSettings(.all) }
             }
         }
@@ -802,18 +823,32 @@ struct ReaderMenu: View {
         }
     }
 
-    private func styleTile(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+    private func styleTile(_ title: String, icon: String, active: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 17)).frame(height: 22)
-                Text(title).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, minHeight: 54)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.06)))
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            tileLabel(title, icon: icon, active: active)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    /// 入口方块；active（开关类已打开）时用强调色
+    private func tileLabel(_ title: String, icon: String, active: Bool = false) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 17))
+                .foregroundStyle(active ? Color.accentColor : Color.primary)
+                .frame(height: 22)
+            Text(title)
+                .font(.system(size: 11))
+                .foregroundStyle(active ? Color.accentColor : Color.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, minHeight: 54)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(active ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06)))
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private var spacingPage: some View {
@@ -836,6 +871,8 @@ struct ReaderMenu: View {
                         settings.letterSpacing = 0
                         settings.margin = 24
                         settings.verticalMargin = 8
+                        settings.indent = 2
+                        settings.justified = true
                     }
                     .font(.footnote)
                 }
@@ -843,8 +880,16 @@ struct ReaderMenu: View {
             spacingSlider("行距", value: $settings.lineSpacing, range: 0...40, step: 1)
             spacingSlider("段距", value: $settings.paragraphSpacing, range: 0...60, step: 1)
             spacingSlider("字距", value: $settings.letterSpacing, range: 0...0.5, step: 0.01, digits: 2)
+            spacingSlider("首行缩进", value: Binding(get: { Double(settings.indent) },
+                                                 set: { settings.indent = Int($0.rounded()) }),
+                          range: 0...4, step: 1)
             spacingSlider("左右边距", value: $settings.margin, range: 4...64, step: 1)
             spacingSlider("上下边距", value: $settings.verticalMargin, range: 0...60, step: 1)
+            HStack {
+                Text("两端对齐").font(.subheadline)
+                Spacer()
+                Toggle("两端对齐", isOn: $settings.justified).labelsHidden()
+            }
         }
     }
 
