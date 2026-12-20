@@ -7,10 +7,6 @@ struct ZhenjianReaderApp: App {
 
     init() {
         FontStore.registerAll()
-        if ProcessInfo.processInfo.arguments.contains("-zjSelfTest") {
-            TitleLayoutSelfTest.run()
-            exit(0)
-        }
     }
 
     var body: some Scene {
