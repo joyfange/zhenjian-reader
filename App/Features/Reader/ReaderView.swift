@@ -6,6 +6,8 @@ struct ReaderView: View {
     @ObservedObject var settings: ReaderSettings
     @StateObject private var vm: ReaderViewModel
     @ObservedObject private var replaceRules = ReplaceRuleStore.shared
+    @ObservedObject private var titleStyles = ReaderTitleStyleStore.shared
+    @ObservedObject private var highlightRules = ReaderHighlightStore.shared
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
@@ -50,7 +52,9 @@ struct ReaderView: View {
                 showHeader: settings.showHeader,
                 showFooter: settings.showFooter,
                 tips: settings.tipConfig)
-            let style = settings.layoutStyle(systemDark: systemDark, replaceRevision: replaceRules.revision)
+            let style = settings.layoutStyle(systemDark: systemDark, replaceRevision: replaceRules.revision,
+                                             titleStyle: titleStyles.config.advanced ? titleStyles.config.forLayout : nil,
+                                             highlightRules: highlightRules.activeRules)
             ZStack {
                 Color(uiColor: palette.backgroundColor).ignoresSafeArea()
                 if vm.isConfigured {

@@ -169,11 +169,29 @@ struct ReaderTipConfig: Codable, Equatable {
     var footerEdge: Double = 0
     /// 页眉页脚左右再往里收的距离
     var sideInset: Double = 0
+    /// 页眉、页脚四边边距（参照 legado「页眉页脚边距」）：左右相对正文边缘，负数往屏幕边靠；
+    /// 页眉上边距 = 离屏幕顶部再多留的距离（负数进安全区），页眉下边距 = 与正文的距离；页脚同理
+    var headerTop: Double = 0
+    var headerBottom: Double = 0
+    var headerLeft: Double = 0
+    var headerRight: Double = 0
+    var footerTop: Double = 0
+    var footerBottom: Double = 0
+    var footerLeft: Double = 0
+    var footerRight: Double = 0
     var customText = ""
     var customDateFormat = "yyyy-MM-dd"
 
     static let standard = ReaderTipConfig()
     static let fontRange: ClosedRange<Double> = 8...16
+    /// 离屏幕边（可负，进安全区）、与正文之间、左右的边距范围
+    static let outerRange: ClosedRange<Double> = -30...60
+    static let innerRange: ClosedRange<Double> = 0...60
+    static let sideRange: ClosedRange<Double> = -30...60
+
+    static func clamp(_ value: Double, _ range: ClosedRange<Double>) -> CGFloat {
+        CGFloat(min(max(value, range.lowerBound), range.upperBound))
+    }
 
     init() {}
 
@@ -203,6 +221,15 @@ struct ReaderTipConfig: Codable, Equatable {
         headerEdge = value(.headerEdge, d.headerEdge)
         footerEdge = value(.footerEdge, d.footerEdge)
         sideInset = value(.sideInset, d.sideInset)
+        // 旧版只有「离顶部 / 离底部 / 左右缩进」：没存过四边边距时从旧值换算
+        headerTop = value(.headerTop, headerEdge)
+        headerBottom = value(.headerBottom, d.headerBottom)
+        headerLeft = value(.headerLeft, sideInset)
+        headerRight = value(.headerRight, sideInset)
+        footerTop = value(.footerTop, d.footerTop)
+        footerBottom = value(.footerBottom, footerEdge)
+        footerLeft = value(.footerLeft, sideInset)
+        footerRight = value(.footerRight, sideInset)
         customText = value(.customText, d.customText)
         customDateFormat = value(.customDateFormat, d.customDateFormat)
     }
@@ -692,21 +719,37 @@ struct ReaderTipSettingsPage: View {
         }
     }
 
+    /// 页眉、页脚各自的四边边距（参照 legado）
+    @ViewBuilder
     private var positionSection: some View {
-        MinePageSection(title: "位置", footer: "页眉往下、页脚往上挪时，正文区域会相应变小，不会被遮住。") {
-            if settings.showHeader {
-                ValueSlider(title: "页眉离顶部", value: binding(\.headerEdge), range: 0...40, step: 1,
-                            format: ValueSlider.integer, unit: "pt")
+        if settings.showHeader {
+            MinePageSection(title: "页眉边距", footer: "上边距调成负数，页眉会往屏幕顶边靠；下边距是页眉和正文之间的距离。") {
+                marginSlider("上边距", \.headerTop, ReaderTipConfig.outerRange)
                 MinePageDivider()
-            }
-            if settings.showFooter {
-                ValueSlider(title: "页脚离底部", value: binding(\.footerEdge), range: 0...40, step: 1,
-                            format: ValueSlider.integer, unit: "pt")
+                marginSlider("下边距", \.headerBottom, ReaderTipConfig.innerRange)
                 MinePageDivider()
+                marginSlider("左边距", \.headerLeft, ReaderTipConfig.sideRange)
+                MinePageDivider()
+                marginSlider("右边距", \.headerRight, ReaderTipConfig.sideRange)
             }
-            ValueSlider(title: "左右缩进", value: binding(\.sideInset), range: 0...40, step: 1,
-                        format: ValueSlider.integer, unit: "pt")
         }
+        if settings.showFooter {
+            MinePageSection(title: "页脚边距", footer: "下边距调成负数，页脚会往屏幕底边靠；上边距是页脚和正文之间的距离。左右边距从正文边缘算起，负数往屏幕边靠。") {
+                marginSlider("上边距", \.footerTop, ReaderTipConfig.innerRange)
+                MinePageDivider()
+                marginSlider("下边距", \.footerBottom, ReaderTipConfig.outerRange)
+                MinePageDivider()
+                marginSlider("左边距", \.footerLeft, ReaderTipConfig.sideRange)
+                MinePageDivider()
+                marginSlider("右边距", \.footerRight, ReaderTipConfig.sideRange)
+            }
+        }
+    }
+
+    private func marginSlider(_ title: String, _ path: WritableKeyPath<ReaderTipConfig, Double>,
+                              _ range: ClosedRange<Double>) -> some View {
+        ValueSlider(title: title, value: binding(path), range: range, step: 1,
+                    format: ValueSlider.integer, unit: "pt")
     }
 
     private var contentSection: some View {
@@ -801,7 +844,7 @@ struct ReaderTipSettingsPage: View {
                     .padding(.top, 8)
             }
         }
-        .padding(.horizontal, 18 + CGFloat(config.sideInset) / 2)
+        .padding(.horizontal, 18 + CGFloat(max(config.headerLeft + config.headerRight + config.footerLeft + config.footerRight, 0)) / 8)
         .padding(.vertical, 14)
         .background(Color(uiColor: palette.backgroundColor), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))

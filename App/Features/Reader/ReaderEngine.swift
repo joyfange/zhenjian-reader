@@ -12,16 +12,20 @@ struct PageGeometry: Equatable {
     /// 页眉页脚的内容与样式
     var tips = ReaderTipConfig.standard
 
-    /// 页眉 / 页脚占的高度：文字一行 + 上下留白（默认 26 / 24），再加上「离屏幕边」的距离
+    /// 页眉 / 页脚占的高度：文字一行 + 上下留白（默认 26 / 24），再加上四边边距
     private var headerBand: CGFloat { tips.lineHeight + 10 }
     private var footerBand: CGFloat { tips.lineHeight + 8 }
-    private var sideInset: CGFloat { CGFloat(min(max(tips.sideInset, 0), 40)) }
+    private var headerTop: CGFloat { ReaderTipConfig.clamp(tips.headerTop, ReaderTipConfig.outerRange) }
+    private var headerBottom: CGFloat { ReaderTipConfig.clamp(tips.headerBottom, ReaderTipConfig.innerRange) }
+    private var footerTop: CGFloat { ReaderTipConfig.clamp(tips.footerTop, ReaderTipConfig.innerRange) }
+    private var footerBottom: CGFloat { ReaderTipConfig.clamp(tips.footerBottom, ReaderTipConfig.outerRange) }
 
     var textFrame: CGRect {
-        let top = max(insets.top, 20) + verticalMargin
-            + (showHeader ? headerBand + CGFloat(min(max(tips.headerEdge, 0), 40)) : 0)
-        let bottom = max(insets.bottom, 12) + verticalMargin
-            + (showFooter ? footerBand + CGFloat(min(max(tips.footerEdge, 0), 40)) : 0)
+        // 负的上 / 下边距让页眉页脚往屏幕边靠，但不出屏幕（至少留 4pt）
+        let topBase = max(insets.top, 20) + verticalMargin
+        let bottomBase = max(insets.bottom, 12) + verticalMargin
+        let top = showHeader ? max(topBase + headerTop, 4) + headerBand + headerBottom : topBase
+        let bottom = showFooter ? max(bottomBase + footerBottom, 4) + footerBand + footerTop : bottomBase
         let left = insets.left + margin
         let right = insets.right + margin
         return CGRect(x: left, y: top,
@@ -32,15 +36,23 @@ struct PageGeometry: Equatable {
     /// 页眉文字所在的区域（正文上方）
     var headerFrame: CGRect {
         let text = textFrame
-        return CGRect(x: text.minX + sideInset, y: text.minY - headerBand + 2,
-                      width: max(text.width - sideInset * 2, 10), height: tips.lineHeight)
+        let left = ReaderTipConfig.clamp(tips.headerLeft, ReaderTipConfig.sideRange)
+        let right = ReaderTipConfig.clamp(tips.headerRight, ReaderTipConfig.sideRange)
+        let x = max(text.minX + left, 0)
+        let maxX = min(text.maxX - right, size.width)
+        return CGRect(x: x, y: text.minY - headerBottom - headerBand + 2,
+                      width: max(maxX - x, 10), height: tips.lineHeight)
     }
 
     /// 页脚文字所在的区域（正文下方）
     var footerFrame: CGRect {
         let text = textFrame
-        return CGRect(x: text.minX + sideInset, y: text.maxY + 8,
-                      width: max(text.width - sideInset * 2, 10), height: tips.lineHeight)
+        let left = ReaderTipConfig.clamp(tips.footerLeft, ReaderTipConfig.sideRange)
+        let right = ReaderTipConfig.clamp(tips.footerRight, ReaderTipConfig.sideRange)
+        let x = max(text.minX + left, 0)
+        let maxX = min(text.maxX - right, size.width)
+        return CGRect(x: x, y: text.maxY + footerTop + 8,
+                      width: max(maxX - x, 10), height: tips.lineHeight)
     }
 }
 
@@ -58,7 +70,19 @@ enum ChapterTypesetter {
         let result = NSMutableAttributedString()
         let textColor = style.palette.textColor
 
-        if !cleanTitle.isEmpty {
+        if !cleanTitle.isEmpty, let titleStyle = style.titleStyle {
+            // 组合标题样式（预设 / 元素）
+            let context = ReaderTitleRenderContext(
+                config: titleStyle, template: titleStyle.template(dark: style.palette.isDark),
+                fontSize: CGFloat(style.fontSize), foreground: textColor,
+                readingFont: { size, weight in style.font(size: Double(size), weight: weight) },
+                forEngine: true, vertical: style.vertical)
+            let block = NSMutableAttributedString(attributedString: ReaderTitleRenderer.attributedTitle(cleanTitle, context: context))
+            if lines.isEmpty, block.length > 0, block.string.hasSuffix("\n") {
+                block.deleteCharacters(in: NSRange(location: block.length - 1, length: 1))
+            }
+            result.append(block)
+        } else if !cleanTitle.isEmpty {
             let titleParagraph = NSMutableParagraphStyle()
             titleParagraph.lineSpacing = CGFloat(style.lineSpacing * 0.6)
             titleParagraph.paragraphSpacing = CGFloat(style.fontSize * 1.4)
@@ -83,6 +107,11 @@ enum ChapterTypesetter {
         attrs[.kern] = style.kern
         let bodyStart = result.length
         result.append(NSAttributedString(string: body, attributes: attrs))
+        if !style.highlightRules.isEmpty {
+            ReaderHighlighter.apply(style.highlightRules, to: result,
+                                    range: NSRange(location: bodyStart, length: result.length - bodyStart),
+                                    dark: style.palette.isDark, vertical: style.vertical)
+        }
         if style.vertical {
             VerticalText.prepare(result, bodyStart: bodyStart, indent: prefix.utf16.count,
                                  advance: CGFloat(style.fontSize) + style.kern)
@@ -548,8 +577,14 @@ enum VerticalText {
             let end = min(paragraph.location + indent, NSMaxRange(paragraph))
             while index < end, string.character(at: index) == 0x3000 {
                 if text.attribute(delegateKey, at: index, effectiveRange: nil) == nil, let delegate = SpacerRun.delegate(advance: advance) {
-                    text.removeAttribute(verticalFormsKey, range: NSRange(location: index, length: 1))
-                    text.addAttribute(delegateKey, value: delegate, range: NSRange(location: index, length: 1))
+                    let one = NSRange(location: index, length: 1)
+                    text.removeAttribute(verticalFormsKey, range: one)
+                    text.addAttribute(delegateKey, value: delegate, range: one)
+                    // 占位里的全角空格不画出来：竖排时 CoreText 会把它画成一排竖线（段首的黑色竖条）
+                    text.addAttribute(.foregroundColor, value: UIColor.clear, range: one)
+                    text.addAttribute(NSAttributedString.Key(kCTForegroundColorAttributeName as String),
+                                      value: UIColor.clear.cgColor, range: one)
+                    text.removeAttribute(.underlineStyle, range: one)
                 }
                 index += 1
             }

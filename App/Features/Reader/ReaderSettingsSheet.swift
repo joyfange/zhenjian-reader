@@ -44,6 +44,8 @@ struct ReaderSettingsSheet: View {
                 NavigationStack { moreSettings }
             } else if focus == .headerFooter {
                 NavigationStack { ReaderTipSettingsPage(settings: settings, systemDark: systemDark) }
+            } else if focus == .titleStyle {
+                NavigationStack { ReaderTitleStylePage(settings: settings, systemDark: systemDark) }
             } else {
                 NavigationStack { content }
             }
@@ -62,9 +64,6 @@ struct ReaderSettingsSheet: View {
                 if focus == .all || focus == .typography {
                     textCard
                     layoutCard
-                    titleCard
-                }
-                if focus == .titleStyle {
                     titleCard
                 }
                 if focus == .all || focus == .theme || focus == .readerTheme {
@@ -112,6 +111,18 @@ struct ReaderSettingsSheet: View {
                             .foregroundStyle(.secondary)
                             .cardFootnote()
                     }
+                }
+                SettingsCard(title: "正文显示") {
+                    NavigationLink {
+                        ReaderHighlightSettingsPage(settings: settings, systemDark: systemDark)
+                    } label: {
+                        navLine("正则高亮", detail: ReaderHighlightStore.shared.enabled ? "已开启" : "已关闭")
+                    }
+                    .buttonStyle(.plain)
+                    Text("给对话、提示等按正则换颜色、加色块。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .cardFootnote()
                 }
                 SettingsCard(title: "屏幕") {
                     Toggle("阅读时屏幕常亮", isOn: $settings.keepScreenOn)
@@ -254,6 +265,12 @@ struct ReaderSettingsSheet: View {
 
     private var titleCard: some View {
         SettingsCard(title: "章节标题") {
+            NavigationLink {
+                ReaderTitleStylePage(settings: settings, systemDark: systemDark)
+            } label: {
+                navLine("标题样式", detail: ReaderTitleStyleStore.shared.config.advanced ? "组合样式" : "简单样式")
+            }
+            .buttonStyle(.plain)
             ValueSlider(title: "标题字号（比正文大）", value: $settings.titleSizeDelta, range: 0...16, step: 1,
                         format: { "+" + ValueSlider.integer($0) }, unit: "pt")
             Toggle("标题居中", isOn: $settings.titleCentered)
@@ -321,7 +338,25 @@ struct ReaderSettingsSheet: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            NavigationLink {
+                ReaderHighlightSettingsPage(settings: settings, systemDark: systemDark)
+            } label: {
+                navLine("正则高亮", detail: ReaderHighlightStore.shared.enabled ? "已开启" : "已关闭")
+            }
+            .buttonStyle(.plain)
         }
+    }
+
+    private func navLine(_ title: String, detail: String) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text(detail).foregroundStyle(.secondary)
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .contentShape(Rectangle())
     }
 
     // MARK: 显示

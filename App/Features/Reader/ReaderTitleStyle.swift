@@ -1,0 +1,1215 @@
+import SwiftUI
+import UIKit
+import CoreText
+import PhotosUI
+
+// 章节标题样式（参照 legado 的「标题样式」：章节数 / 章节名拆分、元素组合、六个官方预设、我的预设、
+// 浅色 / 深色两套、字体、章节数识别正则、导入导出）。标题由一组元素组成：章节数、章节名、文本、装饰线、线条、色块、图片。
+// 阅读页用 CoreText 排版：线条、色块、图片画成图片占位（和插图同一套绘制）。
+
+// MARK: - 模型
+
+enum ReaderTitleElementKind: String, Codable, CaseIterable, Identifiable, Hashable {
+    case chapterNumber, chapterName, text, ornament, line, block, image
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .chapterNumber: return "章节数"
+        case .chapterName: return "章节名"
+        case .text: return "文本"
+        case .ornament: return "装饰线"
+        case .line: return "线条"
+        case .block: return "色块"
+        case .image: return "图片"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .chapterNumber: return "number"
+        case .chapterName: return "text.alignleft"
+        case .text: return "textformat"
+        case .ornament: return "suit.diamond"
+        case .line: return "minus"
+        case .block: return "rectangle.fill"
+        case .image: return "photo"
+        }
+    }
+
+    var isTextual: Bool { self == .chapterNumber || self == .chapterName || self == .text }
+}
+
+struct ReaderTitleElement: Codable, Identifiable, Hashable {
+    var id = "qr-" + UUID().uuidString.prefix(8).lowercased()
+    var kind: ReaderTitleElementKind
+    /// 文本元素的文字（章节数、章节名用当前章节的值）
+    var text = ""
+    var hidden = false
+    /// 0 左 · 1 居中 · 2 右
+    var align = 1
+    /// 字号：正文字号的倍数
+    var fontScale = 1.0
+    /// 字重 100…900
+    var weight = 400
+    var italic = false
+    /// 空 = 跟随正文颜色（浅色 / 深色自动适配）
+    var colorHex = ""
+    var opacity = 1.0
+    /// 字间距（pt）
+    var letterSpacing = 0.0
+    var marginTop = 0.0
+    var marginBottom = 0.0
+    var underline = false
+    var strokeWidth = 0.0
+    var strokeHex = "#000000"
+    var cornerRadius = 0.0
+    /// 线条 / 色块 / 图片 / 装饰线的宽度（pt）
+    var width = 60.0
+    /// 线条粗细 / 色块高度 / 图片高度（pt）
+    var height = 1.0
+    /// 色块颜色；空 = 跟随正文颜色
+    var backgroundHex = ""
+    /// 文字前画一道竖线（「竖线引用」）
+    var leadingBar = false
+    /// 图片资源文件名
+    var imageName = ""
+
+    init(kind: ReaderTitleElementKind) {
+        self.kind = kind
+        switch kind {
+        case .chapterNumber:
+            fontScale = 0.72; opacity = 0.55; letterSpacing = 1
+        case .chapterName:
+            fontScale = 1.3; weight = 500
+        case .text:
+            text = "◇ ◆ ◇"; fontScale = 0.7; opacity = 0.35; letterSpacing = 6
+        case .ornament:
+            width = 90; height = 1; opacity = 0.5
+        case .line:
+            width = 60; height = 1; opacity = 0.3
+        case .block:
+            width = 40; height = 4; cornerRadius = 2; opacity = 0.6
+        case .image:
+            width = 120; height = 40
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, text, hidden, align, fontScale, weight, italic, colorHex, opacity, letterSpacing,
+             marginTop, marginBottom, underline, strokeWidth, strokeHex, cornerRadius, width, height,
+             backgroundHex, leadingBar, imageName
+    }
+
+    /// 缺字段时取默认值（也能读 legado 导出的标题样式）
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = (try? c.decode(ReaderTitleElementKind.self, forKey: .kind)) ?? .text
+        self.init(kind: kind)
+        func v<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T { (try? c.decodeIfPresent(T.self, forKey: key)) ?? fallback }
+        id = v(.id, id); text = v(.text, text); hidden = v(.hidden, hidden)
+        align = v(.align, align); fontScale = v(.fontScale, fontScale); weight = v(.weight, weight)
+        italic = v(.italic, italic); colorHex = v(.colorHex, colorHex); opacity = v(.opacity, opacity)
+        letterSpacing = v(.letterSpacing, letterSpacing); marginTop = v(.marginTop, marginTop)
+        marginBottom = v(.marginBottom, marginBottom); underline = v(.underline, underline)
+        strokeWidth = v(.strokeWidth, strokeWidth); strokeHex = v(.strokeHex, strokeHex)
+        cornerRadius = v(.cornerRadius, cornerRadius); width = v(.width, width); height = v(.height, height)
+        backgroundHex = v(.backgroundHex, backgroundHex); leadingBar = v(.leadingBar, leadingBar)
+        imageName = v(.imageName, imageName)
+    }
+
+    var layerTitle: String {
+        switch kind {
+        case .text: return text.isEmpty ? "文本" : "文本：\(text)"
+        default: return kind.title
+        }
+    }
+}
+
+struct ReaderTitleTemplate: Codable, Hashable {
+    var elements: [ReaderTitleElement]
+    /// 上方间距（pt）
+    var topSpacing = 16.0
+    /// 与正文间距（pt）
+    var bottomSpacing = 24.0
+
+    init(elements: [ReaderTitleElement], topSpacing: Double = 16, bottomSpacing: Double = 24) {
+        self.elements = elements
+        self.topSpacing = topSpacing
+        self.bottomSpacing = bottomSpacing
+    }
+
+    private enum CodingKeys: String, CodingKey { case elements, topSpacing, bottomSpacing }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        elements = (try? c.decodeIfPresent([ReaderTitleElement].self, forKey: .elements)) ?? []
+        topSpacing = (try? c.decodeIfPresent(Double.self, forKey: .topSpacing)) ?? 16
+        bottomSpacing = (try? c.decodeIfPresent(Double.self, forKey: .bottomSpacing)) ?? 24
+    }
+}
+
+struct ReaderTitleMyPreset: Codable, Identifiable, Hashable {
+    var id = UUID().uuidString
+    var name: String
+    var light: ReaderTitleTemplate
+    var dark: ReaderTitleTemplate
+}
+
+struct ReaderTitleStyleConfig: Codable, Hashable {
+    /// 组合样式：开启后用预设 / 元素排版标题；关闭时用简单样式（居中、字号、加粗）
+    var advanced = false
+    var presetID = "simple"
+    var light: ReaderTitleTemplate
+    var dark: ReaderTitleTemplate
+    /// 字体："system" 系统 · "serif" 宋体 · "reading" 跟随正文 · 其余为导入字体的 PostScript 名
+    var numberFont = "system"
+    var nameFont = "reading"
+    /// 章节数识别正则：第一个捕获组是章节数，第二个是章节名
+    var numberRegex = ReaderTitleStyleConfig.defaultRegex
+    var myPresets: [ReaderTitleMyPreset] = []
+
+    static let defaultRegex = "^\\s*(第\\s*[0-9零〇一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]+\\s*[章节回卷集部篇话幕])\\s*[:：、.·\\-—]?\\s*(.*)$"
+
+    init() {
+        light = ReaderTitlePresets.simple.template
+        dark = ReaderTitlePresets.simple.template
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case advanced, presetID, light, dark, numberFont, nameFont, numberRegex, myPresets
+    }
+
+    init(from decoder: Decoder) throws {
+        self.init()
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func v<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T { (try? c.decodeIfPresent(T.self, forKey: key)) ?? fallback }
+        advanced = v(.advanced, advanced); presetID = v(.presetID, presetID)
+        light = v(.light, light); dark = v(.dark, dark)
+        numberFont = v(.numberFont, numberFont); nameFont = v(.nameFont, nameFont)
+        numberRegex = v(.numberRegex, numberRegex); myPresets = v(.myPresets, myPresets)
+    }
+
+    func template(dark: Bool) -> ReaderTitleTemplate { dark ? self.dark : light }
+
+    mutating func setTemplate(_ value: ReaderTitleTemplate, dark: Bool) {
+        if dark { self.dark = value } else { light = value }
+    }
+
+    /// 阅读排版只需要的部分（不带我的预设，改预设不触发重排）
+    var forLayout: ReaderTitleStyleConfig {
+        var copy = self
+        copy.myPresets = []
+        return copy
+    }
+}
+
+// MARK: - 官方预设
+
+struct ReaderTitlePreset: Identifiable {
+    let id: String
+    let name: String
+    let icon: String
+    let template: ReaderTitleTemplate
+}
+
+enum ReaderTitlePresets {
+    private static func element(_ kind: ReaderTitleElementKind, _ edit: (inout ReaderTitleElement) -> Void) -> ReaderTitleElement {
+        var value = ReaderTitleElement(kind: kind)
+        value.id = "qr-" + kind.rawValue.lowercased()
+        edit(&value)
+        return value
+    }
+
+    static let simple = ReaderTitlePreset(id: "simple", name: "简约居中", icon: "text.aligncenter", template: .init(elements: [
+        element(.text) { $0.id = "qr-decoration-0"; $0.text = "◇ ◆ ◇"; $0.fontScale = 0.7; $0.opacity = 0.3; $0.letterSpacing = 6; $0.marginBottom = 8 },
+        element(.chapterName) { $0.fontScale = 1.3; $0.weight = 500; $0.marginBottom = 4 },
+        element(.chapterNumber) { $0.fontScale = 0.72; $0.opacity = 0.5; $0.letterSpacing = 1 }
+    ], topSpacing: 16, bottomSpacing: 24))
+
+    static let ink = ReaderTitlePreset(id: "ink", name: "水墨留白", icon: "drop", template: .init(elements: [
+        element(.chapterNumber) { $0.fontScale = 0.7; $0.opacity = 0.45; $0.letterSpacing = 5; $0.marginBottom = 10 },
+        element(.chapterName) { $0.fontScale = 1.45; $0.weight = 300; $0.letterSpacing = 3 },
+        element(.line) { $0.width = 28; $0.height = 1; $0.opacity = 0.35; $0.marginTop = 16 }
+    ], topSpacing: 40, bottomSpacing: 36))
+
+    static let quote = ReaderTitlePreset(id: "quote", name: "竖线引用", icon: "text.quote", template: .init(elements: [
+        element(.chapterNumber) { $0.align = 0; $0.fontScale = 0.75; $0.opacity = 0.5; $0.letterSpacing = 1; $0.marginBottom = 4 },
+        element(.chapterName) { $0.align = 0; $0.fontScale = 1.3; $0.weight = 600; $0.leadingBar = true }
+    ], topSpacing: 18, bottomSpacing: 26))
+
+    static let divider = ReaderTitlePreset(id: "divider", name: "上下分隔", icon: "line.3.horizontal", template: .init(elements: [
+        element(.line) { $0.id = "qr-line-top"; $0.width = 150; $0.opacity = 0.22; $0.marginBottom = 12 },
+        element(.chapterName) { $0.fontScale = 1.25; $0.weight = 500; $0.marginBottom = 4 },
+        element(.chapterNumber) { $0.fontScale = 0.72; $0.opacity = 0.5; $0.letterSpacing = 2; $0.marginBottom = 12 },
+        element(.line) { $0.id = "qr-line-bottom"; $0.width = 150; $0.opacity = 0.22 }
+    ], topSpacing: 18, bottomSpacing: 24))
+
+    static let right = ReaderTitlePreset(id: "right", name: "右对齐", icon: "text.alignright", template: .init(elements: [
+        element(.chapterNumber) { $0.align = 2; $0.fontScale = 0.75; $0.opacity = 0.5; $0.letterSpacing = 2; $0.marginBottom = 4 },
+        element(.chapterName) { $0.align = 2; $0.fontScale = 1.35; $0.weight = 600 },
+        element(.line) { $0.align = 2; $0.width = 40; $0.height = 2; $0.opacity = 0.4; $0.marginTop = 10 }
+    ], topSpacing: 20, bottomSpacing: 26))
+
+    static let diamond = ReaderTitlePreset(id: "diamond", name: "菱形装饰", icon: "suit.diamond", template: .init(elements: [
+        element(.ornament) { $0.width = 110; $0.height = 1; $0.opacity = 0.45; $0.marginBottom = 10 },
+        element(.chapterName) { $0.fontScale = 1.35; $0.weight = 600; $0.marginBottom = 6 },
+        element(.chapterNumber) { $0.fontScale = 0.72; $0.opacity = 0.5; $0.letterSpacing = 2 }
+    ], topSpacing: 20, bottomSpacing: 26))
+
+    static let all: [ReaderTitlePreset] = [simple, ink, quote, divider, right, diamond]
+}
+
+// MARK: - 存储
+
+final class ReaderTitleStyleStore: ObservableObject {
+    static let shared = ReaderTitleStyleStore()
+    private static let key = "reader.titleStyle.v1"
+
+    @Published private(set) var config: ReaderTitleStyleConfig
+
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: Self.key),
+           let value = try? JSONDecoder().decode(ReaderTitleStyleConfig.self, from: data) {
+            config = value
+        } else {
+            config = ReaderTitleStyleConfig()
+        }
+    }
+
+    func update(_ change: (inout ReaderTitleStyleConfig) -> Void) {
+        var copy = config
+        change(&copy)
+        guard copy != config else { return }
+        config = copy
+        if let data = try? JSONEncoder().encode(copy) { UserDefaults.standard.set(data, forKey: Self.key) }
+    }
+
+    // MARK: 图片资源
+
+    static var assetDirectory: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("TitleAssets", isDirectory: true)
+    }
+
+    static func saveAsset(_ data: Data) -> String? {
+        guard let image = UIImage(data: data), let png = image.pngData() else { return nil }
+        try? FileManager.default.createDirectory(at: assetDirectory, withIntermediateDirectories: true)
+        let name = "asset-\(UUID().uuidString.prefix(8).lowercased()).png"
+        guard (try? png.write(to: assetDirectory.appendingPathComponent(name), options: .atomic)) != nil else { return nil }
+        return name
+    }
+
+    static func assetImage(_ name: String) -> UIImage? {
+        guard !name.isEmpty else { return nil }
+        return ReaderImageCache.image(at: assetDirectory.appendingPathComponent(name).path)
+    }
+
+    // MARK: 导入导出（剪贴板文字，图片以 base64 带上）
+
+    struct ExportFile: Codable {
+        var format = "zhenjian.titleStyle"
+        var version = 1
+        var light: ReaderTitleTemplate
+        var dark: ReaderTitleTemplate
+        var numberFont: String?
+        var nameFont: String?
+        var numberRegex: String?
+        var assets: [String: String]?
+    }
+
+    func exportText() -> String? {
+        var assets: [String: String] = [:]
+        for element in config.light.elements + config.dark.elements where element.kind == .image {
+            if let data = try? Data(contentsOf: Self.assetDirectory.appendingPathComponent(element.imageName)) {
+                assets[element.imageName] = data.base64EncodedString()
+            }
+        }
+        let file = ExportFile(light: config.light, dark: config.dark, numberFont: config.numberFont,
+                              nameFont: config.nameFont, numberRegex: config.numberRegex,
+                              assets: assets.isEmpty ? nil : assets)
+        guard let data = try? JSONEncoder().encode(file) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    /// 导入别人分享的样式（也认 legado 导出的 JSON）；成功返回 true
+    func importText(_ text: String) -> Bool {
+        guard let data = text.data(using: .utf8),
+              var file = try? JSONDecoder().decode(ExportFile.self, from: data),
+              !(file.light.elements.isEmpty && file.dark.elements.isEmpty) else { return false }
+        try? FileManager.default.createDirectory(at: Self.assetDirectory, withIntermediateDirectories: true)
+        var renamed: [String: String] = [:]
+        for (name, base64) in file.assets ?? [:] {
+            if let bytes = Data(base64Encoded: base64), let fresh = Self.saveAsset(bytes) { renamed[name] = fresh }
+        }
+        for index in file.light.elements.indices where file.light.elements[index].kind == .image {
+            file.light.elements[index].imageName = renamed[file.light.elements[index].imageName] ?? ""
+        }
+        for index in file.dark.elements.indices where file.dark.elements[index].kind == .image {
+            file.dark.elements[index].imageName = renamed[file.dark.elements[index].imageName] ?? ""
+        }
+        update { config in
+            config.advanced = true
+            config.presetID = "custom"
+            config.light = file.light.elements.isEmpty ? file.dark : file.light
+            config.dark = file.dark.elements.isEmpty ? file.light : file.dark
+            if let value = file.numberFont { config.numberFont = value }
+            if let value = file.nameFont { config.nameFont = value }
+            if let value = file.numberRegex, (try? NSRegularExpression(pattern: value)) != nil { config.numberRegex = value }
+        }
+        return true
+    }
+}
+
+// MARK: - 排版
+
+struct ReaderTitleRenderContext {
+    let config: ReaderTitleStyleConfig
+    let template: ReaderTitleTemplate
+    let fontSize: CGFloat
+    let foreground: UIColor
+    /// 正文字体（「跟随正文」时用）
+    let readingFont: (CGFloat, UIFont.Weight) -> UIFont
+    /// true：给阅读页 CoreText 用（图片换成占位 + 绘制属性）；false：给预览的 UILabel 用（NSTextAttachment）
+    var forEngine = false
+    var vertical = false
+}
+
+enum ReaderTitleRenderer {
+    private static let expressionCache = NSCache<NSString, NSRegularExpression>()
+
+    private static func expression(_ pattern: String) -> NSRegularExpression? {
+        if let cached = expressionCache.object(forKey: pattern as NSString) { return cached }
+        guard let value = try? NSRegularExpression(pattern: pattern) else { return nil }
+        expressionCache.setObject(value, forKey: pattern as NSString)
+        return value
+    }
+
+    /// 「第二章 木鸢」拆成章节数「第二章」和章节名「木鸢」；拆不出来时章节数为空、章节名是整个标题
+    static func split(_ title: String, regex: String) -> (number: String, name: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pattern = regex.isEmpty ? ReaderTitleStyleConfig.defaultRegex : regex
+        guard let regex = expression(pattern),
+              let match = regex.firstMatch(in: trimmed, range: NSRange(location: 0, length: (trimmed as NSString).length)),
+              match.numberOfRanges >= 2 else {
+            return ("", trimmed)
+        }
+        let ns = trimmed as NSString
+        let number = match.range(at: 1).location == NSNotFound ? "" : ns.substring(with: match.range(at: 1))
+        var name = ""
+        if match.numberOfRanges >= 3, match.range(at: 2).location != NSNotFound {
+            name = ns.substring(with: match.range(at: 2))
+        }
+        name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty { return (number.isEmpty ? "" : number, number.isEmpty ? trimmed : "") }
+        return (number.trimmingCharacters(in: .whitespaces), name)
+    }
+
+    static func color(_ hex: String, fallback: UIColor, opacity: Double) -> UIColor {
+        let base = UIColor(readerHex: hex) ?? fallback
+        return base.withAlphaComponent(base.cgColor.alpha * CGFloat(min(max(opacity, 0), 1)))
+    }
+
+    static func uiWeight(_ weight: Int) -> UIFont.Weight {
+        switch weight {
+        case ..<250: return .ultraLight
+        case ..<350: return .light
+        case ..<450: return .regular
+        case ..<550: return .medium
+        case ..<650: return .semibold
+        case ..<750: return .bold
+        default: return .heavy
+        }
+    }
+
+    static func font(spec: String, context: ReaderTitleRenderContext, size: CGFloat, weight: Int, italic: Bool) -> UIFont {
+        let w = uiWeight(weight)
+        var font: UIFont
+        switch spec {
+        case "reading":
+            font = context.readingFont(size, w)
+        case "serif":
+            font = UIFont(name: weight >= 550 ? "STSongti-SC-Bold" : "STSongti-SC-Regular", size: size)
+                ?? UIFont.systemFont(ofSize: size, weight: w)
+        case "system", "":
+            font = UIFont.systemFont(ofSize: size, weight: w)
+        default:
+            font = UIFont(name: spec, size: size) ?? UIFont.systemFont(ofSize: size, weight: w)
+            if weight >= 600, let bold = font.fontDescriptor.withSymbolicTraits(font.fontDescriptor.symbolicTraits.union(.traitBold)) {
+                font = UIFont(descriptor: bold, size: size)
+            }
+        }
+        if italic, let descriptor = font.fontDescriptor.withSymbolicTraits(font.fontDescriptor.symbolicTraits.union(.traitItalic)) {
+            font = UIFont(descriptor: descriptor, size: size)
+        }
+        return font
+    }
+
+    /// 线条 / 色块 / 装饰线 / 图片画成图片
+    static func attachmentImage(_ element: ReaderTitleElement, color ink: UIColor) -> UIImage? {
+        let width = CGFloat(min(max(element.width, 1), 600))
+        switch element.kind {
+        case .line, .block:
+            let height = CGFloat(min(max(element.height, 0.5), 200))
+            let fill = element.kind == .block
+                ? color(element.backgroundHex, fallback: ink, opacity: element.backgroundHex.isEmpty ? 1 : element.opacity)
+                : ink
+            return UIGraphicsImageRenderer(size: CGSize(width: width, height: height)).image { _ in
+                fill.setFill()
+                UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: width, height: height),
+                             cornerRadius: CGFloat(min(element.cornerRadius, Double(height) / 2))).fill()
+            }
+        case .ornament:
+            let thickness = CGFloat(min(max(element.height, 0.5), 6))
+            let diamond: CGFloat = 7
+            let height = max(diamond, thickness) + 2
+            return UIGraphicsImageRenderer(size: CGSize(width: width, height: height)).image { _ in
+                ink.setFill()
+                let mid = height / 2
+                let gap: CGFloat = 6
+                let lineWidth = max((width - diamond - gap * 2) / 2, 0)
+                UIBezierPath(rect: CGRect(x: 0, y: mid - thickness / 2, width: lineWidth, height: thickness)).fill()
+                UIBezierPath(rect: CGRect(x: width - lineWidth, y: mid - thickness / 2, width: lineWidth, height: thickness)).fill()
+                let path = UIBezierPath()
+                path.move(to: CGPoint(x: width / 2, y: mid - diamond / 2))
+                path.addLine(to: CGPoint(x: width / 2 + diamond / 2, y: mid))
+                path.addLine(to: CGPoint(x: width / 2, y: mid + diamond / 2))
+                path.addLine(to: CGPoint(x: width / 2 - diamond / 2, y: mid))
+                path.close()
+                path.fill()
+            }
+        case .image:
+            guard let image = ReaderTitleStyleStore.assetImage(element.imageName) else { return nil }
+            let height = CGFloat(min(max(element.height, 1), 400))
+            let ratio = min(width / max(image.size.width, 1), height / max(image.size.height, 1))
+            let size = CGSize(width: max(image.size.width * ratio, 1), height: max(image.size.height * ratio, 1))
+            return UIGraphicsImageRenderer(size: size).image { _ in
+                image.draw(in: CGRect(origin: .zero, size: size), blendMode: .normal, alpha: CGFloat(min(max(element.opacity, 0), 1)))
+            }
+        default:
+            return nil
+        }
+    }
+
+    /// 图片放进标题：预览用 NSTextAttachment；阅读页用图片占位（图片先写进临时目录，按路径绘制）
+    private static func imagePiece(_ image: UIImage, key: String, paragraph: NSParagraphStyle,
+                                   context: ReaderTitleRenderContext, baselineOffset: CGFloat = 0) -> NSAttributedString {
+        if context.forEngine {
+            let path = TitleImageFiles.path(for: image, key: key)
+            var attrs: [NSAttributedString.Key: Any] = [
+                .readerImagePath: path,
+                .paragraphStyle: paragraph,
+                .font: UIFont.systemFont(ofSize: 2),
+            ]
+            let size = image.size
+            let delegate = context.vertical ? ImageRun.delegate(width: size.height, height: size.width)
+                                            : ImageRun.delegate(width: size.width, height: size.height)
+            if let delegate { attrs[NSAttributedString.Key(kCTRunDelegateAttributeName as String)] = delegate }
+            return NSAttributedString(string: "\u{FFFC}", attributes: attrs)
+        }
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        attachment.bounds = CGRect(x: 0, y: baselineOffset, width: image.size.width, height: image.size.height)
+        let piece = NSMutableAttributedString(attachment: attachment)
+        piece.addAttributes([.paragraphStyle: paragraph, .font: UIFont.systemFont(ofSize: 2)],
+                            range: NSRange(location: 0, length: piece.length))
+        return piece
+    }
+
+    /// 一章的标题块（以换行结尾）
+    static func attributedTitle(_ title: String, context: ReaderTitleRenderContext) -> NSAttributedString {
+        let parts = split(title, regex: context.config.numberRegex)
+        let output = NSMutableAttributedString()
+        let visible = context.template.elements.filter { !$0.hidden }
+        guard !visible.isEmpty else { return output }
+        let ctColorKey = NSAttributedString.Key(kCTForegroundColorAttributeName as String)
+        for (index, element) in visible.enumerated() {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.alignment = element.align == 0 ? .left : (element.align == 2 ? .right : .center)
+            paragraph.paragraphSpacingBefore = CGFloat(element.marginTop) + (index == 0 ? CGFloat(context.template.topSpacing) : 0)
+            paragraph.paragraphSpacing = CGFloat(element.marginBottom)
+                + (index == visible.count - 1 ? CGFloat(context.template.bottomSpacing) : 0)
+            paragraph.lineBreakMode = .byWordWrapping
+            let size = max(6, context.fontSize * CGFloat(element.fontScale))
+            let ink = color(element.colorHex, fallback: context.foreground, opacity: element.opacity)
+            if element.kind.isTextual {
+                let text: String
+                switch element.kind {
+                case .chapterNumber: text = parts.number
+                case .chapterName: text = parts.name.isEmpty ? title : parts.name
+                default: text = element.text
+                }
+                // 标题里没有「第几章」时章节数这一行不画，免得多出空行
+                if text.isEmpty { continue }
+                let spec = element.kind == .chapterNumber ? context.config.numberFont : context.config.nameFont
+                let font = self.font(spec: spec, context: context, size: size, weight: element.weight, italic: element.italic)
+                var attributes: [NSAttributedString.Key: Any] = [
+                    .font: font, .foregroundColor: ink, ctColorKey: ink.cgColor,
+                    .paragraphStyle: paragraph, .kern: CGFloat(element.letterSpacing)
+                ]
+                if element.underline {
+                    attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
+                    attributes[.underlineColor] = ink
+                }
+                if element.strokeWidth > 0 {
+                    let stroke = UIColor(readerHex: element.strokeHex) ?? .black
+                    // 负数：描边的同时保留填充
+                    attributes[.strokeWidth] = -CGFloat(element.strokeWidth) / size * 100
+                    attributes[.strokeColor] = context.forEngine ? stroke.cgColor as Any : stroke
+                }
+                if element.leadingBar {
+                    let barHeight = max(font.capHeight * 1.5, 6)
+                    let bar = UIGraphicsImageRenderer(size: CGSize(width: 3.5, height: barHeight)).image { _ in
+                        ink.setFill()
+                        UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: 3.5, height: barHeight), cornerRadius: 1.75).fill()
+                    }
+                    output.append(imagePiece(bar, key: "bar-\(ink.readerHex)-\(Int(barHeight * 10))", paragraph: paragraph,
+                                             context: context, baselineOffset: (font.capHeight - barHeight) / 2))
+                    output.append(NSAttributedString(string: "  ", attributes: attributes))
+                }
+                output.append(NSAttributedString(string: text, attributes: attributes))
+                output.append(NSAttributedString(string: "\n", attributes: attributes))
+            } else if let image = attachmentImage(element, color: ink) {
+                output.append(imagePiece(image, key: imageKey(element, ink: ink), paragraph: paragraph, context: context))
+                output.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: paragraph, .font: UIFont.systemFont(ofSize: 2)]))
+            }
+        }
+        return output
+    }
+
+    private static func imageKey(_ element: ReaderTitleElement, ink: UIColor) -> String {
+        "\(element.kind.rawValue)-\(Int(element.width * 10))x\(Int(element.height * 10))-r\(Int(element.cornerRadius * 10))"
+            + "-\(ink.readerHex)-\(Int(element.opacity * 100))-\(element.backgroundHex)-\(element.imageName)"
+    }
+}
+
+/// 阅读页里标题的线条、色块、图片：画好的图片存成临时文件，排版只记路径（和插图同一套绘制）
+enum TitleImageFiles {
+    private static let lock = NSLock()
+    private static var written = Set<String>()
+
+    static var directory: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("TitleImages", isDirectory: true)
+    }
+
+    static func path(for image: UIImage, key: String) -> String {
+        let safe = key.map { $0.isLetter || $0.isNumber || $0 == "-" ? $0 : "_" }
+        let url = directory.appendingPathComponent(String(safe) + "@\(Int(image.scale))x.png")
+        lock.lock()
+        defer { lock.unlock() }
+        if !written.contains(url.path) || !FileManager.default.fileExists(atPath: url.path) {
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            if let data = image.pngData() { try? data.write(to: url, options: .atomic) }
+            written.insert(url.path)
+        }
+        return url.path
+    }
+}
+
+// MARK: - 预览
+
+private struct ReaderTitlePreview: UIViewRepresentable {
+    let text: NSAttributedString
+    let background: UIColor
+
+    func makeUIView(context: Context) -> UILabel {
+        let label = UILabel()
+        label.numberOfLines = 0
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return label
+    }
+
+    func updateUIView(_ label: UILabel, context: Context) {
+        label.attributedText = text
+        label.backgroundColor = background
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UILabel, context: Context) -> CGSize? {
+        let width = proposal.width ?? 320
+        let size = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        return CGSize(width: width, height: max(size.height, 40))
+    }
+}
+
+// MARK: - 设置页
+
+struct ReaderTitleStylePage: View {
+    @ObservedObject var settings: ReaderSettings
+    let systemDark: Bool
+    @ObservedObject private var store = ReaderTitleStyleStore.shared
+    @State private var editingDark = false
+    @State private var fonts: [ImportedFont] = []
+    @State private var message: String?
+    @State private var naming = false
+    @State private var presetName = ""
+
+    private var config: ReaderTitleStyleConfig { store.config }
+    private var template: ReaderTitleTemplate { config.template(dark: editingDark) }
+
+    private func updateTemplate(_ change: (inout ReaderTitleTemplate) -> Void) {
+        store.update { config in
+            var value = config.template(dark: editingDark)
+            change(&value)
+            config.setTemplate(value, dark: editingDark)
+            config.presetID = "custom"
+        }
+    }
+
+    var body: some View {
+        MinePage(title: "标题样式") {
+            preview
+            MinePageSection(title: nil, footer: config.advanced ? nil : "关闭组合样式时，标题用下面的简单设置排版。") {
+                Toggle("组合样式（预设与元素）", isOn: Binding(get: { config.advanced },
+                                                     set: { value in store.update { $0.advanced = value } }))
+                    .frame(minHeight: 50)
+            }
+            if config.advanced {
+                presetSection
+                elementSection
+                spacingSection
+                fontSection
+                MinePageSection(title: "章节数识别", footer: "从标题里分出「第几章」和章节名；拆不出来时整个标题都当章节名。") {
+                    NavigationLink {
+                        ReaderTitleRegexEditor(regex: config.numberRegex) { value in store.update { $0.numberRegex = value } }
+                    } label: {
+                        navRow("识别规则", detail: config.numberRegex == ReaderTitleStyleConfig.defaultRegex ? "默认" : "自定义")
+                    }
+                    .buttonStyle(.plain)
+                }
+                shareSection
+            } else {
+                simpleSection
+            }
+        }
+        .onAppear {
+            fonts = FontStore.list()
+            editingDark = settings.effectivePalette(systemDark: systemDark).isDark
+        }
+        .alert(message ?? "", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+            Button("好", role: .cancel) {}
+        }
+        .alert("保存为我的预设", isPresented: $naming) {
+            TextField("预设名称", text: $presetName)
+            Button("取消", role: .cancel) {}
+            Button("保存") {
+                let name = presetName.trimmingCharacters(in: .whitespaces)
+                guard !name.isEmpty else { return }
+                store.update { config in
+                    config.myPresets.append(ReaderTitleMyPreset(name: String(name.prefix(20)), light: config.light, dark: config.dark))
+                }
+            }
+        }
+    }
+
+    // MARK: 预览
+
+    private var previewPalette: ReaderPalette {
+        if editingDark == settings.effectivePalette(systemDark: systemDark).isDark {
+            return settings.effectivePalette(systemDark: systemDark)
+        }
+        return settings.palette(for: editingDark ? settings.nightTheme : settings.dayTheme)
+    }
+
+    private var preview: some View {
+        let palette = previewPalette
+        let style = settings.layoutStyle(systemDark: systemDark)
+        let text: NSAttributedString
+        if config.advanced {
+            let context = ReaderTitleRenderContext(
+                config: config, template: template, fontSize: CGFloat(settings.fontSize), foreground: palette.textColor,
+                readingFont: { size, weight in style.font(size: Double(size), weight: weight) })
+            text = ReaderTitleRenderer.attributedTitle("第一章 江湖夜雨", context: context)
+        } else {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.alignment = settings.titleCentered ? .center : .natural
+            text = NSAttributedString(string: "第一章 江湖夜雨", attributes: [
+                .font: style.font(size: settings.fontSize + settings.titleSizeDelta, weight: settings.titleBold ? .bold : style.bodyWeight),
+                .foregroundColor: palette.textColor, .paragraphStyle: paragraph
+            ])
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            ReaderTitlePreview(text: text, background: palette.backgroundColor)
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(0..<3, id: \.self) { index in
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(Color(uiColor: palette.textColor).opacity(0.16))
+                        .frame(height: 6)
+                        .padding(.trailing, index == 2 ? 80 : 0)
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+        .background(Color(uiColor: palette.backgroundColor), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
+    }
+
+    // MARK: 简单样式
+
+    private var simpleSection: some View {
+        MinePageSection(title: "简单样式") {
+            ValueSlider(title: "标题字号（比正文大）", value: $settings.titleSizeDelta, range: 0...16, step: 1,
+                        format: { "+" + ValueSlider.integer($0) }, unit: "pt")
+            MinePageDivider()
+            Toggle("标题居中", isOn: $settings.titleCentered).frame(minHeight: 50)
+            MinePageDivider()
+            Toggle("标题加粗", isOn: $settings.titleBold).frame(minHeight: 50)
+        }
+    }
+
+    // MARK: 预设
+
+    private var presetSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("预设")
+                .font(.themed(.footnote).weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 6)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                ForEach(ReaderTitlePresets.all) { preset in
+                    presetTile(preset.name, icon: preset.icon, selected: config.presetID == preset.id) {
+                        store.update { config in
+                            config.presetID = preset.id
+                            config.light = preset.template
+                            config.dark = preset.template
+                        }
+                    }
+                }
+                ForEach(config.myPresets) { preset in
+                    presetTile(preset.name, icon: "person.crop.square", selected: config.presetID == preset.id) {
+                        store.update { config in
+                            config.presetID = preset.id
+                            config.light = preset.light
+                            config.dark = preset.dark
+                        }
+                    }
+                    .contextMenu {
+                        Button(role: .destructive) {
+                            store.update { $0.myPresets.removeAll { $0.id == preset.id } }
+                        } label: { Label("删除预设", systemImage: "trash") }
+                    }
+                }
+                presetTile("存为预设", icon: "plus", selected: false) {
+                    presetName = ""
+                    naming = true
+                }
+            }
+            if !config.myPresets.isEmpty {
+                Text("长按我的预设可以删除。")
+                    .font(.themed(.caption))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+            }
+        }
+    }
+
+    private func presetTile(_ title: String, icon: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                Image(systemName: icon).font(.system(size: 17))
+                Text(title).font(.themed(.caption)).lineLimit(1)
+            }
+            .foregroundStyle(selected ? Color.accentColor : Color.primary)
+            .frame(maxWidth: .infinity, minHeight: 62)
+            .glassPanel(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(selected ? Color.accentColor : Color.clear, lineWidth: 1.5))
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    // MARK: 元素
+
+    private var elementSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("元素")
+                    .font(.themed(.footnote).weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                PopoverMenu(items: ReaderTitleElementKind.allCases.map { kind in
+                    PopoverMenuItem(title: kind.title, icon: kind.icon) {
+                        updateTemplate { $0.elements.append(ReaderTitleElement(kind: kind)) }
+                    }
+                }) {
+                    Label("添加", systemImage: "plus")
+                        .font(.themed(.footnote).weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .padding(.horizontal, 6)
+            GlassSegmented(options: [(value: false, title: "浅色主题"), (value: true, title: "深色主题")], selection: $editingDark)
+            MinePageSection(title: nil, footer: "浅色、深色主题各用一套；从上到下就是标题里的排列顺序。") {
+                if template.elements.isEmpty {
+                    Text("还没有元素，点右上角「添加」。")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                }
+                ForEach(Array(template.elements.enumerated()), id: \.element.id) { index, element in
+                    if index > 0 { MinePageDivider() }
+                    elementRow(element, index: index)
+                }
+                MinePageDivider()
+                Button {
+                    let source = config.template(dark: editingDark)
+                    store.update { $0.setTemplate(source, dark: !editingDark) }
+                    message = editingDark ? "已同步到浅色主题" : "已同步到深色主题"
+                } label: {
+                    Label(editingDark ? "同步到浅色主题" : "同步到深色主题", systemImage: "arrow.left.arrow.right")
+                        .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func elementRow(_ element: ReaderTitleElement, index: Int) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                updateTemplate { $0.elements[index].hidden.toggle() }
+            } label: {
+                Image(systemName: element.hidden ? "eye.slash" : "eye")
+                    .foregroundStyle(element.hidden ? Color.secondary : Color.accentColor)
+                    .frame(width: 30, height: 30)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(element.hidden ? "显示" : "隐藏")
+            NavigationLink {
+                ReaderTitleElementEditor(elementID: element.id, dark: editingDark)
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: element.kind.icon).frame(width: 22).foregroundStyle(.secondary)
+                    Text(element.layerTitle).lineLimit(1).foregroundStyle(element.hidden ? .secondary : .primary)
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .frame(minHeight: 50)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    // MARK: 间距 / 字体 / 分享
+
+    private var spacingSection: some View {
+        MinePageSection(title: "间距") {
+            ValueSlider(title: "标题上方", value: Binding(get: { template.topSpacing },
+                                                      set: { value in updateTemplate { $0.topSpacing = value } }),
+                        range: 0...120, step: 1, format: ValueSlider.integer, unit: "pt")
+            MinePageDivider()
+            ValueSlider(title: "与正文间距", value: Binding(get: { template.bottomSpacing },
+                                                       set: { value in updateTemplate { $0.bottomSpacing = value } }),
+                        range: 0...120, step: 1, format: ValueSlider.integer, unit: "pt")
+        }
+    }
+
+    private var fontOptions: [(value: String, title: String)] {
+        [("reading", "跟随正文"), ("system", "系统字体"), ("serif", "宋体")]
+            + fonts.map { ($0.postScriptName, $0.displayName) }
+    }
+
+    private var fontSection: some View {
+        MinePageSection(title: "字体") {
+            PopoverPickerRow(title: "章节名", options: fontOptions,
+                             selection: Binding(get: { config.nameFont }, set: { value in store.update { $0.nameFont = value } }))
+            MinePageDivider()
+            PopoverPickerRow(title: "章节数与文本", options: fontOptions,
+                             selection: Binding(get: { config.numberFont }, set: { value in store.update { $0.numberFont = value } }))
+        }
+    }
+
+    private var shareSection: some View {
+        MinePageSection(title: "分享", footer: "导出会把标题样式（含图片）复制成一段文字；别人复制后点「导入」。") {
+            actionRow("导出到剪贴板", icon: "square.and.arrow.up") {
+                if let text = store.exportText() {
+                    UIPasteboard.general.string = text
+                    message = "已复制标题样式"
+                }
+            }
+            MinePageDivider()
+            actionRow("从剪贴板导入", icon: "square.and.arrow.down") {
+                guard let text = UIPasteboard.general.string, store.importText(text) else {
+                    message = "剪贴板里不是标题样式"
+                    return
+                }
+                message = "已导入"
+            }
+            MinePageDivider()
+            actionRow("恢复默认", icon: "arrow.counterclockwise") {
+                store.update { config in
+                    let presets = config.myPresets
+                    config = ReaderTitleStyleConfig()
+                    config.advanced = true
+                    config.myPresets = presets
+                }
+            }
+        }
+    }
+
+    private func actionRow(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func navRow(_ title: String, detail: String) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text(detail).foregroundStyle(.secondary)
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .frame(minHeight: 50)
+        .contentShape(Rectangle())
+    }
+}
+
+// MARK: - 元素编辑
+
+private struct ReaderTitleElementEditor: View {
+    let elementID: String
+    let dark: Bool
+    @ObservedObject private var store = ReaderTitleStyleStore.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var photo: PhotosPickerItem?
+    @State private var textDraft = ""
+
+    private var elements: [ReaderTitleElement] { store.config.template(dark: dark).elements }
+    private var index: Int? { elements.firstIndex { $0.id == elementID } }
+
+    private func update(_ change: @escaping (inout ReaderTitleElement) -> Void) {
+        store.update { config in
+            var template = config.template(dark: dark)
+            guard let index = template.elements.firstIndex(where: { $0.id == elementID }) else { return }
+            change(&template.elements[index])
+            config.setTemplate(template, dark: dark)
+            config.presetID = "custom"
+        }
+    }
+
+    private func binding<T>(_ path: WritableKeyPath<ReaderTitleElement, T>, _ fallback: T) -> Binding<T> {
+        Binding(get: { index.map { elements[$0][keyPath: path] } ?? fallback },
+                set: { value in update { $0[keyPath: path] = value } })
+    }
+
+    private func colorBinding(_ path: WritableKeyPath<ReaderTitleElement, String>) -> Binding<Color> {
+        Binding(get: { Color(uiColor: UIColor(readerHex: index.map { elements[$0][keyPath: path] } ?? "") ?? .label) },
+                set: { value in update { $0[keyPath: path] = "#" + UIColor(value).readerHex } })
+    }
+
+    var body: some View {
+        Group {
+            if let index {
+                content(elements[index], index: index)
+            } else {
+                Color.clear.onAppear { dismiss() }
+            }
+        }
+    }
+
+    private func content(_ element: ReaderTitleElement, index: Int) -> some View {
+        MinePage(title: element.kind.title) {
+            if element.kind == .text {
+                MinePageSection(title: "文字") {
+                    TextField("例如：◇ ◆ ◇", text: $textDraft)
+                        .submitLabel(.done)
+                        .onSubmit { let value = textDraft; update { $0.text = value } }
+                        .frame(minHeight: 50)
+                }
+                .onAppear { textDraft = element.text }
+                .onDisappear { let value = textDraft; update { $0.text = value } }
+            }
+            MinePageSection(title: "位置") {
+                HStack {
+                    Text("对齐")
+                    Spacer()
+                    GlassSegmented(options: [(value: 0, title: "左"), (value: 1, title: "中"), (value: 2, title: "右")],
+                                   selection: binding(\.align, 1))
+                        .frame(width: 180)
+                }
+                .frame(minHeight: 50)
+                MinePageDivider()
+                ValueSlider(title: "上边距", value: binding(\.marginTop, 0), range: 0...80, step: 1,
+                            format: ValueSlider.integer, unit: "pt")
+                MinePageDivider()
+                ValueSlider(title: "下边距", value: binding(\.marginBottom, 0), range: 0...80, step: 1,
+                            format: ValueSlider.integer, unit: "pt")
+            }
+            if element.kind.isTextual {
+                MinePageSection(title: "文字样式") {
+                    ValueSlider(title: "字号", value: binding(\.fontScale, 1), range: 0.4...3, step: 0.05,
+                                format: ValueSlider.decimals(2), unit: "×")
+                    MinePageDivider()
+                    PopoverPickerRow(title: "字重", options: [(300, "细"), (400, "常规"), (500, "中等"), (600, "半粗"), (700, "粗"), (900, "特粗")],
+                                     selection: binding(\.weight, 400))
+                    MinePageDivider()
+                    ValueSlider(title: "字间距", value: binding(\.letterSpacing, 0), range: 0...20, step: 0.5,
+                                format: ValueSlider.decimals(1), unit: "pt")
+                    MinePageDivider()
+                    Toggle("斜体", isOn: binding(\.italic, false)).frame(minHeight: 50)
+                    MinePageDivider()
+                    Toggle("下划线", isOn: binding(\.underline, false)).frame(minHeight: 50)
+                    MinePageDivider()
+                    Toggle("前面加竖线", isOn: binding(\.leadingBar, false)).frame(minHeight: 50)
+                    MinePageDivider()
+                    ValueSlider(title: "描边", value: binding(\.strokeWidth, 0), range: 0...4, step: 0.5,
+                                format: ValueSlider.decimals(1), unit: "pt")
+                    if element.strokeWidth > 0 {
+                        MinePageDivider()
+                        ColorPicker("描边颜色", selection: colorBinding(\.strokeHex), supportsOpacity: false).frame(minHeight: 50)
+                    }
+                }
+            } else {
+                MinePageSection(title: "尺寸") {
+                    ValueSlider(title: "宽度", value: binding(\.width, 60), range: 4...400, step: 1,
+                                format: ValueSlider.integer, unit: "pt")
+                    MinePageDivider()
+                    ValueSlider(title: element.kind == .image ? "高度" : "粗细", value: binding(\.height, 1),
+                                range: element.kind == .image ? 8...200 : 0.5...40, step: 0.5,
+                                format: ValueSlider.decimals(1), unit: "pt")
+                    if element.kind == .line || element.kind == .block {
+                        MinePageDivider()
+                        ValueSlider(title: "圆角", value: binding(\.cornerRadius, 0), range: 0...20, step: 0.5,
+                                    format: ValueSlider.decimals(1), unit: "pt")
+                    }
+                }
+            }
+            if element.kind == .image {
+                MinePageSection(title: "图片") {
+                    PhotosPicker(selection: $photo, matching: .images) {
+                        Label(element.imageName.isEmpty ? "选择图片" : "更换图片", systemImage: "photo")
+                            .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .onChange(of: photo) { _, item in
+                    guard let item else { return }
+                    Task {
+                        if let data = try? await item.loadTransferable(type: Data.self),
+                           let name = ReaderTitleStyleStore.saveAsset(data) {
+                            update { $0.imageName = name }
+                        }
+                        photo = nil
+                    }
+                }
+            }
+            MinePageSection(title: "颜色") {
+                if element.kind != .image {
+                    Toggle(element.kind == .block ? "跟随文字颜色" : "跟随正文颜色",
+                           isOn: Binding(get: { (element.kind == .block ? element.backgroundHex : element.colorHex).isEmpty },
+                                         set: { follow in
+                                             update { value in
+                                                 let hex = follow ? "" : "#E0563B"
+                                                 if value.kind == .block { value.backgroundHex = hex } else { value.colorHex = hex }
+                                             }
+                                         }))
+                        .frame(minHeight: 50)
+                    if !(element.kind == .block ? element.backgroundHex : element.colorHex).isEmpty {
+                        MinePageDivider()
+                        ColorPicker("颜色", selection: colorBinding(element.kind == .block ? \.backgroundHex : \.colorHex),
+                                    supportsOpacity: false)
+                            .frame(minHeight: 50)
+                    }
+                    MinePageDivider()
+                }
+                ValueSlider(title: "不透明度", value: binding(\.opacity, 1), range: 0.05...1, step: 0.05,
+                            format: ValueSlider.percent, unit: "%", inputScale: 100)
+            }
+            MinePageSection(title: "顺序") {
+                Button {
+                    move(index, by: -1)
+                } label: {
+                    Label("上移", systemImage: "arrow.up").frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(index == 0)
+                MinePageDivider()
+                Button {
+                    move(index, by: 1)
+                } label: {
+                    Label("下移", systemImage: "arrow.down").frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(index >= elements.count - 1)
+                MinePageDivider()
+                Button(role: .destructive) {
+                    store.update { config in
+                        var template = config.template(dark: dark)
+                        template.elements.removeAll { $0.id == elementID }
+                        config.setTemplate(template, dark: dark)
+                        config.presetID = "custom"
+                    }
+                    dismiss()
+                } label: {
+                    Label("删除这个元素", systemImage: "trash").frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                        .foregroundStyle(.red)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func move(_ index: Int, by delta: Int) {
+        store.update { config in
+            var template = config.template(dark: dark)
+            let target = index + delta
+            guard template.elements.indices.contains(index), template.elements.indices.contains(target) else { return }
+            template.elements.swapAt(index, target)
+            config.setTemplate(template, dark: dark)
+            config.presetID = "custom"
+        }
+    }
+}
+
+// MARK: - 章节数识别正则
+
+private struct ReaderTitleRegexEditor: View {
+    @State var regex: String
+    let onSave: (String) -> Void
+    @State private var sample = "第一百二十三章 江湖夜雨"
+
+    private var valid: Bool { (try? NSRegularExpression(pattern: regex)) != nil }
+    private var result: (number: String, name: String) { ReaderTitleRenderer.split(sample, regex: regex) }
+
+    var body: some View {
+        MinePage(title: "章节数识别") {
+            MinePageSection(title: "正则", footer: valid ? "第一个括号是章节数，第二个括号是章节名。" : "正则写法有误，不会保存。") {
+                TextField("正则", text: $regex, axis: .vertical)
+                    .font(.system(.footnote, design: .monospaced))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .padding(.vertical, 12)
+            }
+            MinePageSection(title: "试一试") {
+                TextField("章节标题", text: $sample).frame(minHeight: 50)
+                MinePageDivider()
+                HStack { Text("章节数"); Spacer(); Text(result.number.isEmpty ? "（无）" : result.number).foregroundStyle(.secondary) }
+                    .frame(minHeight: 50)
+                MinePageDivider()
+                HStack { Text("章节名"); Spacer(); Text(result.name.isEmpty ? "（无）" : result.name).foregroundStyle(.secondary) }
+                    .frame(minHeight: 50)
+            }
+            MinePageSection(title: nil) {
+                Button("恢复默认规则") { regex = ReaderTitleStyleConfig.defaultRegex }
+                    .frame(maxWidth: .infinity, minHeight: 50)
+            }
+        }
+        .onDisappear { if valid { onSave(regex) } }
+    }
+}
