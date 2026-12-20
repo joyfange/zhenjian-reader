@@ -298,6 +298,7 @@ final class ReadingStatsStore: ObservableObject {
     var firstDate: Date? { days.keys.min().flatMap(Self.date) }
 
     static func format(_ seconds: Int) -> String {
+        if seconds > 0 && seconds < 60 { return "不到 1 分钟" }
         let minutes = seconds / 60
         if minutes < 60 { return "\(minutes) 分钟" }
         let hours = minutes / 60

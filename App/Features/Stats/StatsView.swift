@@ -9,7 +9,7 @@ struct StatsView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appTheme) private var appTheme
 
-    /// 统计页用自己的多彩配色，不跟随主题强调色；今日卡片的渐变每次进来随机一套，点右上角可换
+    /// 统计页用自己的多彩配色，不跟随主题强调色；今日卡片的渐变每次打开统计页随机一套
     @State private var paletteIndex = Int.random(in: 0..<StatsPalette.heroes.count)
     @State private var showRecords = false
     private var heroColors: [Color] { StatsPalette.heroes[paletteIndex % StatsPalette.heroes.count] }
@@ -60,12 +60,10 @@ struct StatsView: View {
                     let summary = stats.summary(from: range.start, to: range.end)
                     overviewGrid(summary)
                     trendCard
-                    if summary.hours.contains(where: { $0 > 0 }) { hoursCard(summary) }
+                    booksCard(summary)
                     heatmapCard
-                    shareCard(summary)
-                    rankingCard(summary)
+                    if summary.hours.contains(where: { $0 > 0 }) { hoursCard(summary) }
                     achievementsCard
-                    recordsEntry
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 100)
@@ -81,28 +79,10 @@ struct StatsView: View {
     // MARK: 标题
 
     private var header: some View {
-        HStack(alignment: .bottom) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("阅读统计").font(.themed(.largeTitle).bold())
-                Text("累计 \(ReadingStatsStore.format(stats.totalSeconds)) · 每一页，都算数")
-                    .font(.themed(.subheadline)).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button {
-                withAnimation(.easeInOut(duration: 0.35)) {
-                    var next = Int.random(in: 0..<StatsPalette.heroes.count)
-                    if next == paletteIndex { next = (next + 1) % StatsPalette.heroes.count }
-                    paletteIndex = next
-                }
-            } label: {
-                Image(systemName: "paintpalette.fill")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(LinearGradient(colors: heroColors, startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .frame(width: 40, height: 40)
-                    .glassPanel(in: Circle(), interactive: true)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("换一套配色")
+        VStack(alignment: .leading, spacing: 6) {
+            Text("阅读统计").font(.themed(.largeTitle).bold())
+            Text("累计 \(ReadingStatsStore.format(stats.totalSeconds)) · 每一页，都算数")
+                .font(.themed(.subheadline)).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 12)
@@ -182,17 +162,43 @@ struct StatsView: View {
 
     private func overviewGrid(_ summary: ReadingStatsStore.Summary) -> some View {
         let dayCount = max(1, (calendar.dateComponents([.day], from: range.start, to: range.end).day ?? 0) + 1)
-        let finished = books.filter { ShelfFilter.finished.contains($0) }.count
-        return LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-            tile("阅读时长", ReadingStatsStore.format(summary.total), icon: "clock.fill", tint: .blue, detail: compareText(summary.total))
-            tile("阅读天数", "\(summary.activeDays) 天", icon: "calendar", tint: .orange)
-            tile("日均阅读", ReadingStatsStore.format(summary.total / dayCount), icon: "chart.line.uptrend.xyaxis", tint: .green)
-            tile("读过的书", "\(summary.books.filter { $0.value >= 60 && bookMap[$0.key] != nil }.count) 本", icon: "books.vertical.fill", tint: .purple)
-            tile("连续阅读", "\(stats.streak) 天", icon: "flame.fill", tint: .red, detail: "最长 \(stats.longestStreak) 天")
-            tile("听书时长", ReadingStatsStore.format(summary.listen), icon: "headphones", tint: .teal)
-            tile("已读完", "\(finished) 本", icon: "checkmark.seal.fill", tint: .mint)
-            tile("书签笔记", "\(annotations.count) 条", icon: "highlighter", tint: .pink)
+        return VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                metric("阅读时长", ReadingStatsStore.format(summary.total), tint: StatsPalette.series[0],
+                       detail: compareText(summary.total) ?? (summary.listen > 0 ? "含听书 \(ReadingStatsStore.format(summary.listen))" : nil))
+                Divider().frame(height: 44)
+                metric("阅读天数", "\(summary.activeDays) 天", tint: StatsPalette.series[1], detail: "共 \(dayCount) 天")
+            }
+            Divider().padding(.horizontal, 14)
+            HStack(spacing: 0) {
+                metric("日均阅读", ReadingStatsStore.format(summary.total / dayCount), tint: StatsPalette.series[2], detail: nil)
+                Divider().frame(height: 44)
+                metric("连续阅读", "\(stats.streak) 天", tint: StatsPalette.series[3], detail: "最长 \(stats.longestStreak) 天")
+            }
         }
+        .glassPanel(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+    }
+
+    private func metric(_ title: String, _ value: String, tint: Color, detail: String?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Capsule().fill(tint.gradient).frame(width: 4, height: 12)
+                Text(title).font(.themed(.caption)).foregroundStyle(.secondary)
+            }
+            Text(value)
+                .font(.system(size: 20, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            Text(detail ?? " ")
+                .font(.themed(.caption2))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// 与上一个同类时间段相比（本周比上周同期、本月比上月同期、今年比去年同期）
@@ -208,30 +214,6 @@ struct StatsView: View {
         return change >= 0 ? "比\(name)同期多 \(change)%" : "比\(name)同期少 \(-change)%"
     }
 
-    private func tile(_ title: String, _ value: String, icon: String, tint: Color, detail: String? = nil) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(tint)
-                .frame(width: 38, height: 38)
-                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.themed(.caption)).foregroundStyle(.secondary)
-                Text(value)
-                    .font(.system(size: 17, weight: .semibold))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                if let detail {
-                    Text(detail).font(.themed(.caption2)).foregroundStyle(.secondary)
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, minHeight: 70, alignment: .leading)
-        .glassPanel(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-    }
 
     // MARK: 趋势
 
@@ -465,23 +447,24 @@ struct StatsView: View {
         level == 0 ? Color.secondary.opacity(0.14) : StatsPalette.heat[min(level, 4) - 1]
     }
 
-    // MARK: 排行
+    // MARK: 读了哪些书：环形占比 + 排行
 
-    private func rankingCard(_ summary: ReadingStatsStore.Summary) -> some View {
-        let ranking = summary.books
+    @ViewBuilder
+    private func booksCard(_ summary: ReadingStatsStore.Summary) -> some View {
+        let items = summary.books
             .compactMap { id, seconds in bookMap[id].map { (book: $0, seconds: seconds) } }
             .filter { $0.seconds >= 60 }
             .sorted { $0.seconds > $1.seconds }
-            .prefix(10)
-        let total = max(ranking.reduce(0) { $0 + $1.seconds }, 1)
-        let top = ranking.first?.seconds ?? 1
-        return VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("\(period.rawValue)读得最多").font(.themed(.headline))
+        let top = Array(items.prefix(5))
+        let rest = items.dropFirst(5).reduce(0) { $0 + $1.seconds }
+        let total = max(items.reduce(0) { $0 + $1.seconds }, 1)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("\(period.rawValue)读了哪些书").font(.themed(.headline))
                 Spacer()
-                if !ranking.isEmpty { Text("\(ranking.count) 本").font(.themed(.caption)).foregroundStyle(.secondary) }
+                if !items.isEmpty { Text("\(items.count) 本").font(.themed(.caption)).foregroundStyle(.secondary) }
             }
-            if ranking.isEmpty {
+            if items.isEmpty {
                 HStack(spacing: 10) {
                     Image(systemName: "book.closed").foregroundStyle(.secondary)
                     Text("这段时间还没有阅读记录，打开一本书开始吧。")
@@ -489,116 +472,79 @@ struct StatsView: View {
                         .foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 6)
-            }
-            ForEach(Array(ranking.enumerated()), id: \.element.book.id) { index, item in
-                Button {
-                    AppRouter.shared.open(item.book, paperColor: settings.paperColor(for: colorScheme), fromCover: false)
-                } label: {
-                    HStack(spacing: 12) {
-                        ZStack {
-                            if index < 3 {
-                                Image(systemName: "medal.fill")
-                                    .font(.system(size: 20))
-                                    .foregroundStyle([Color.yellow, Color.gray, Color.brown][index].gradient)
-                            } else {
-                                Text("\(index + 1)").font(.themed(.subheadline).weight(.bold).monospacedDigit()).foregroundStyle(.secondary)
-                            }
+            } else {
+                if items.count >= 2 {
+                    let slices = top.enumerated().map { (seconds: $0.element.seconds, color: StatsPalette.color($0.offset)) }
+                        + (rest > 0 ? [(seconds: rest, color: Color.gray.opacity(0.4))] : [])
+                    HStack(spacing: 16) {
+                        Chart(Array(slices.enumerated()), id: \.offset) { item in
+                            SectorMark(angle: .value("时长", item.element.seconds), innerRadius: .ratio(0.64), angularInset: 1.5)
+                                .cornerRadius(3)
+                                .foregroundStyle(item.element.color.gradient)
                         }
-                        .frame(width: 24)
-                        BookCoverView(title: item.book.title, author: item.book.author, coverPath: item.book.coverPath)
-                            .frame(width: 36, height: 50)
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text(item.book.title).font(.themed(.subheadline).weight(.medium)).lineLimit(1)
-                                Spacer(minLength: 6)
-                                Text(ReadingStatsStore.format(item.seconds))
-                                    .font(.themed(.caption).monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-                            GeometryReader { proxy in
-                                ZStack(alignment: .leading) {
-                                    Capsule().fill(Color.secondary.opacity(0.12))
-                                    Capsule()
-                                        .fill(LinearGradient(colors: [StatsPalette.series[index % StatsPalette.series.count].opacity(0.65),
-                                                                      StatsPalette.series[index % StatsPalette.series.count]],
-                                                             startPoint: .leading, endPoint: .trailing))
-                                        .frame(width: max(6, proxy.size.width * CGFloat(item.seconds) / CGFloat(top)))
-                                }
-                            }
-                            .frame(height: 6)
-                            Text("占 \(Int((Double(item.seconds) / Double(total) * 100).rounded()))% · 进度 \(Int(min(max(item.book.progress, 0), 1) * 100))%")
-                                .font(.themed(.caption2))
+                        .frame(width: 92, height: 92)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(ReadingStatsStore.format(summary.total))
+                                .font(.system(size: 22, weight: .bold, design: .rounded))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
+                            Text("最多的是《\(top[0].book.title)》，占 \(Int((Double(top[0].seconds) / Double(total) * 100).rounded()))%")
+                                .font(.themed(.caption))
                                 .foregroundStyle(.secondary)
+                                .lineLimit(2)
                         }
+                        Spacer(minLength: 0)
                     }
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                ForEach(Array(top.enumerated()), id: \.element.book.id) { index, item in
+                    Button {
+                        AppRouter.shared.open(item.book, paperColor: settings.paperColor(for: colorScheme), fromCover: false)
+                    } label: {
+                        HStack(spacing: 12) {
+                            BookCoverView(title: item.book.title, author: item.book.author, coverPath: item.book.coverPath)
+                                .frame(width: 34, height: 48)
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Circle().fill(StatsPalette.color(index)).frame(width: 7, height: 7)
+                                    Text(item.book.title).font(.themed(.subheadline).weight(.medium)).lineLimit(1)
+                                    Spacer(minLength: 6)
+                                    Text(ReadingStatsStore.format(item.seconds))
+                                        .font(.themed(.caption).monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                GeometryReader { proxy in
+                                    ZStack(alignment: .leading) {
+                                        Capsule().fill(Color.secondary.opacity(0.12))
+                                        Capsule()
+                                            .fill(StatsPalette.color(index).gradient)
+                                            .frame(width: max(6, proxy.size.width * CGFloat(item.seconds) / CGFloat(max(top[0].seconds, 1))))
+                                    }
+                                }
+                                .frame(height: 5)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
+            Divider()
+            Button { showRecords = true } label: {
+                HStack {
+                    Text("全部阅读记录").font(.themed(.subheadline).weight(.medium))
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassPanel(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 
-    // MARK: 书籍占比（环形图）
-
-    @ViewBuilder
-    private func shareCard(_ summary: ReadingStatsStore.Summary) -> some View {
-        let items = summary.books
-            .compactMap { id, seconds in bookMap[id].map { (title: $0.title, seconds: seconds) } }
-            .filter { $0.seconds >= 60 }
-            .sorted { $0.seconds > $1.seconds }
-        if items.count >= 2 {
-            let top = Array(items.prefix(5))
-            let rest = items.dropFirst(5).reduce(0) { $0 + $1.seconds }
-            let slices: [(name: String, seconds: Int, color: Color)] = top.enumerated().map {
-                (name: $0.element.title, seconds: $0.element.seconds, color: StatsPalette.series[$0.offset % StatsPalette.series.count])
-            } + (rest > 0 ? [(name: "其他", seconds: rest, color: Color.gray.opacity(0.45))] : [])
-            let total = max(slices.reduce(0) { $0 + $1.seconds }, 1)
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("时间都花在哪").font(.themed(.headline))
-                    Spacer()
-                    Text("\(items.count) 本书").font(.themed(.caption)).foregroundStyle(.secondary)
-                }
-                HStack(spacing: 18) {
-                    ZStack {
-                        Chart(Array(slices.enumerated()), id: \.offset) { item in
-                            SectorMark(angle: .value("时长", item.element.seconds), innerRadius: .ratio(0.62), angularInset: 1.5)
-                                .cornerRadius(4)
-                                .foregroundStyle(item.element.color.gradient)
-                        }
-                        VStack(spacing: 0) {
-                            Text(ReadingStatsStore.format(summary.total))
-                                .font(.system(size: 13, weight: .bold, design: .rounded))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.6)
-                            Text("合计").font(.themed(.caption2)).foregroundStyle(.secondary)
-                        }
-                        .frame(width: 70)
-                    }
-                    .frame(width: 128, height: 128)
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(Array(slices.enumerated()), id: \.offset) { item in
-                            HStack(spacing: 8) {
-                                Circle().fill(item.element.color).frame(width: 8, height: 8)
-                                Text(item.element.name).font(.themed(.caption)).lineLimit(1)
-                                Spacer(minLength: 4)
-                                Text("\(Int((Double(item.element.seconds) / Double(total) * 100).rounded()))%")
-                                    .font(.themed(.caption).monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-            }
-            .padding(18)
-            .glassPanel(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        }
-    }
-
-    // MARK: 阅读成就
+    // MARK: 阅读成就（横向一排，已达成的在前）
 
     private struct Badge: Identifiable {
         let id: String
@@ -614,82 +560,66 @@ struct StatsView: View {
         let streak = Double(stats.longestStreak)
         let finished = Double(books.filter { ShelfFilter.finished.contains($0) }.count)
         let days = Double(stats.activeDays)
-        func badge(_ id: String, _ title: String, _ icon: String, _ color: Color, _ value: Double, _ goal: Double) -> Badge {
-            Badge(id: id, title: title, icon: icon, color: color, done: value >= goal, progress: min(value / goal, 1))
+        let notes = Double(annotations.count)
+        var index = 0
+        func badge(_ id: String, _ title: String, _ icon: String, _ value: Double, _ goal: Double) -> Badge {
+            defer { index += 1 }
+            return Badge(id: id, title: title, icon: icon, color: StatsPalette.color(index), done: value >= goal, progress: min(value / goal, 1))
         }
-        return [
-            badge("h1", "初读 1 小时", "hourglass", StatsPalette.series[0], hours, 1),
-            badge("h10", "累计 10 小时", "clock.fill", StatsPalette.series[1], hours, 10),
-            badge("h100", "累计 100 小时", "crown.fill", StatsPalette.series[2], hours, 100),
-            badge("s3", "连读 3 天", "flame.fill", StatsPalette.series[3], streak, 3),
-            badge("s7", "连读 7 天", "flame.circle.fill", StatsPalette.series[4], streak, 7),
-            badge("s30", "连读 30 天", "sparkles", StatsPalette.series[5], streak, 30),
-            badge("f1", "读完 1 本", "checkmark.seal.fill", StatsPalette.series[6], finished, 1),
-            badge("f10", "读完 10 本", "books.vertical.fill", StatsPalette.series[7], finished, 10),
-            badge("d100", "读书 100 天", "calendar.badge.checkmark", StatsPalette.series[0], days, 100),
+        let list = [
+            badge("h1", "初读 1 小时", "hourglass", hours, 1),
+            badge("h10", "累计 10 小时", "clock.fill", hours, 10),
+            badge("h100", "累计 100 小时", "crown.fill", hours, 100),
+            badge("s3", "连读 3 天", "flame.fill", streak, 3),
+            badge("s7", "连读 7 天", "flame.circle.fill", streak, 7),
+            badge("s30", "连读 30 天", "sparkles", streak, 30),
+            badge("f1", "读完 1 本", "checkmark.seal.fill", finished, 1),
+            badge("f10", "读完 10 本", "books.vertical.fill", finished, 10),
+            badge("d100", "读书 100 天", "calendar.badge.checkmark", days, 100),
+            badge("n50", "笔记 50 条", "bookmark.fill", notes, 50),
         ]
+        return list.filter(\.done) + list.filter { !$0.done }
     }
 
     private var achievementsCard: some View {
         let list = badges
-        return VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 Text("阅读成就").font(.themed(.headline))
                 Spacer()
-                Text("\(list.filter(\.done).count)/\(list.count)").font(.themed(.caption).monospacedDigit()).foregroundStyle(.secondary)
+                Text("已达成 \(list.filter(\.done).count)/\(list.count)").font(.themed(.caption).monospacedDigit()).foregroundStyle(.secondary)
             }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 14) {
-                ForEach(list) { item in
-                    VStack(spacing: 6) {
-                        ZStack {
-                            Circle().stroke(item.color.opacity(0.18), lineWidth: 4)
-                            Circle()
-                                .trim(from: 0, to: item.progress)
-                                .stroke(item.color, style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                                .rotationEffect(.degrees(-90))
-                            Image(systemName: item.icon)
-                                .font(.system(size: 20, weight: .semibold))
-                                .foregroundStyle(item.done ? AnyShapeStyle(item.color.gradient) : AnyShapeStyle(Color.secondary.opacity(0.5)))
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 14) {
+                    ForEach(list) { item in
+                        VStack(spacing: 6) {
+                            ZStack {
+                                Circle().stroke(item.color.opacity(0.16), lineWidth: 4)
+                                Circle()
+                                    .trim(from: 0, to: item.progress)
+                                    .stroke(item.color, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                                    .rotationEffect(.degrees(-90))
+                                Image(systemName: item.icon)
+                                    .font(.system(size: 19, weight: .semibold))
+                                    .foregroundStyle(item.done ? AnyShapeStyle(item.color.gradient) : AnyShapeStyle(Color.secondary.opacity(0.45)))
+                            }
+                            .frame(width: 52, height: 52)
+                            Text(item.title)
+                                .font(.themed(.caption2).weight(item.done ? .semibold : .regular))
+                                .foregroundStyle(item.done ? Color.primary : Color.secondary)
+                                .lineLimit(1)
+                                .fixedSize()
                         }
-                        .frame(width: 54, height: 54)
-                        Text(item.title)
-                            .font(.themed(.caption2).weight(item.done ? .semibold : .regular))
-                            .foregroundStyle(item.done ? Color.primary : Color.secondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
                     }
                 }
+                .padding(.vertical, 2)
             }
         }
         .padding(18)
         .glassPanel(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
-
-    // MARK: 阅读记录入口
-
-    private var recordsEntry: some View {
-        Button { showRecords = true } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "list.bullet.rectangle.portrait.fill")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(StatsPalette.series[1])
-                    .frame(width: 38, height: 38)
-                    .background(StatsPalette.series[1].opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("全部阅读记录").font(.themed(.subheadline).weight(.medium))
-                    Text("每本书的时长、天数、最近阅读，可搜索、排序、删除")
-                        .font(.themed(.caption2)).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-            }
-            .padding(14)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .glassPanel(in: RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true)
-    }
 }
+
 
 // MARK: - 配色
 
@@ -699,7 +629,7 @@ enum StatsPalette {
         Color(red: Double((value >> 16) & 0xFF) / 255, green: Double((value >> 8) & 0xFF) / 255, blue: Double(value & 0xFF) / 255)
     }
 
-    /// 今日卡片的渐变
+    /// 今日卡片的渐变（每次打开统计页随机一套）
     static let heroes: [[Color]] = [
         [hex(0x5B6CF9), hex(0x9B5CF6)],   // 蓝紫
         [hex(0xFF7A59), hex(0xFF4F8B)],   // 珊瑚粉
@@ -708,13 +638,26 @@ enum StatsPalette {
         [hex(0x11998E), hex(0x38C172)],   // 翠绿
         [hex(0xEC6EAD), hex(0x7B61FF)],   // 粉紫
         [hex(0x3A7BD5), hex(0x00D2FF)],   // 海蓝
+        [hex(0xFC5C7D), hex(0x6A82FB)],   // 玫瑰蓝
+        [hex(0xF857A6), hex(0xFF5858)],   // 莓红
+        [hex(0x8E2DE2), hex(0x4A00E0)],   // 深紫
+        [hex(0x00B09B), hex(0x96C93D)],   // 青柠
+        [hex(0xFF9966), hex(0xFF5E62)],   // 蜜桃
+        [hex(0x4568DC), hex(0xB06AB3)],   // 暮色
+        [hex(0x1D976C), hex(0x1FB5C9)],   // 湖绿
+        [hex(0xDA4453), hex(0x89216B)],   // 酒红
+        [hex(0x2B5876), hex(0x4E4376)],   // 夜蓝
     ]
 
     /// 多本书、多段数据依次取色
     static let series: [Color] = [
         hex(0x5B7CFA), hex(0xFF8A4C), hex(0x2EC4B6), hex(0xF15BB5),
         hex(0xFFC43D), hex(0x9B5DE5), hex(0x06D6A0), hex(0xEF476F),
+        hex(0x118AB2), hex(0xF77F00), hex(0x8AC926), hex(0xC77DFF),
+        hex(0x00B4D8), hex(0xE76F51), hex(0x43AA8B), hex(0xFF70A6),
     ]
+
+    static func color(_ index: Int) -> Color { series[((index % series.count) + series.count) % series.count] }
 
     static let read = hex(0x5B7CFA)
     static let listen = hex(0xFF9F43)
@@ -735,7 +678,8 @@ enum StatsPalette {
     }
 }
 
-// MARK: - 全部阅读记录（参照 legado「阅读记录」）
+
+// MARK: - 全部阅读记录（参照 legado「阅读记录」）：玻璃长条、搜索、排序、多选删除
 
 struct ReadRecordsView: View {
     @ObservedObject private var stats = ReadingStatsStore.shared
@@ -744,11 +688,13 @@ struct ReadRecordsView: View {
     @Query private var books: [Book]
     @State private var query = ""
     @State private var sort: Sort = .time
-    @State private var pendingDelete: Book?
+    @State private var isSelecting = false
+    @State private var selection: Set<UUID> = []
+    @State private var pendingDelete: [UUID] = []
     @State private var confirmClear = false
 
     enum Sort: String, CaseIterable, Identifiable {
-        case time = "阅读时长", recent = "最近阅读", name = "书名"
+        case time = "时长", recent = "最近", name = "书名"
         var id: String { rawValue }
     }
 
@@ -770,94 +716,149 @@ struct ReadRecordsView: View {
 
     var body: some View {
         let list = rows
-        ThemePageContainer(scope: .statistics) { List {
-            Section {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("累计").font(.caption).foregroundStyle(.secondary)
-                        Text(ReadingStatsStore.format(stats.totalSeconds)).font(.title3.weight(.bold)).monospacedDigit()
+        ThemePageContainer(scope: .statistics) {
+            ScrollView {
+                LazyVStack(spacing: 10) {
+                    summaryStrip
+                    searchField
+                    GlassSegmented(options: Sort.allCases.map { (value: $0, title: $0.rawValue) }, selection: $sort,
+                                   icons: ["clock", "calendar", "textformat"])
+                    if list.isEmpty {
+                        Text(query.isEmpty ? "还没有阅读记录" : "没有找到匹配的书")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 40)
                     }
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text("其中听书").font(.caption).foregroundStyle(.secondary)
-                        Text(ReadingStatsStore.format(stats.totalListenSeconds)).font(.subheadline.weight(.semibold)).monospacedDigit()
-                    }
-                }
-                .listRowBackground(Color.clear)
-            }
-            if list.isEmpty {
-                Text(query.isEmpty ? "还没有阅读记录" : "没有找到匹配的书")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                    .listRowBackground(Color.clear)
-            }
-            ForEach(Array(list.enumerated()), id: \.element.book.id) { index, item in
-                Button {
-                    AppRouter.shared.open(item.book, paperColor: settings.paperColor(for: colorScheme), fromCover: false)
-                } label: {
-                    HStack(spacing: 12) {
-                        BookCoverView(title: item.book.title, author: item.book.author, coverPath: item.book.coverPath)
-                            .frame(width: 40, height: 56)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(item.book.title).font(.subheadline.weight(.medium)).lineLimit(1)
-                            HStack(spacing: 6) {
-                                Text(ReadingStatsStore.format(item.record.total))
-                                    .font(.caption.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle(StatsPalette.series[index % StatsPalette.series.count])
-                                Text("· 读过 \(item.record.days) 天").font(.caption).foregroundStyle(.secondary)
-                                if item.record.listen > 0 {
-                                    Text("· 听 \(ReadingStatsStore.format(item.record.listen))").font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                            .lineLimit(1)
-                            if let last = item.record.last {
-                                Text("最近 \(last.formatted(.dateTime.year().month().day())) · 进度 \(Int(min(max(item.book.progress, 0), 1) * 100))%")
-                                    .font(.caption2).foregroundStyle(.secondary)
+                    ForEach(Array(list.enumerated()), id: \.element.book.id) { index, item in
+                        SelectableRow(id: item.book.id, isSelecting: isSelecting, selection: $selection) {
+                            row(item.book, item.record, index: index)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .glassPanel(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .contextMenu {
+                            if !isSelecting {
+                                Button("删除这本书的阅读记录", systemImage: "trash", role: .destructive) { pendingDelete = [item.book.id] }
                             }
                         }
-                        Spacer(minLength: 0)
                     }
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .swipeActions {
-                    Button("删除记录", role: .destructive) { pendingDelete = item.book }
-                }
-                .contextMenu {
-                    Button("删除这本书的阅读记录", systemImage: "trash", role: .destructive) { pendingDelete = item.book }
-                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, isSelecting ? 140 : 40)
+                .frame(maxWidth: 720)
+                .frame(maxWidth: .infinity)
+                .animation(.snappy, value: sort)
             }
+            .scrollDismissesKeyboard(.immediately)
         }
-        .scrollContentBackground(.hidden) }
         .navigationTitle("阅读记录")
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, prompt: "搜索书名或作者")
+        .hidesRootTabBar()
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Picker("排序", selection: $sort) {
-                        ForEach(Sort.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    Divider()
-                    Button("清空全部记录", systemImage: "trash", role: .destructive) { confirmClear = true }
-                        .disabled(stats.totalSeconds == 0)
-                } label: {
-                    Image(systemName: "arrow.up.arrow.down")
-                }
+                SelectModeButton(isSelecting: $isSelecting, disabled: list.isEmpty) { selection.removeAll() }
             }
         }
-        .confirmationDialog("删除《\(pendingDelete?.title ?? "")》的阅读记录？", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible) {
+        .safeAreaInset(edge: .bottom) {
+            if isSelecting {
+                BatchSelectionBar(selection: $selection, all: list.map(\.book.id), unit: "本", hint: "点书选择", actions: [
+                    BatchAction(title: "删除记录", icon: "trash", destructive: true) {
+                        pendingDelete = Array(selection.intersection(Set(list.map(\.book.id))))
+                    },
+                    BatchAction(title: "清空全部", icon: "trash.slash", destructive: true, alwaysEnabled: true) { confirmClear = true },
+                ])
+            }
+        }
+        .confirmationDialog(pendingDelete.count == 1 ? "删除这本书的阅读记录？" : "删除 \(pendingDelete.count) 本书的阅读记录？",
+                            isPresented: Binding(get: { !pendingDelete.isEmpty }, set: { if !$0 { pendingDelete = [] } }),
+                            titleVisibility: .visible) {
             Button("删除", role: .destructive) {
-                if let book = pendingDelete { stats.forget(book.id) }
-                pendingDelete = nil
+                for id in pendingDelete { stats.forget(id) }
+                selection.subtract(pendingDelete)
+                pendingDelete = []
             }
         } message: {
             Text("只删除时长记录，书和笔记保留。总时长会随之减少。")
         }
         .confirmationDialog("清空全部阅读记录？", isPresented: $confirmClear, titleVisibility: .visible) {
-            Button("清空", role: .destructive) { stats.clearAll() }
+            Button("清空", role: .destructive) {
+                stats.clearAll()
+                selection.removeAll()
+                isSelecting = false
+            }
         } message: {
             Text("所有统计、热力图和成就都会归零，无法恢复。书和笔记保留。")
         }
+    }
+
+    private var summaryStrip: some View {
+        HStack(spacing: 0) {
+            stripItem("累计", ReadingStatsStore.format(stats.totalSeconds), StatsPalette.color(0))
+            Divider().frame(height: 36)
+            stripItem("听书", ReadingStatsStore.format(stats.totalListenSeconds), StatsPalette.color(1))
+            Divider().frame(height: 36)
+            stripItem("读书天数", "\(stats.activeDays) 天", StatsPalette.color(2))
+        }
+        .padding(.vertical, 12)
+        .glassPanel(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private func stripItem(_ title: String, _ value: String, _ tint: Color) -> some View {
+        VStack(spacing: 3) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.system(size: 16, weight: .bold, design: .rounded)).foregroundStyle(tint)
+                .lineLimit(1).minimumScaleFactor(0.6)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("搜索书名或作者", text: $query)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 44)
+        .glassPanel(in: Capsule())
+    }
+
+    private func row(_ book: Book, _ record: ReadingStatsStore.BookRecord, index: Int) -> some View {
+        Button {
+            AppRouter.shared.open(book, paperColor: settings.paperColor(for: colorScheme), fromCover: false)
+        } label: {
+            HStack(spacing: 12) {
+                BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
+                    .frame(width: 40, height: 56)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(book.title).font(.subheadline.weight(.medium)).lineLimit(1)
+                    HStack(spacing: 4) {
+                        Text(ReadingStatsStore.format(record.total))
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(StatsPalette.color(index))
+                        Text("· 读过 \(record.days) 天").font(.caption).foregroundStyle(.secondary)
+                        if record.listen > 0 {
+                            Text("· 听 \(ReadingStatsStore.format(record.listen))").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .lineLimit(1)
+                    if let last = record.last {
+                        Text("最近 \(last.formatted(.dateTime.year().month().day())) · 进度 \(Int(min(max(book.progress, 0), 1) * 100))%")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
