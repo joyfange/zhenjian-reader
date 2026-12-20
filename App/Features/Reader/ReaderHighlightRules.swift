@@ -692,3 +692,25 @@ private struct ReaderHighlightRuleEditor: View {
         .onAppear { editingDark = false }
     }
 }
+
+// MARK: - 颜色与 RRGGBB 互转（标题样式、正则高亮共用）
+
+extension UIColor {
+    /// "RRGGBB" 或 "#RRGGBB"；其它写法返回 nil
+    convenience init?(readerHex: String) {
+        var text = readerHex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("#") { text.removeFirst() }
+        guard text.count == 6, let value = UInt32(text, radix: 16) else { return nil }
+        self.init(red: CGFloat((value >> 16) & 0xff) / 255, green: CGFloat((value >> 8) & 0xff) / 255,
+                  blue: CGFloat(value & 0xff) / 255, alpha: 1)
+    }
+
+    /// "RRGGBB"（sRGB，忽略透明度）
+    var readerHex: String {
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        let resolved = resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
+        guard resolved.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return "000000" }
+        func channel(_ value: CGFloat) -> Int { Int((min(max(value, 0), 1) * 255).rounded()) }
+        return String(format: "%02X%02X%02X", channel(red), channel(green), channel(blue))
+    }
+}
