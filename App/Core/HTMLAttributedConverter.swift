@@ -7,6 +7,8 @@ extension NSAttributedString.Key {
     static let readerRuleColor = NSAttributedString.Key("ZJReaderRuleColor")
     /// 标题装饰（线条、色块、图片）：按这个尺寸画在占位字符的位置上，居中（占位不用 run delegate）
     static let readerImageFitSize = NSAttributedString.Key("ZJReaderImageFitSize")
+    /// 独占一行的标题装饰：0 左 · 1 中 · 2 右（按页面宽度定横向位置）
+    static let readerImageAlign = NSAttributedString.Key("ZJReaderImageAlign")
     /// 分隔线样式：1 点线、2 虚线
     static let readerRuleDash = NSAttributedString.Key("ZJReaderRuleDash")
     /// 所在块（由外到内）的背景与边框：NSArray<BlockDecoration>

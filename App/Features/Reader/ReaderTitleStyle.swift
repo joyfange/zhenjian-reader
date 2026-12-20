@@ -494,25 +494,29 @@ enum ReaderTitleRenderer {
     }
 
     /// 图片放进标题：预览用 NSTextAttachment；阅读页用图片占位（图片先写进临时目录，按路径绘制）
-    private static func imagePiece(_ image: UIImage, key: String, paragraph: NSParagraphStyle,
+    private static func imagePiece(_ image: UIImage, key: String, paragraph: NSParagraphStyle, align: Int? = nil,
                                    context: ReaderTitleRenderContext, baselineOffset: CGFloat = 0) -> NSAttributedString {
         if context.forEngine, !context.vertical {
             // 横排：用普通的空格字符占位（字号定高度、字距补足宽度），不用 run delegate。
             // 真机上标题里出现 run delegate 和 2pt 小字号时，后面正文的段落会被当成一段排（缩进、段距丢失，短行被拉开）。
+            // 占位用一个透明的汉字（不是空白字符，行首行尾不会被吞掉）；
+            // 独占一行的装饰按对齐方式直接算横向位置，行内的竖线用字距补足宽度
             let path = TitleImageFiles.path(for: image, key: key)
             let size = image.size
             let fontSize = max(8, min(size.height / 1.15, 120))
             let font = UIFont.systemFont(ofSize: fontSize)
-            let advance = ("\u{2007}" as NSString).size(withAttributes: [.font: font]).width
-            return NSAttributedString(string: "\u{2007}", attributes: [
+            let advance = ("一" as NSString).size(withAttributes: [.font: font]).width
+            var attrs: [NSAttributedString.Key: Any] = [
                 .readerImagePath: path,
                 .readerImageFitSize: NSValue(cgSize: size),
                 .paragraphStyle: paragraph,
                 .font: font,
-                .kern: max(0, size.width - advance),
+                .kern: size.width - advance,
                 .foregroundColor: UIColor.clear,
                 NSAttributedString.Key(kCTForegroundColorAttributeName as String): UIColor.clear.cgColor,
-            ])
+            ]
+            if let align { attrs[.readerImageAlign] = NSNumber(value: align) }
+            return NSAttributedString(string: "一", attributes: attrs)
         }
         if context.forEngine {
             let path = TitleImageFiles.path(for: image, key: key)
@@ -540,7 +544,17 @@ enum ReaderTitleRenderer {
     static func attributedTitle(_ title: String, context: ReaderTitleRenderContext) -> NSAttributedString {
         let parts = split(title, regex: context.config.numberRegex)
         let output = NSMutableAttributedString()
-        let visible = context.template.elements.filter { !$0.hidden }
+        // 先去掉隐藏的和没有内容的（标题里没有「第几章」时的章节数、空文本、没有图的图片），
+        // 「标题上方」「与正文间距」加在真正画出来的第一个、最后一个元素上
+        let visible = context.template.elements.filter { element in
+            guard !element.hidden else { return false }
+            switch element.kind {
+            case .chapterNumber: return !parts.number.isEmpty
+            case .text: return !element.text.isEmpty
+            case .chapterName: return true
+            default: return attachmentImage(element, color: context.foreground) != nil
+            }
+        }
         guard !visible.isEmpty else { return output }
         let ctColorKey = NSAttributedString.Key(kCTForegroundColorAttributeName as String)
         for (index, element) in visible.enumerated() {
@@ -590,7 +604,8 @@ enum ReaderTitleRenderer {
                 output.append(NSAttributedString(string: text, attributes: attributes))
                 output.append(NSAttributedString(string: "\n", attributes: attributes))
             } else if let image = attachmentImage(element, color: ink) {
-                output.append(imagePiece(image, key: imageKey(element, ink: ink), paragraph: paragraph, context: context))
+                output.append(imagePiece(image, key: imageKey(element, ink: ink), paragraph: paragraph, align: element.align,
+                                         context: context))
                 // 换行用和占位同样的字号（不用 2pt 小字号）
                 let breakSize = context.forEngine && !context.vertical ? max(8, min(image.size.height / 1.15, 120)) : 2
                 output.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: paragraph,
@@ -682,6 +697,12 @@ private struct ReaderTitlePreview: UIViewRepresentable {
 struct ReaderTitleStylePage: View {
     @ObservedObject var settings: ReaderSettings
     let systemDark: Bool
+    /// 预览用的章节名：从阅读页进来时是当前章，否则用示例
+    var sampleTitle: String? = nil
+    private var previewTitle: String {
+        let value = sampleTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return value.isEmpty ? "第一章 江湖夜雨" : value
+    }
     @ObservedObject private var store = ReaderTitleStyleStore.shared
     @State private var editingDark = false
     @State private var fonts: [ImportedFont] = []
@@ -791,11 +812,11 @@ struct ReaderTitleStylePage: View {
             let context = ReaderTitleRenderContext(
                 config: config, template: template, fontSize: CGFloat(settings.fontSize), foreground: palette.textColor,
                 readingFont: { size, weight in style.font(size: Double(size), weight: weight) })
-            text = ReaderTitleRenderer.attributedTitle("第一章 江湖夜雨", context: context)
+            text = ReaderTitleRenderer.attributedTitle(previewTitle, context: context)
         } else {
             let paragraph = NSMutableParagraphStyle()
             paragraph.alignment = settings.titleCentered ? .center : .natural
-            text = NSAttributedString(string: "第一章 江湖夜雨", attributes: [
+            text = NSAttributedString(string: previewTitle, attributes: [
                 .font: style.font(size: settings.fontSize + settings.titleSizeDelta, weight: settings.titleBold ? .bold : style.bodyWeight),
                 .foregroundColor: palette.textColor, .paragraphStyle: paragraph
             ])

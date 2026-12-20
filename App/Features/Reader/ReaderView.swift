@@ -192,7 +192,7 @@ struct ReaderView: View {
         }
         .sheet(isPresented: $vm.showSettings) {
             ReaderSettingsSheet(settings: settings, isEPUB: ["epub", "mobi"].contains(vm.book.format), systemDark: systemDark,
-                                focus: vm.settingsFocus)
+                                focus: vm.settingsFocus, sampleTitle: vm.currentChapterTitle)
                 .readerHalfSheet()
         }
     }

@@ -294,8 +294,14 @@ final class CoreTextPageView: UIView {
                 if let path, let image = ReaderImageCache.image(at: path)?.cgImage {
                     if let fit = (attributes[NSAttributedString.Key.readerImageFitSize.rawValue] as? NSValue)?.cgSizeValue {
                         // 标题装饰：占位是普通字符，按记下的尺寸画在占位中间
-                        let target = CGRect(x: rect.midX - fit.width / 2, y: rect.midY - fit.height / 2,
-                                            width: fit.width, height: fit.height)
+                        var x = rect.midX - fit.width / 2
+                        if let align = (attributes[NSAttributedString.Key.readerImageAlign.rawValue] as? NSNumber)?.intValue {
+                            x = align == 0 ? 0 : (align == 2 ? bounds.width - fit.width : (bounds.width - fit.width) / 2)
+                        } else {
+                            // 行内（竖线引用）：占位从 rect.minX 开始
+                            x = rect.minX
+                        }
+                        let target = CGRect(x: x, y: rect.midY - fit.height / 2, width: fit.width, height: fit.height)
                         context.draw(image, in: target.integral.width > 0 ? target : rect)
                     } else {
                         context.draw(image, in: rect)

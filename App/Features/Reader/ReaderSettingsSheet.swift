@@ -35,6 +35,8 @@ struct ReaderSettingsSheet: View {
     var focus: Focus = .all
     /// true：推入现有导航栈（「我的」）；false：作为弹窗自带导航栈（阅读页）
     var embedded = false
+    /// 标题样式预览用的章节名（阅读页里传当前章）
+    var sampleTitle: String? = nil
 
     var body: some View {
         Group {
@@ -48,7 +50,7 @@ struct ReaderSettingsSheet: View {
             } else if focus == .highlight {
                 NavigationStack { ReaderHighlightSettingsPage(settings: settings, systemDark: systemDark) }
             } else if focus == .titleStyle {
-                NavigationStack { ReaderTitleStylePage(settings: settings, systemDark: systemDark) }
+                NavigationStack { ReaderTitleStylePage(settings: settings, systemDark: systemDark, sampleTitle: sampleTitle) }
             } else {
                 NavigationStack { content }
             }
@@ -259,7 +261,7 @@ struct ReaderSettingsSheet: View {
     private var titleCard: some View {
         SettingsCard(title: "章节标题") {
             NavigationLink {
-                ReaderTitleStylePage(settings: settings, systemDark: systemDark)
+                ReaderTitleStylePage(settings: settings, systemDark: systemDark, sampleTitle: sampleTitle)
             } label: {
                 navLine("标题样式", detail: ReaderTitleStyleStore.shared.config.advanced ? "组合样式" : "简单样式")
             }
