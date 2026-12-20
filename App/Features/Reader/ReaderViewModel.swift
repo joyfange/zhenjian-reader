@@ -118,6 +118,10 @@ final class ReaderViewModel: ObservableObject {
     }
     @Published var showTOC = false
     @Published var showSettings = false
+    /// 阅读设置打开哪一类（样式面板的入口）
+    @Published var settingsFocus: ReaderSettingsSheet.Focus = .all
+    /// 目录打开时停在哪一页：0 目录，1 书签，2 笔记
+    @Published var tocTab = 0
     @Published var showSearch = false
     @Published var showReadAloud = false
     var speech: ReadAloudController { .shared }

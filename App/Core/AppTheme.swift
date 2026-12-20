@@ -1021,6 +1021,9 @@ extension View {
 
 /// 应用外壳：强调色、文字三级颜色、界面字体（经典主题不改）
 struct AppThemeChrome: ViewModifier {
+    /// false：不设文字三级颜色。根视图（标签栏所在）用 false——标签栏的图标会取环境里的文字颜色，
+    /// 设了就会画成文字色（黑色）而不跟随强调色；文字颜色改由各页面内容自己设（AppThemeForeground）
+    var foreground = true
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var scheme
 
@@ -1031,8 +1034,24 @@ struct AppThemeChrome: ViewModifier {
             .tint(theme.isStandard ? nil : palette.accent)
             // Color.accentColor（勾选、图标、选中项等）也跟随主题强调色
             .accentColor(theme.isStandard ? nil : palette.accent)
-            .foregroundStyle(palette.primary, palette.secondary, palette.tertiary)
+            .modifier(AppThemeForeground(enabled: foreground))
             .font(fontName.map { Font.custom($0, size: 17, relativeTo: .body) })
+    }
+}
+
+/// 外观主题的文字三级颜色（主 / 次 / 三级）
+struct AppThemeForeground: ViewModifier {
+    var enabled = true
+    @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        if enabled {
+            let palette = ResolvedAppPalette(theme: theme, dark: scheme == .dark)
+            content.foregroundStyle(palette.primary, palette.secondary, palette.tertiary)
+        } else {
+            content
+        }
     }
 }
 

@@ -142,11 +142,12 @@ struct RootView: View {
                     ClassicTabBar(selection: $tab, tabs: visibleTabs) { item in tabIcon(item, baked: false) }
                 }
             }
-            .modifier(AppThemeChrome())
+            .modifier(AppThemeChrome(foreground: false))
             .modifier(ThemeLaunchHost())
             .overlay(alignment: .bottom) {
                 if speech.isActive, router.openBook == nil {
                     ReadAloudMiniBar(speech: speech) { openSpeakingBook() }
+                        .modifier(AppThemeForeground())
                         .frame(maxWidth: 560)
                         .padding(.bottom, classicBar ? ClassicTabBar.height + 8 : Self.miniBarBottom)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -162,11 +163,13 @@ struct RootView: View {
                     }
                 }
                 .environment(\.themeInReader, true)
+                .modifier(AppThemeForeground())
                 .preferredColorScheme(AppAppearance(rawValue: appearanceRaw)?.scheme)
             }
             .preferredColorScheme(AppAppearance(rawValue: appearanceRaw)?.scheme)
             .sheet(isPresented: Binding(get: { !onboarded && router.openBook == nil }, set: { if !$0 { onboarded = true } })) {
                 OnboardingView { onboarded = true }
+                    .modifier(AppThemeForeground())
                     .interactiveDismissDisabled()
             }
             .onChange(of: scenePhase) { _, phase in
@@ -222,8 +225,8 @@ struct RootView: View {
     @ViewBuilder
     private func tabLabel(_ item: RootTab) -> some View {
         let custom = appTheme.customization
+        // 经典主题用系统图标；外观主题一律用下面画好颜色的图标（选中 = 强调色），不依赖标签栏着色
         let plain = appTheme.isStandard
-            || (custom.showTabLabels && custom.tabIconSize == 24 && custom.tabStateIcons == nil)
         if plain {
             Label(item.title, systemImage: item.symbol)
         } else if custom.showTabLabels {
@@ -292,6 +295,8 @@ struct ClassicTabContent: ViewModifier {
     func body(content: Content) -> some View {
         // 非经典底栏时不写 toolbar(.automatic)：写在页面栈外层会压过二级页面的 .hidden，二级页面底栏藏不掉
         content
+            // 文字颜色只给页面内容，不给标签栏（见 AppThemeChrome.foreground）
+            .modifier(AppThemeForeground())
             .modifier(ClassicSystemBarHidden(hidden: classic))
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if classic, visibility.hiddenCount == 0 { Color.clear.frame(height: ClassicTabBar.height) }

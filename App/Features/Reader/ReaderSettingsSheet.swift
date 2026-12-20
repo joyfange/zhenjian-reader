@@ -14,10 +14,13 @@ struct ReaderSettingsSheet: View {
 
     /// 「我的」里按分区单独打开：字体与排版、主题与背景、翻页与显示
     enum Focus: String, Hashable {
-        case all, typography, theme, pageTurn, readerTheme
+        case all, typography, theme, pageTurn, readerTheme, titleStyle, headerFooter, textProcessing
 
         var title: String {
             switch self {
+            case .titleStyle: return "标题样式"
+            case .headerFooter: return "页眉与页脚"
+            case .textProcessing: return "文字处理"
             case .all: return "阅读设置"
             case .typography: return "字体与排版"
             case .theme: return "主题与背景"
@@ -36,8 +39,10 @@ struct ReaderSettingsSheet: View {
             if embedded {
                 content.themePage(.settings).hidesRootTabBar()
             } else if focus == .all {
-                // 阅读页「大小」：常用项一屏放下（参照 Yuedu 快捷面板、legado 样式面板），其余收进「更多设置」分类
-                NavigationStack { quickPanel }
+                // 阅读页样式面板的「更多设置」：按分类列出全部阅读设置
+                NavigationStack { moreSettings }
+            } else if focus == .headerFooter {
+                NavigationStack { ReaderTipSettingsPage(settings: settings, systemDark: systemDark) }
             } else {
                 NavigationStack { content }
             }
@@ -58,13 +63,16 @@ struct ReaderSettingsSheet: View {
                     layoutCard
                     titleCard
                 }
+                if focus == .titleStyle {
+                    titleCard
+                }
                 if focus == .all || focus == .theme || focus == .readerTheme {
                     themeCard
                 }
                 if focus == .all || focus == .pageTurn {
                     pageTurnCard
                 }
-                if focus == .all || focus == .typography {
+                if focus == .all || focus == .typography || focus == .textProcessing {
                     textProcessingCard
                 }
                 if focus == .all || focus == .pageTurn {
@@ -80,207 +88,6 @@ struct ReaderSettingsSheet: View {
         .scrollContentBackground(.hidden)
         .navigationTitle(focus.title)
         .navigationBarTitleDisplayMode(.inline)
-    }
-
-    // MARK: 快捷面板
-
-    private var quickPanel: some View {
-        ScrollView {
-            VStack(spacing: 12) {
-                HStack(spacing: 10) {
-                    fontSizeStepper
-                    pageTurnMenu
-                }
-                HStack(spacing: 10) {
-                    fontMenu
-                    boldButton
-                }
-                spacingPresets
-                backgroundRow
-                Toggle("跟随系统深浅色", isOn: $settings.followSystemAppearance)
-                    .font(.subheadline)
-                    .padding(.horizontal, 16)
-                    .frame(height: 48)
-                    .glassPanel(in: Capsule())
-                NavigationLink {
-                    moreSettings
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "gearshape").frame(width: 22)
-                        Text("更多设置")
-                        Spacer()
-                        Text("排版、标题、页眉页脚、翻页…")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.right")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .font(.subheadline)
-                    .padding(.horizontal, 16)
-                    .frame(height: 48)
-                    .contentShape(Capsule())
-                    .glassPanel(in: Capsule())
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .frame(maxWidth: 720)
-            .frame(maxWidth: .infinity)
-        }
-        .scrollContentBackground(.hidden)
-        .navigationTitle("阅读设置")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private var fontSizeStepper: some View {
-        HStack(spacing: 0) {
-            Button {
-                settings.fontSize = max(12, settings.fontSize - 1)
-            } label: {
-                Text("A").font(.system(size: 14, weight: .semibold))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(settings.fontSize <= 12)
-            Text("\(Int(settings.fontSize))")
-                .font(.system(.subheadline, design: .rounded).weight(.semibold).monospacedDigit())
-                .frame(minWidth: 30)
-            Button {
-                settings.fontSize = min(40, settings.fontSize + 1)
-            } label: {
-                Text("A").font(.system(size: 20, weight: .semibold))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(settings.fontSize >= 40)
-        }
-        .frame(height: 48)
-        .frame(maxWidth: .infinity)
-        .glassPanel(in: Capsule())
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("字号 \(Int(settings.fontSize))")
-    }
-
-    private var pageTurnMenu: some View {
-        PopoverMenu(items: PageTurnStyle.allCases.map { style in
-            PopoverMenuItem(title: style.name, checked: settings.pageTurn == style) { settings.pageTurn = style }
-        }) {
-            quickCapsuleLabel(icon: "book.pages", title: "翻页 · " + settings.pageTurn.name)
-        }
-    }
-
-    private var currentFontName: String {
-        if let name = settings.customFontName {
-            return fonts.first(where: { $0.postScriptName == name })?.displayName ?? "导入字体"
-        }
-        return settings.fontDesign.name
-    }
-
-    private var fontMenu: some View {
-        var items = ReaderFontDesign.allCases.map { design in
-            PopoverMenuItem(title: design.name, checked: settings.customFontName == nil && settings.fontDesign == design) {
-                settings.customFontName = nil
-                settings.fontDesign = design
-            }
-        }
-        items += fonts.map { font in
-            PopoverMenuItem(title: font.displayName, checked: settings.customFontName == font.postScriptName) {
-                settings.customFontName = font.postScriptName
-            }
-        }
-        items.append(PopoverMenuItem(title: "导入字体…", icon: "plus", afterDismiss: true) { importFont() })
-        return PopoverMenu(items: items) {
-            quickCapsuleLabel(icon: "textformat", title: currentFontName)
-        }
-    }
-
-    private var boldButton: some View {
-        Button {
-            settings.boldText.toggle()
-        } label: {
-            Image(systemName: "bold")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(settings.boldText ? Color.white : Color.primary)
-                .frame(width: 64, height: 48)
-                .background {
-                    if settings.boldText { Capsule().fill(Color.accentColor) }
-                }
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .glassPanel(in: Capsule())
-        .accessibilityLabel(settings.boldText ? "取消加粗" : "文字加粗")
-    }
-
-    private func quickCapsuleLabel(icon: String, title: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon).font(.system(size: 14, weight: .medium))
-            Text(title).font(.subheadline).lineLimit(1)
-            Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-        }
-        .foregroundStyle(.primary)
-        .padding(.horizontal, 14)
-        .frame(maxWidth: .infinity)
-        .frame(height: 48)
-        .contentShape(Capsule())
-        .glassPanel(in: Capsule())
-    }
-
-    /// 排版预设（参照 legado 的排版档位）：只改行距、段距、左右边距
-    private static let spacingPresets: [(name: String, line: Double, paragraph: Double, margin: Double)] = [
-        ("紧凑", 5, 6, 16), ("标准", 9, 10, 24), ("舒适", 13, 14, 28), ("宽松", 17, 20, 34)
-    ]
-
-    private var spacingPresets: some View {
-        HStack(spacing: 8) {
-            ForEach(Self.spacingPresets, id: \.name) { preset in
-                let selected = settings.lineSpacing == preset.line && settings.paragraphSpacing == preset.paragraph
-                    && settings.margin == preset.margin
-                Button {
-                    settings.lineSpacing = preset.line
-                    settings.paragraphSpacing = preset.paragraph
-                    settings.margin = preset.margin
-                } label: {
-                    VStack(spacing: 3) {
-                        SpacingGlyph(lines: preset.line)
-                        Text(preset.name).font(.caption)
-                    }
-                    .foregroundStyle(selected ? Color.white : Color.primary)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 52)
-                    .background {
-                        if selected { RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.accentColor) }
-                    }
-                    .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .glassPanel(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            }
-        }
-    }
-
-    private var backgroundRow: some View {
-        let _ = settings.themeRevision
-        let current = settings.effectiveTheme(systemDark: systemDark)
-        let themes = ReaderThemeLibrary.themes(dark: false) + ReaderThemeLibrary.themes(dark: true)
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 12) {
-                ForEach(themes, id: \.id) { theme in
-                    ThemeSwatch(name: theme.name, palette: settings.palette(for: theme), selected: current == theme) {
-                        settings.select(theme)
-                    }
-                    .frame(width: 50)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-        }
-        .glassPanel(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
     // MARK: 更多设置（分类）
@@ -305,7 +112,7 @@ struct ReaderSettingsSheet: View {
             .frame(maxWidth: .infinity)
         }
         .scrollContentBackground(.hidden)
-        .navigationTitle("更多设置")
+        .navigationTitle(embedded ? "更多设置" : "阅读设置")
         .navigationBarTitleDisplayMode(.inline)
     }
 

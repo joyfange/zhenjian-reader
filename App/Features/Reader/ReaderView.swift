@@ -178,7 +178,8 @@ struct ReaderView: View {
                 .glassSheetBackground()
         }
         .sheet(isPresented: $vm.showSettings) {
-            ReaderSettingsSheet(settings: settings, isEPUB: ["epub", "mobi"].contains(vm.book.format), systemDark: systemDark)
+            ReaderSettingsSheet(settings: settings, isEPUB: ["epub", "mobi"].contains(vm.book.format), systemDark: systemDark,
+                                focus: vm.settingsFocus)
                 .presentationDetents([.medium, .large])
                 .glassSheetBackground()
         }
@@ -245,6 +246,12 @@ struct ReaderMenu: View {
     let systemDark: Bool
     var onClose: () -> Void
     @Environment(\.appTheme) private var appTheme
+    /// 轻点右上角封面 / 书名胶囊展开的书籍卡片
+    @State private var showsBookCard = false
+    /// 底栏「设置」：在底部卡片里换成样式面板（参照 legado 的「大小」面板）
+    @State private var showsStylePanel = false
+    @State private var showsSpacing = false
+    @State private var fonts: [ImportedFont] = []
 
     private var isDark: Bool { settings.effectivePalette(systemDark: systemDark).isDark }
 
@@ -257,19 +264,51 @@ struct ReaderMenu: View {
     var body: some View {
         VStack(spacing: 0) {
             if vm.showMenu {
-                topBar
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                VStack(spacing: 0) {
+                    topBar
+                    if showsBookCard {
+                        bookCard
+                            .compositingGroup()
+                            .transition(.scale(scale: 0.72, anchor: .topTrailing).combined(with: .opacity))
+                            .zIndex(1)
+                    }
+                }
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
             Color.clear
                 .contentShape(Rectangle())
-                .onTapGesture { vm.showMenu = false }
+                .onTapGesture {
+                    if showsBookCard {
+                        showsBookCard = false
+                    } else {
+                        vm.showMenu = false
+                    }
+                }
             if vm.showMenu {
-                bottomPanel
-                    .tint(sliderTint)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                Group {
+                    if showsStylePanel {
+                        stylePanel
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    } else {
+                        bottomPanel
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
+                .tint(sliderTint)
             }
         }
+        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: showsBookCard)
+        .animation(.easeOut(duration: 0.22), value: showsStylePanel)
         .environment(\.colorScheme, isDark ? .dark : .light)
+        .onChange(of: vm.showMenu) { _, shown in
+            // 菜单收起后下次打开回到普通底栏
+            if !shown {
+                showsBookCard = false
+                showsStylePanel = false
+                showsSpacing = false
+            }
+        }
+        .onAppear { fonts = FontStore.list() }
     }
 
     private var topBar: some View {
@@ -285,27 +324,37 @@ struct ReaderMenu: View {
                 .buttonStyle(.plain)
                 .glassPanel(in: Circle(), interactive: true)
 
-                VStack(alignment: .leading, spacing: 1) {
+                // 书名居中；轻点展开书籍卡片（参照 legado）
+                VStack(alignment: .center, spacing: 1) {
                     Text(vm.book.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                     Text(vm.currentChapterTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
+                .multilineTextAlignment(.center)
                 .padding(.horizontal, 16)
+                .frame(maxWidth: .infinity)
                 .frame(height: 44)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Capsule())
+                .onTapGesture { showsBookCard.toggle() }
                 .glassPanel(in: Capsule())
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint("轻点打开书籍卡片")
 
+                // 右上角圆形封面（书签已改为下拉添加，书签按钮收进书籍卡片）
                 Button {
-                    vm.toggleBookmark()
+                    showsBookCard.toggle()
                 } label: {
-                    Image(systemName: vm.currentPageBookmark == nil ? "bookmark" : "bookmark.fill")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(vm.currentPageBookmark == nil ? Color.primary : Color.orange)
-                        .contentTransition(.symbolEffect(.replace))
+                    BookCoverView(title: vm.book.title, author: vm.book.author, coverPath: vm.book.coverPath)
+                        .frame(width: 40, height: 56)
+                        .frame(width: 36, height: 36)
+                        .clipShape(Circle())
+                        .overlay(Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
                         .frame(width: 44, height: 44)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .glassPanel(in: Circle(), interactive: true)
+                .accessibilityLabel("书籍卡片")
             }
         }
         .padding(.horizontal, 14)
@@ -384,8 +433,8 @@ struct ReaderMenu: View {
                     if vm.speech.isActive { vm.showReadAloud = true } else { vm.speech.start(with: vm) }
                 }
                 chatButton(.style, symbol: "textformat.size", label: "设置") {
-                    vm.showMenu = false
-                    vm.showSettings = true
+                    showsBookCard = false
+                    showsStylePanel = true
                 }
                 Menu {
                     Button {
@@ -449,8 +498,8 @@ struct ReaderMenu: View {
                     settings.toggleNight(systemDark: systemDark)
                 }
                 menuButton("设置", item: .style, icon: "textformat.size") {
-                    vm.showMenu = false
-                    vm.showSettings = true
+                    showsBookCard = false
+                    showsStylePanel = true
                 }
             }
         }
@@ -459,6 +508,359 @@ struct ReaderMenu: View {
         .glassPanel(in: RoundedRectangle(cornerRadius: 30, style: .continuous))
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
+    }
+
+    // MARK: 书籍卡片
+
+    private var bookCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
+                BookCoverView(title: vm.book.title, author: vm.book.author, coverPath: vm.book.coverPath)
+                    .frame(width: 52, height: 72)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(vm.book.title).font(.headline).lineLimit(2)
+                    if !vm.book.author.isEmpty {
+                        Text(vm.book.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    infoTag("进度", "\(vm.position.chapter + 1) / \(vm.chapters.count) 章 · "
+                            + String(format: "%.1f%%", vm.progress(of: vm.position) * 100))
+                    infoTag("格式", vm.book.format.uppercased())
+                }
+                Spacer(minLength: 0)
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
+                bookAction(vm.currentPageBookmark == nil ? "加书签" : "删书签",
+                           icon: vm.currentPageBookmark == nil ? "bookmark" : "bookmark.slash",
+                           tint: vm.currentPageBookmark == nil ? nil : .orange) {
+                    vm.toggleBookmark()
+                }
+                bookAction("书签列表", icon: "list.star") {
+                    vm.tocTab = 1
+                    vm.showMenu = false
+                    vm.showTOC = true
+                }
+                bookAction("笔记高亮", icon: "highlighter") {
+                    vm.tocTab = 2
+                    vm.showMenu = false
+                    vm.showTOC = true
+                }
+                bookAction("全文搜索", icon: "magnifyingglass") {
+                    vm.showMenu = false
+                    vm.showSearch = true
+                }
+                bookAction("替换净化", icon: "wand.and.stars") {
+                    openSettings(.textProcessing)
+                }
+                bookAction(vm.autoPaging ? "停止自动" : "自动翻页", icon: vm.autoPaging ? "stop.circle" : "play.circle") {
+                    showsBookCard = false
+                    if vm.autoPaging { vm.stopAutoPage() } else { vm.startAutoPage() }
+                }
+                bookAction("听书", icon: "speaker.wave.2") {
+                    vm.showMenu = false
+                    if vm.speech.isActive { vm.showReadAloud = true } else { vm.speech.start(with: vm) }
+                }
+                bookAction("复制书名", icon: "doc.on.doc") {
+                    UIPasteboard.general.string = vm.book.title
+                    showsBookCard = false
+                }
+            }
+        }
+        .padding(14)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: 560)
+        .glassPanel(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .onTapGesture {}
+        .padding(.horizontal, 14)
+        .padding(.top, 8)
+        .frame(maxWidth: .infinity)
+    }
+
+    private func infoTag(_ label: String, _ value: String) -> some View {
+        HStack(spacing: 5) {
+            Text(label)
+                .font(.system(size: 10, weight: .medium))
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(Capsule().fill(Color.accentColor.opacity(0.15)))
+                .foregroundStyle(Color.accentColor)
+            Text(value).font(.caption.weight(.medium).monospacedDigit()).lineLimit(1)
+        }
+    }
+
+    private func bookAction(_ title: String, icon: String, tint: Color? = nil, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 17))
+                    .foregroundStyle(tint ?? Color.primary)
+                    .frame(height: 22)
+                Text(title).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, minHeight: 56)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.06)))
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+    }
+
+    private func openSettings(_ focus: ReaderSettingsSheet.Focus) {
+        vm.settingsFocus = focus
+        vm.showMenu = false
+        vm.showSettings = true
+    }
+
+    // MARK: 样式面板（参照 legado「大小」：字号字体、亮度、浅色 / 深色主题、跟随系统、翻页方式、2×4 入口）
+
+    private var stylePanel: some View {
+        Group {
+            if showsSpacing {
+                spacingPage
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            } else {
+                styleMainPage
+                    .transition(.move(edge: .leading).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: showsSpacing)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 16)
+        .frame(maxWidth: 560)
+        .glassPanel(in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .onTapGesture {}
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity)
+    }
+
+    private var styleMainPage: some View {
+        let _ = settings.themeRevision
+        return VStack(spacing: 12) {
+            fontRow
+            brightnessRow
+            swatchRow(dark: false)
+            swatchRow(dark: true)
+            HStack(spacing: 8) {
+                Image(systemName: "circle.lefthalf.filled").font(.system(size: 14)).frame(width: 20)
+                Text("跟随系统深浅色").font(.subheadline)
+                Spacer()
+                Toggle("跟随系统深浅色", isOn: $settings.followSystemAppearance).labelsHidden()
+            }
+            pageModeRow
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
+                styleTile("文字排版", icon: "textformat.size") { openSettings(.typography) }
+                styleTile("间距设置", icon: "text.alignleft") { showsSpacing = true }
+                styleTile("朗读设置", icon: "speaker.wave.2") {
+                    vm.showMenu = false
+                    vm.showReadAloud = true
+                }
+                styleTile("主题背景", icon: "paintpalette") { openSettings(.theme) }
+                styleTile("标题样式", icon: "textformat") { openSettings(.titleStyle) }
+                styleTile("页眉页脚", icon: "doc.text") { openSettings(.headerFooter) }
+                styleTile("文字处理", icon: "wand.and.stars") { openSettings(.textProcessing) }
+                styleTile("更多设置", icon: "ellipsis.circle") { openSettings(.all) }
+            }
+        }
+    }
+
+    private var fontTitle: String {
+        if let name = settings.customFontName {
+            return fonts.first(where: { $0.postScriptName == name })?.displayName ?? "导入字体"
+        }
+        return settings.fontDesign == .system ? "系统字体" : settings.fontDesign.name
+    }
+
+    private var fontRow: some View {
+        HStack(spacing: 10) {
+            Button {
+                settings.fontSize = max(12, settings.fontSize - 1)
+            } label: {
+                Text("小").font(.system(size: 12, weight: .medium)).frame(width: 30, height: 30)
+                    .background(Circle().fill(Color.primary.opacity(0.08)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("字号减小")
+            Slider(value: $settings.fontSize, in: 12...40, step: 1)
+                .accessibilityLabel("字号")
+                .accessibilityValue("\(Int(settings.fontSize))")
+            Button {
+                settings.fontSize = min(40, settings.fontSize + 1)
+            } label: {
+                Text("大").font(.system(size: 16, weight: .semibold)).frame(width: 30, height: 30)
+                    .background(Circle().fill(Color.primary.opacity(0.08)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("字号增大")
+            PopoverMenu(items: fontMenuItems) {
+                HStack(spacing: 3) {
+                    Text(fontTitle).lineLimit(1)
+                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                }
+                .font(.system(size: 12, weight: .medium))
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .frame(maxWidth: 104)
+                .background(Capsule().fill(Color.primary.opacity(0.08)))
+            }
+            .accessibilityLabel("字体")
+        }
+    }
+
+    private var fontMenuItems: [PopoverMenuItem] {
+        var items = ReaderFontDesign.allCases.map { design in
+            PopoverMenuItem(title: design == .system ? "系统字体" : design.name,
+                            checked: settings.customFontName == nil && settings.fontDesign == design) {
+                settings.customFontName = nil
+                settings.fontDesign = design
+            }
+        }
+        items += fonts.map { font in
+            PopoverMenuItem(title: font.displayName, checked: settings.customFontName == font.postScriptName) {
+                settings.customFontName = font.postScriptName
+            }
+        }
+        items.append(PopoverMenuItem(title: "导入字体…", icon: "plus", afterDismiss: true) {
+            DocumentPicker.shared.present(types: FontStore.fontTypes, allowsMultiple: false) { urls in
+                guard let url = urls.first, let font = try? FontStore.importFont(from: url) else { return }
+                fonts = FontStore.list()
+                settings.customFontName = font.postScriptName
+            }
+        })
+        return items
+    }
+
+    private func isSwatchSelected(_ theme: ReaderTheme, dark: Bool) -> Bool {
+        if settings.followSystemAppearance { return dark ? settings.nightTheme == theme : settings.dayTheme == theme }
+        return settings.theme == theme
+    }
+
+    private func swatchRow(dark: Bool) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: dark ? "moon" : "sun.max").font(.system(size: 14)).frame(width: 20)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(ReaderThemeLibrary.themes(dark: dark), id: \.id) { theme in
+                        let palette = settings.palette(for: theme)
+                        let selected = isSwatchSelected(theme, dark: dark)
+                        Button {
+                            UISelectionFeedbackGenerator().selectionChanged()
+                            settings.select(theme)
+                        } label: {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.background.color)
+                                if let path = palette.backgroundImagePath, let image = ReaderImageCache.image(at: path) {
+                                    Image(uiImage: image).resizable().scaledToFill()
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                }
+                                Text("文").font(.system(size: 13, weight: .medium)).foregroundStyle(palette.text.color)
+                            }
+                            .frame(width: 34, height: 34)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.15),
+                                                  lineWidth: selected ? 2 : 0.75)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(theme.name)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
+    private var pageModeRow: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "book").font(.system(size: 14)).frame(width: 20)
+            HStack(spacing: 2) {
+                ForEach(PageTurnStyle.allCases) { style in
+                    let selected = settings.pageTurn == style
+                    Button {
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        settings.pageTurn = style
+                    } label: {
+                        Text(style.name)
+                            .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                            .foregroundStyle(selected ? Color.white : Color.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .frame(maxWidth: .infinity, minHeight: 30)
+                            .background { if selected { Capsule().fill(Color.accentColor) } }
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            .padding(2)
+            .background(Capsule().fill(Color.primary.opacity(0.07)))
+        }
+    }
+
+    private func styleTile(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon).font(.system(size: 17)).frame(height: 22)
+                Text(title).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, minHeight: 54)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.06)))
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+    }
+
+    private var spacingPage: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ZStack {
+                Text("间距设置").font(.system(size: 15, weight: .semibold))
+                HStack {
+                    Button { showsSpacing = false } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(width: 32, height: 32)
+                            .background(Circle().fill(Color.primary.opacity(0.08)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("返回")
+                    Spacer()
+                    Button("恢复") {
+                        settings.lineSpacing = 9
+                        settings.paragraphSpacing = 10
+                        settings.letterSpacing = 0
+                        settings.margin = 24
+                        settings.verticalMargin = 8
+                    }
+                    .font(.footnote)
+                }
+            }
+            spacingSlider("行距", value: $settings.lineSpacing, range: 0...40, step: 1)
+            spacingSlider("段距", value: $settings.paragraphSpacing, range: 0...60, step: 1)
+            spacingSlider("字距", value: $settings.letterSpacing, range: 0...0.5, step: 0.01, digits: 2)
+            spacingSlider("左右边距", value: $settings.margin, range: 4...64, step: 1)
+            spacingSlider("上下边距", value: $settings.verticalMargin, range: 0...60, step: 1)
+        }
+    }
+
+    private func spacingSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, step: Double,
+                               digits: Int = 0) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(title).font(.subheadline)
+                Spacer()
+                Text(digits > 0 ? String(format: "%.\(digits)f", value.wrappedValue) : "\(Int(value.wrappedValue.rounded()))")
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Slider(value: value, in: range, step: step)
+                .accessibilityLabel(title)
+        }
     }
 
     private var chapterControls: some View {
@@ -548,6 +950,13 @@ struct TOCView: View {
                 .onChange(of: tab) {
                     isSelecting = false
                     selection.removeAll()
+                }
+                .onAppear {
+                    // 从书籍卡片的「书签列表」「笔记高亮」打开时直接停在对应分页
+                    if vm.tocTab != 0 {
+                        tab = vm.tocTab
+                        vm.tocTab = 0
+                    }
                 }
                 switch tab {
                 case 1: bookmarkList
@@ -683,7 +1092,7 @@ struct TOCView: View {
     private var bookmarkList: some View {
         List {
             if bookmarks.isEmpty {
-                emptyRow("没有书签", detail: "在想记住的那一页向下拉，或点一下右上角的书签按钮。")
+                emptyRow("没有书签", detail: "在想记住的那一页向下拉，或点右上角封面，在书籍卡片里点「加书签」。")
             }
             ForEach(bookmarkGroups, id: \.chapter) { group in
                 Section {
