@@ -495,6 +495,24 @@ enum ReaderTitleRenderer {
     /// 图片放进标题：预览用 NSTextAttachment；阅读页用图片占位（图片先写进临时目录，按路径绘制）
     private static func imagePiece(_ image: UIImage, key: String, paragraph: NSParagraphStyle,
                                    context: ReaderTitleRenderContext, baselineOffset: CGFloat = 0) -> NSAttributedString {
+        if context.forEngine, !context.vertical {
+            // 横排：用普通的空格字符占位（字号定高度、字距补足宽度），不用 run delegate。
+            // 真机上标题里出现 run delegate 和 2pt 小字号时，后面正文的段落会被当成一段排（缩进、段距丢失，短行被拉开）。
+            let path = TitleImageFiles.path(for: image, key: key)
+            let size = image.size
+            let fontSize = max(8, min(size.height / 1.15, 120))
+            let font = UIFont.systemFont(ofSize: fontSize)
+            let advance = ("\u{2007}" as NSString).size(withAttributes: [.font: font]).width
+            return NSAttributedString(string: "\u{2007}", attributes: [
+                .readerImagePath: path,
+                .readerImageFitSize: NSValue(cgSize: size),
+                .paragraphStyle: paragraph,
+                .font: font,
+                .kern: max(0, size.width - advance),
+                .foregroundColor: UIColor.clear,
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): UIColor.clear.cgColor,
+            ])
+        }
         if context.forEngine {
             let path = TitleImageFiles.path(for: image, key: key)
             var attrs: [NSAttributedString.Key: Any] = [
@@ -550,7 +568,7 @@ enum ReaderTitleRenderer {
                 ]
                 if element.underline {
                     attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
-                    attributes[.underlineColor] = ink
+                    attributes[.underlineColor] = context.forEngine ? ink.cgColor as Any : ink
                 }
                 if element.strokeWidth > 0 {
                     let stroke = UIColor(readerHex: element.strokeHex) ?? .black
@@ -572,7 +590,10 @@ enum ReaderTitleRenderer {
                 output.append(NSAttributedString(string: "\n", attributes: attributes))
             } else if let image = attachmentImage(element, color: ink) {
                 output.append(imagePiece(image, key: imageKey(element, ink: ink), paragraph: paragraph, context: context))
-                output.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: paragraph, .font: UIFont.systemFont(ofSize: 2)]))
+                // 换行用和占位同样的字号（不用 2pt 小字号）
+                let breakSize = context.forEngine && !context.vertical ? max(8, min(image.size.height / 1.15, 120)) : 2
+                output.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: paragraph,
+                                                                             .font: UIFont.systemFont(ofSize: breakSize)]))
             }
         }
         return output

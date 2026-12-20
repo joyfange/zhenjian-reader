@@ -292,7 +292,14 @@ final class CoreTextPageView: UIView {
                 guard path != nil || ruleColor != nil else { continue }
                 let rect = runRect(run, line: line, origin: origins[index])
                 if let path, let image = ReaderImageCache.image(at: path)?.cgImage {
-                    context.draw(image, in: rect)
+                    if let fit = (attributes[NSAttributedString.Key.readerImageFitSize.rawValue] as? NSValue)?.cgSizeValue {
+                        // 标题装饰：占位是普通字符，按记下的尺寸画在占位中间
+                        let target = CGRect(x: rect.midX - fit.width / 2, y: rect.midY - fit.height / 2,
+                                            width: fit.width, height: fit.height)
+                        context.draw(image, in: target.integral.width > 0 ? target : rect)
+                    } else {
+                        context.draw(image, in: rect)
+                    }
                 } else if let ruleColor {
                     let dash = (attributes[dashKey] as? NSNumber)?.intValue ?? 0
                     context.saveGState()

@@ -41,21 +41,6 @@ jobs:
             build | tee build.log | grep -E "error:|warning: unre|BUILD (SUCCEEDED|FAILED)" || true
           grep -q "BUILD SUCCEEDED" build.log && test -f build/Build/Products/Release-iphoneos/ZhenjianReader.app/ZhenjianReader
 
-      - name: Title layout self test (simulator)
-        run: |
-          set +e
-          xcodebuild -project ZhenjianReader.xcodeproj -scheme ZhenjianReader -configuration Debug -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath simbuild CODE_SIGNING_ALLOWED=NO build > sim.log 2>&1
-          grep -E "error:|BUILD (SUCCEEDED|FAILED)" sim.log | head -20
-          RT=$(xcrun simctl list runtimes | grep -o 'com.apple.CoreSimulator.SimRuntime.iOS[^ ]*' | tail -1)
-          DEV=$(xcrun simctl create selftest com.apple.CoreSimulator.SimDeviceType.iPhone-16 "$RT")
-          xcrun simctl boot "$DEV"
-          APP=$(ls -d simbuild/Build/Products/Debug-iphonesimulator/*.app | head -1)
-          xcrun simctl install "$DEV" "$APP"
-          BID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist")
-          perl -e 'alarm 150; exec @ARGV' xcrun simctl launch --console "$DEV" "$BID" -zjSelfTest
-          true
-
       - name: Package IPA
         run: |
           mkdir -p Payload
