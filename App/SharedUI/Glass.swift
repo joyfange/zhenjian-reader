@@ -63,7 +63,7 @@ struct GlassGroup<Content: View>: View {
     }
 }
 
-/// 列表行的玻璃底（参照 legado 的独立玻璃行）：每行一块和卡片同款的主题玻璃，四周留一点空隙，
+/// 列表行的玻璃底（参照 主流阅读软件 的独立玻璃行）：每行一块和卡片同款的主题玻璃，四周留一点空隙，
 /// 不再用系统不透明的白色行，也不用会被背景染色的材质
 struct GlassListRowBackground: View {
     var body: some View {
@@ -84,7 +84,7 @@ extension View {
 
 
 extension View {
-    /// 阅读页弹出的页面：参照 legado 半屏弹出（可上拉到全屏），带拖动条
+    /// 阅读页弹出的页面：参照 主流阅读软件 半屏弹出（可上拉到全屏），带拖动条
     func readerHalfSheet() -> some View {
         self
             .presentationDetents([.medium, .large])

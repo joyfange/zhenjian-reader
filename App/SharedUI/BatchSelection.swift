@@ -130,7 +130,7 @@ struct BatchSelectionBar<ID: Hashable>: View {
     }
 }
 
-/// 单选标记（参照 Yuedu）：选中是强调色实心圆勾，未选是空心圆
+/// 单选标记：选中是强调色实心圆勾，未选是空心圆
 struct RadioMark: View {
     let selected: Bool
 

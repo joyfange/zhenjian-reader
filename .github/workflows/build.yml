@@ -20,6 +20,9 @@ jobs:
           if [ -n "$XC" ]; then sudo xcode-select -s "$XC"; fi
           xcodebuild -version
 
+      - name: CoreText probe
+        run: swift Tools/ctprobe.swift || true
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
