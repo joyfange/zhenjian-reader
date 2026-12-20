@@ -637,9 +637,11 @@ final class ScrollPager: ReaderPagerController, UITableViewDataSource, UITableVi
         let content = vm.content(for: position)
         let color = vm.style.palette.textColor
         let tips = vm.geometry.tips
-        header.configure(position: .header, config: tips, values: content.tips, textColor: color)
-        footer.configure(position: .footer, config: tips, values: content.tips, textColor: color)
-        // 滚动时一屏可能跨两页，「章节首页不显示页眉」只在翻页模式里生效
+        // 滚动时一屏可能跨两页，章节首页的单独设置只在翻页模式里生效
+        header.configure(position: .header, bar: tips.header, config: tips, values: content.tips, textColor: color)
+        footer.configure(position: .footer, bar: tips.footer, config: tips, values: content.tips, textColor: color)
+        header.isHidden = !vm.geometry.showHeader
+        footer.isHidden = !vm.geometry.showFooter
     }
 
     override func hitPage(at point: CGPoint) -> (content: PageContent, textView: CoreTextPageView)? {
@@ -852,15 +854,16 @@ final class PageContentViewController: UIViewController {
         }
 
         let tips = geometry.tips
-        if geometry.showHeader, !(tips.hideHeaderOnChapterStart && content.tips.isChapterStart) {
+        let bars = tips.bars(chapterStart: content.tips.isChapterStart)
+        if geometry.showHeader, let bar = bars.header, !bar.isEmpty || tips.headerLine {
             let header = ReaderTipBarView(frame: geometry.headerFrame)
-            header.configure(position: .header, config: tips, values: content.tips, textColor: palette.textColor)
+            header.configure(position: .header, bar: bar, config: tips, values: content.tips, textColor: palette.textColor)
             view.addSubview(header)
         }
 
         if geometry.showFooter {
             let footer = ReaderTipBarView(frame: geometry.footerFrame)
-            footer.configure(position: .footer, config: tips, values: content.tips, textColor: palette.textColor)
+            footer.configure(position: .footer, bar: bars.footer, config: tips, values: content.tips, textColor: palette.textColor)
             view.addSubview(footer)
         }
     }

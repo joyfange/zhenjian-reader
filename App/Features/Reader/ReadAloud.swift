@@ -1104,6 +1104,7 @@ extension UIColor {
 /// 从底部浮起的圆角玻璃卡片：封面、章节名、「书名 · 段落 x / y」、完成；段落进度条；上一章 / 播放 / 下一章；
 /// 语速档位与微调；定时停止、语音、对白配音、高亮与屏幕、更多朗读设置（后三项在卡片内滑入二级页）。
 struct ReadAloudPanel: View {
+    @Environment(\.appTheme) private var panelTheme
     @ObservedObject var vm: ReaderViewModel
     @ObservedObject var speech: ReadAloudController
     let onClose: () -> Void
@@ -1222,9 +1223,10 @@ struct ReadAloudPanel: View {
             } label: {
                 Image(systemName: speech.state == .playing ? "pause.fill" : "play.fill")
                     .font(.system(size: 24, weight: .bold))
-                    .foregroundStyle(Color(uiColor: .systemBackground))
+                    .foregroundStyle(panelTheme.isStandard ? Color(uiColor: .systemBackground) : .white)
                     .frame(width: 64, height: 64)
-                    .background(Circle().fill(Color.primary))
+                    // 外观主题下跟随强调色（经典主题保持原样）
+                    .background(Circle().fill(panelTheme.isStandard ? Color.primary : Color.accentColor))
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -1560,6 +1562,7 @@ struct ReadAloudScrubBar: View {
     let enabled: Bool
     let onSeek: (Double) -> Void
     @State private var scrub: Double?
+    @Environment(\.appTheme) private var appTheme
 
     private var fraction: Double {
         if let scrub { return scrub }
@@ -1573,7 +1576,8 @@ struct ReadAloudScrubBar: View {
                 let travel = max(proxy.size.width - knob, 1)
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.primary.opacity(0.12)).frame(height: 6)
-                    Capsule().fill(Color.primary).frame(width: knob / 2 + travel * fraction, height: 6)
+                    Capsule().fill(appTheme.isStandard ? Color.primary : Color.accentColor)
+                        .frame(width: knob / 2 + travel * fraction, height: 6)
                     Capsule()
                         .fill(Color.white)
                         .frame(width: knob, height: 24)

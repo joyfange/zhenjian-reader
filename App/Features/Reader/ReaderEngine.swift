@@ -12,12 +12,16 @@ struct PageGeometry: Equatable {
     /// 页眉页脚的内容与样式
     var tips = ReaderTipConfig.standard
 
-    static let headerHeight: CGFloat = 26
-    static let footerHeight: CGFloat = 24
+    /// 页眉 / 页脚占的高度：文字一行 + 上下留白（默认 26 / 24），再加上「离屏幕边」的距离
+    private var headerBand: CGFloat { tips.lineHeight + 10 }
+    private var footerBand: CGFloat { tips.lineHeight + 8 }
+    private var sideInset: CGFloat { CGFloat(min(max(tips.sideInset, 0), 40)) }
 
     var textFrame: CGRect {
-        let top = max(insets.top, 20) + verticalMargin + (showHeader ? PageGeometry.headerHeight : 0)
-        let bottom = max(insets.bottom, 12) + verticalMargin + (showFooter ? PageGeometry.footerHeight : 0)
+        let top = max(insets.top, 20) + verticalMargin
+            + (showHeader ? headerBand + CGFloat(min(max(tips.headerEdge, 0), 40)) : 0)
+        let bottom = max(insets.bottom, 12) + verticalMargin
+            + (showFooter ? footerBand + CGFloat(min(max(tips.footerEdge, 0), 40)) : 0)
         let left = insets.left + margin
         let right = insets.right + margin
         return CGRect(x: left, y: top,
@@ -28,13 +32,15 @@ struct PageGeometry: Equatable {
     /// 页眉文字所在的区域（正文上方）
     var headerFrame: CGRect {
         let text = textFrame
-        return CGRect(x: text.minX, y: text.minY - PageGeometry.headerHeight + 2, width: text.width, height: 16)
+        return CGRect(x: text.minX + sideInset, y: text.minY - headerBand + 2,
+                      width: max(text.width - sideInset * 2, 10), height: tips.lineHeight)
     }
 
     /// 页脚文字所在的区域（正文下方）
     var footerFrame: CGRect {
         let text = textFrame
-        return CGRect(x: text.minX, y: text.maxY + 8, width: text.width, height: 16)
+        return CGRect(x: text.minX + sideInset, y: text.maxY + 8,
+                      width: max(text.width - sideInset * 2, 10), height: tips.lineHeight)
     }
 }
 

@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
+import JavaScriptCore
 
 // MARK: - 规则
 
@@ -22,8 +23,12 @@ struct ReplaceRule: Codable, Identifiable, Hashable {
     var scopeContent = true
     var isEnabled = true
     var order = 0
+    /// 一条规则处理一章最多用的时间（毫秒），超时这一章跳过这条规则（legado 的 timeoutMillisecond，默认 3000）
+    var timeoutMillisecond = 3000
 
     var displayName: String { name.isEmpty ? pattern : name }
+    /// 替换为 @js: 开头：每处匹配交给脚本处理，脚本里 result 是匹配到的文字，返回值替换它（与 legado 相同）
+    var isScriptReplacement: Bool { replacement.hasPrefix("@js:") }
 
     /// 规则是否能用：正则要能编译
     var validationError: String? {
@@ -46,6 +51,32 @@ struct ReplaceRule: Codable, Identifiable, Hashable {
     }
 }
 
+extension ReplaceRule {
+    private enum CodingKeys: String, CodingKey {
+        case id, name, group, pattern, replacement, isRegex, scope, excludeScope, scopeTitle, scopeContent, isEnabled, order
+        case timeoutMillisecond
+    }
+
+    /// 缺少的字段用默认值：旧版本保存的规则（没有超时字段）照常读出
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        group = try c.decodeIfPresent(String.self, forKey: .group) ?? ""
+        pattern = try c.decodeIfPresent(String.self, forKey: .pattern) ?? ""
+        replacement = try c.decodeIfPresent(String.self, forKey: .replacement) ?? ""
+        isRegex = try c.decodeIfPresent(Bool.self, forKey: .isRegex) ?? true
+        scope = try c.decodeIfPresent(String.self, forKey: .scope) ?? ""
+        excludeScope = try c.decodeIfPresent(String.self, forKey: .excludeScope) ?? ""
+        scopeTitle = try c.decodeIfPresent(Bool.self, forKey: .scopeTitle) ?? false
+        scopeContent = try c.decodeIfPresent(Bool.self, forKey: .scopeContent) ?? true
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        order = try c.decodeIfPresent(Int.self, forKey: .order) ?? 0
+        timeoutMillisecond = try c.decodeIfPresent(Int.self, forKey: .timeoutMillisecond) ?? 3000
+    }
+}
+
 // MARK: - 编译好的处理器
 
 /// 一本书当前要用的文字处理：替换净化 + 繁简转换。排版、章节名、全文搜索都走它，保证三处一致。
@@ -56,6 +87,9 @@ struct TextProcessor: @unchecked Sendable {
         let replacement: String
         let title: Bool
         let content: Bool
+        /// @js: 后面的脚本；nil 表示普通替换
+        let script: String?
+        let timeout: TimeInterval
     }
 
     private let rules: [Compiled]
@@ -76,7 +110,9 @@ struct TextProcessor: @unchecked Sendable {
             .map { rule in
                 Compiled(regex: rule.isRegex ? try? NSRegularExpression(pattern: rule.pattern, options: [.anchorsMatchLines]) : nil,
                          pattern: rule.pattern, replacement: rule.replacement,
-                         title: rule.scopeTitle, content: rule.scopeContent)
+                         title: rule.scopeTitle, content: rule.scopeContent,
+                         script: rule.isScriptReplacement ? String(rule.replacement.dropFirst(4)) : nil,
+                         timeout: TimeInterval(min(max(rule.timeoutMillisecond, 100), 60_000)) / 1000)
             }
     }
 
@@ -104,37 +140,88 @@ struct TextProcessor: @unchecked Sendable {
 
     private static func replace(_ text: String, _ rule: Compiled) -> String {
         guard !text.isEmpty else { return text }
-        if let regex = rule.regex {
-            return regex.stringByReplacingMatches(in: text, options: [], range: NSRange(location: 0, length: (text as NSString).length),
-                                                  withTemplate: rule.replacement)
+        if rule.regex == nil, rule.script == nil {
+            return text.replacingOccurrences(of: rule.pattern, with: rule.replacement)
         }
-        return text.replacingOccurrences(of: rule.pattern, with: rule.replacement)
+        guard let matches = edits(in: text, rule) else { return text }
+        guard !matches.isEmpty else { return text }
+        let result = NSMutableString(string: text)
+        for (range, value) in matches.reversed() { result.replaceCharacters(in: range, with: value) }
+        return result as String
+    }
+
+    /// 每处匹配要换成的文字。超时（legado：timeoutMillisecond）返回 nil，这一章跳过这条规则
+    private static func edits(in text: String, _ rule: Compiled) -> [(NSRange, String)]? {
+        let string = text as NSString
+        let deadline = Date().addingTimeInterval(rule.timeout)
+        var timedOut = false
+        var ranges: [(NSRange, String)] = []
+        let script = rule.script.map { ReplaceScript($0) }
+        if let regex = rule.regex {
+            regex.enumerateMatches(in: text, options: [.reportProgress], range: NSRange(location: 0, length: string.length)) { match, _, stop in
+                if Date() > deadline {
+                    timedOut = true
+                    stop.pointee = true
+                    return
+                }
+                guard let match else { return }
+                let value: String
+                if let script {
+                    value = script.run(string.substring(with: match.range))
+                } else {
+                    value = regex.replacementString(for: match, in: text, offset: 0, template: rule.replacement)
+                }
+                ranges.append((match.range, value))
+            }
+        } else {
+            var searchRange = NSRange(location: 0, length: string.length)
+            while searchRange.length > 0 {
+                if Date() > deadline {
+                    timedOut = true
+                    break
+                }
+                let range = string.range(of: rule.pattern, options: [], range: searchRange)
+                if range.location == NSNotFound || range.length == 0 { break }
+                ranges.append((range, script?.run(string.substring(with: range)) ?? rule.replacement))
+                searchRange = NSRange(location: NSMaxRange(range), length: string.length - NSMaxRange(range))
+            }
+        }
+        return timedOut ? nil : ranges
     }
 
     private static func replace(_ text: NSMutableAttributedString, _ rule: Compiled) {
         let string = text.string as NSString
         guard string.length > 0 else { return }
-        let matches: [(NSRange, String)]
-        if let regex = rule.regex {
-            matches = regex.matches(in: text.string, options: [], range: NSRange(location: 0, length: string.length)).map {
-                ($0.range, regex.replacementString(for: $0, in: text.string, offset: 0, template: rule.replacement))
-            }
-        } else {
-            var found: [(NSRange, String)] = []
-            var searchRange = NSRange(location: 0, length: string.length)
-            while searchRange.length > 0 {
-                let range = string.range(of: rule.pattern, options: [], range: searchRange)
-                if range.location == NSNotFound || range.length == 0 { break }
-                found.append((range, rule.replacement))
-                searchRange = NSRange(location: NSMaxRange(range), length: string.length - NSMaxRange(range))
-            }
-            matches = found
-        }
+        guard let matches = edits(in: text.string, rule) else { return }
         // 从后往前替换，前面的位置不受影响；含图片的片段不动
         for (range, value) in matches.reversed() where range.length > 0 {
             if string.range(of: "\u{FFFC}", options: [], range: range).location != NSNotFound { continue }
             text.replaceCharacters(in: range, with: value)
         }
+    }
+}
+
+
+/// @js: 替换脚本（与 legado 一致）：脚本里 result 是匹配到的文字，脚本最后一个表达式的值替换它。
+/// 出错时保留原文，不影响阅读。
+final class ReplaceScript {
+    private let source: String
+    private let context: JSContext?
+    private var failed = false
+
+    init(_ source: String) {
+        self.source = source
+        context = JSContext()
+        context?.exceptionHandler = { [weak self] _, _ in self?.failed = true }
+    }
+
+    func run(_ matched: String) -> String {
+        guard let context else { return matched }
+        failed = false
+        context.setObject(matched, forKeyedSubscript: "result" as NSString)
+        let value = context.evaluateScript(source)
+        guard !failed, let value, !value.isUndefined, !value.isNull else { return failed ? matched : "" }
+        return value.toString() ?? matched
     }
 }
 
@@ -307,7 +394,7 @@ final class ReplaceRuleStore: ObservableObject {
         ["id": Int(Date().timeIntervalSince1970 * 1000) + index, "name": rule.name, "group": rule.group,
          "pattern": rule.pattern, "replacement": rule.replacement, "isRegex": rule.isRegex,
          "scope": rule.scope, "excludeScope": rule.excludeScope, "scopeTitle": rule.scopeTitle,
-         "scopeContent": rule.scopeContent, "isEnabled": rule.isEnabled, "order": rule.order, "timeoutMillisecond": 3000]
+         "scopeContent": rule.scopeContent, "isEnabled": rule.isEnabled, "order": rule.order, "timeoutMillisecond": rule.timeoutMillisecond]
     }
 
     func jsonText(_ id: UUID) -> String? {
@@ -338,6 +425,7 @@ final class ReplaceRuleStore: ObservableObject {
         rule.scopeTitle = bool(item["scopeTitle"]) ?? false
         rule.scopeContent = bool(item["scopeContent"]) ?? true
         rule.isEnabled = bool(item["isEnabled"]) ?? true
+        if let timeout = (item["timeoutMillisecond"] as? NSNumber)?.intValue, timeout > 0 { rule.timeoutMillisecond = timeout }
         return rule
     }
 
@@ -809,7 +897,7 @@ struct ReplaceRuleEditor: View {
                 } header: {
                     Text("匹配与替换")
                 } footer: {
-                    Text("正则替换可以用 $1、$2 引用分组；不用正则时按文字原样匹配。")
+                    Text("正则替换可以用 $1、$2 引用分组；不用正则时按文字原样匹配。替换为以 @js: 开头时按脚本处理：result 是匹配到的文字，脚本的返回值替换它，例如 @js:result.replace(/\\s+/g, \"\")。")
                 }
                 Section {
                     Toggle("作用于正文", isOn: $rule.scopeContent)
@@ -820,6 +908,28 @@ struct ReplaceRuleEditor: View {
                     Text("作用范围")
                 } footer: {
                     Text("书名包含所填文字即算命中，留空表示所有书。规则按列表顺序依次执行。")
+                }
+                Section {
+                    HStack {
+                        Text("排序编号")
+                        Spacer()
+                        TextField("0", value: $rule.order, format: .number)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(maxWidth: 120)
+                    }
+                    HStack {
+                        Text("超时（毫秒）")
+                        Spacer()
+                        TextField("3000", value: $rule.timeoutMillisecond, format: .number)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(maxWidth: 120)
+                    }
+                } header: {
+                    Text("执行")
+                } footer: {
+                    Text("编号小的先执行，也可以在列表里拖动排序。一条规则处理一章超过设定时间就跳过，避免写错的正则卡住阅读，范围 100 - 60000。")
                 }
                 Section {
                     TextField("书名（用来判断作用范围，可不填）", text: $testBook)

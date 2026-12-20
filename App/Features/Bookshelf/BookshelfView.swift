@@ -140,32 +140,40 @@ struct BookshelfView: View {
                         Button("完成") { endSelecting() }.fontWeight(.semibold)
                     }
                 } else {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.2)) { gridMode.toggle() }
-                        } label: {
-                            Image(systemName: gridMode ? "list.bullet" : "square.grid.2x2")
-                        }
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Menu {
-                            Picker("排序", selection: $sortRaw) {
-                                ForEach(ShelfSort.allCases) { Text($0.name).tag($0.rawValue) }
-                            }
-                            Button { showGroups = true } label: { Label("管理分组", systemImage: "folder") }
-                            Button {
-                                withAnimation { selecting = true }
-                            } label: { Label("批量管理", systemImage: "checkmark.circle") }
-                        } label: {
-                            Image(systemName: "arrow.up.arrow.down")
-                        }
-                    }
+                    // 参考 legado / Yuedu：导入单独一个 +，布局、排序、分组、批量管理收进一个「更多」菜单
                     ToolbarItem(placement: .topBarTrailing) {
                         Button {
                             presentImporter()
                         } label: {
                             Image(systemName: "plus")
                         }
+                        .accessibilityLabel("导入书籍")
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            Section("布局") {
+                                Picker("布局", selection: Binding(get: { gridMode }, set: { value in
+                                    withAnimation(.easeInOut(duration: 0.2)) { gridMode = value }
+                                })) {
+                                    Label("网格", systemImage: "square.grid.2x2").tag(true)
+                                    Label("列表", systemImage: "list.bullet").tag(false)
+                                }
+                            }
+                            Section("排序") {
+                                Picker("排序", selection: $sortRaw) {
+                                    ForEach(ShelfSort.allCases) { Text($0.name).tag($0.rawValue) }
+                                }
+                            }
+                            Section {
+                                Button { showGroups = true } label: { Label("管理分组", systemImage: "folder") }
+                                Button {
+                                    withAnimation { selecting = true }
+                                } label: { Label("批量管理", systemImage: "checkmark.circle") }
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis")
+                        }
+                        .accessibilityLabel("更多")
                     }
                 }
             }
@@ -387,9 +395,10 @@ struct BookshelfView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 9)
-            .foregroundStyle(selected ? Color(uiColor: .systemBackground) : Color.primary)
+            .foregroundStyle(selected ? (appTheme.isStandard ? Color(uiColor: .systemBackground) : .white) : Color.primary)
             .background {
-                if selected { Capsule().fill(Color.primary) }
+                // 外观主题下选中项用主题强调色（经典主题保持原样）
+                if selected { Capsule().fill(appTheme.isStandard ? Color.primary : Color.accentColor) }
             }
             .contentShape(Capsule())
         }
@@ -657,44 +666,56 @@ struct BookListCard: View {
     }
 }
 
-/// 书架顶部的「继续阅读」卡片
+/// 书架顶部的「继续阅读」卡片：小封面 + 书名 / 章节 / 细进度条 + 圆形继续按钮
 struct ContinueReadingCard: View {
     let book: Book
     let action: () -> Void
+    @Environment(\.appTheme) private var appTheme
+
+    private var progress: Double { min(max(book.progress, 0), 1) }
+    private var tint: Color { appTheme.isStandard ? .primary : .accentColor }
 
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
-                .frame(width: 52, height: 72)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(book.title).font(.themed(.headline)).lineLimit(1)
+                .frame(width: 40, height: 56)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(book.title).font(.themed(.subheadline).weight(.semibold)).lineLimit(1)
                 Text(book.currentChapterTitle.isEmpty ? "第 \(book.chapterIndex + 1) 章" : book.currentChapterTitle)
-                    .font(.themed(.subheadline))
+                    .font(.themed(.caption))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 HStack(spacing: 8) {
-                    ProgressView(value: min(max(book.progress, 0), 1))
-                        .tint(.primary)
-                    Text(String(format: "%.0f%%", book.progress * 100))
-                        .font(.themed(.caption).monospacedDigit())
+                    GeometryReader { proxy in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.primary.opacity(0.1))
+                            Capsule().fill(tint).frame(width: max(proxy.size.width * progress, progress > 0 ? 3 : 0))
+                        }
+                    }
+                    .frame(height: 3)
+                    Text(String(format: "%.0f%%", progress * 100))
+                        .font(.themed(.caption2).monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
+                .padding(.top, 2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Button(action: action) {
-                HStack(spacing: 4) {
-                    Text("继续")
-                    Image(systemName: "arrow.right")
-                }
-                .font(.themed(.subheadline).weight(.semibold))
-                .padding(.horizontal, 4)
+                Image(systemName: "play.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(appTheme.isStandard ? Color(uiColor: .systemBackground) : .white)
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(tint))
+                    .contentShape(Circle())
             }
-            .glassProminentButtonStyle()
+            .buttonStyle(.plain)
+            .accessibilityLabel("继续阅读")
         }
-        .padding(14)
-        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .onTapGesture(perform: action)
-        .glassPanel(in: RoundedRectangle(cornerRadius: 22, style: .continuous), interactive: true)
+        .glassPanel(in: RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true)
     }
 }
 

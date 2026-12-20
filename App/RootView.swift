@@ -241,7 +241,8 @@ struct RootView: View {
            let image = ThemeAssetStore.shared.image(for: id) {
             return Image(uiImage: TabIconRenderer.fit(image, side: size))
         }
-        return Image(uiImage: TabIconRenderer.symbol(item.symbol, size: size))
+        // 系统图标画成模板图：选中 / 未选中都跟随主题强调色和文字色（不加 renderingMode 时 SwiftUI 会按原色画成黑色）
+        return Image(uiImage: TabIconRenderer.symbol(item.symbol, size: size)).renderingMode(.template)
     }
 
     /// 迷你播放条放在标签栏上方

@@ -1,22 +1,24 @@
 import SwiftUI
 import UIKit
 
-// MARK: - 页眉页脚（legado + Yuedu）
+// MARK: - 页眉页脚（legado + legado-ri + Yuedu 合并）
 //
-// legado：页眉、页脚各分左 / 中 / 右三格，每格可选章节名、书名、时间、电量、页码、进度等，或不显示；
-//         可以分别显示 / 隐藏页眉页脚、显示分隔线。
-// legado-ri / Yuedu：更多内容（章节名简短、章节序号、日期、星期、电量图标、本次阅读时长、自定义文字），
-//         章首页不显示页眉，字号与颜色深浅可调，预设方案一键套用。
-// 另外：页脚细进度条、设置页实时预览。
+// legado：页眉 / 页脚各左中右三格，每格一种内容；分隔线；页眉页脚边距；文字颜色。
+// legado-ri：章节首页与正文页分别设置；时间（含秒）、自定义日期格式、电量图标（含 / 不含数字）、
+//            进度条、阅读时长、剩余时间、自定义文本；组件可用正文字体。
+// Yuedu：一格可以放多项、用分隔点隔开；字号 8–16、字重、颜色（跟随正文 / 自定义）、不透明度；
+//        页眉页脚到屏幕边的距离、左右边距；章节首页不显示页眉；预设导入导出。
+// 没有搬：legado-ri 的「自由拖动摆放」——Yuedu 已经改回「格子」，因为自由摆放的组件会压到正文上，
+//        滚动翻页时也没法留出位置；「状态栏显示时隐藏页眉」——本应用阅读时状态栏一直隐藏。
 
 enum ReaderTipKind: String, Codable, CaseIterable, Identifiable {
     case none
     case chapterTitle, chapterShort, bookName
-    case time, date, weekday, dateTime
-    case battery, batteryIcon, timeBattery
-    case page, pageText, chapterProgress, totalProgress, pageProgress
+    case time, time12, timeSeconds, date, customDate, weekday, dateTime
+    case battery, batteryIcon, batteryIconOnly, timeBattery
+    case page, pageText, chapterProgress, totalProgress, pageProgress, progressBar
     case chapterIndex, chapterIndexShort
-    case readingTime
+    case readingTime, remainingTime
     case customText
 
     var id: String { rawValue }
@@ -27,107 +29,245 @@ enum ReaderTipKind: String, Codable, CaseIterable, Identifiable {
         case .chapterTitle: return "章节名"
         case .chapterShort: return "章节名（简短）"
         case .bookName: return "书名"
-        case .time: return "时间"
+        case .time: return "时间（24 小时）"
+        case .time12: return "时间（12 小时）"
+        case .timeSeconds: return "时间（含秒）"
         case .date: return "日期"
+        case .customDate: return "自定义日期格式"
         case .weekday: return "星期"
         case .dateTime: return "日期 + 时间"
-        case .battery: return "电量"
-        case .batteryIcon: return "电量图标"
+        case .battery: return "电量（数字）"
+        case .batteryIcon: return "电量图标 + 数字"
+        case .batteryIconOnly: return "电量图标"
         case .timeBattery: return "时间 + 电量"
         case .page: return "页码（3/20）"
         case .pageText: return "页码（第 3 页/共 20 页）"
         case .chapterProgress: return "本章进度"
         case .totalProgress: return "全书进度"
         case .pageProgress: return "页码 + 全书进度"
+        case .progressBar: return "进度条"
         case .chapterIndex: return "章节（第 5 章/共 100 章）"
         case .chapterIndexShort: return "章节（5/100）"
         case .readingTime: return "本次阅读时长"
+        case .remainingTime: return "本章剩余时间"
         case .customText: return "自定义文字"
+        }
+    }
+
+    /// 选择内容页的分组（顺序同 legado-ri）
+    static let groups: [(String, [ReaderTipKind])] = [
+        ("基础", [.chapterTitle, .chapterShort, .bookName]),
+        ("进度", [.page, .pageText, .chapterProgress, .totalProgress, .pageProgress, .progressBar]),
+        ("章节", [.chapterIndex, .chapterIndexShort]),
+        ("时间", [.time, .time12, .timeSeconds, .date, .customDate, .weekday, .dateTime]),
+        ("电量", [.battery, .batteryIcon, .batteryIconOnly, .timeBattery]),
+        ("统计", [.readingTime, .remainingTime]),
+        ("其他", [.customText])
+    ]
+}
+
+/// 一格里的内容：可以多项，按顺序并排
+typealias ReaderTipSlot = [ReaderTipKind]
+
+struct ReaderTipBar: Codable, Equatable {
+    var left: ReaderTipSlot
+    var center: ReaderTipSlot
+    var right: ReaderTipSlot
+
+    init(left: ReaderTipSlot, center: ReaderTipSlot, right: ReaderTipSlot) {
+        self.left = left
+        self.center = center
+        self.right = right
+    }
+
+    private enum CodingKeys: String, CodingKey { case left, center, right }
+
+    /// 兼容 v0.26：那时每格只有一项
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func slot(_ key: CodingKeys) -> ReaderTipSlot {
+            if let many = try? c.decode([ReaderTipKind].self, forKey: key) { return many.filter { $0 != .none } }
+            if let one = try? c.decode(ReaderTipKind.self, forKey: key) { return one == .none ? [] : [one] }
+            return []
+        }
+        left = slot(.left)
+        center = slot(.center)
+        right = slot(.right)
+    }
+
+    var isEmpty: Bool { left.isEmpty && center.isEmpty && right.isEmpty }
+    var allKinds: [ReaderTipKind] { left + center + right }
+}
+
+enum ReaderTipSeparator: String, Codable, CaseIterable, Identifiable {
+    case dot, bar, space
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .dot: return "圆点 ·"
+        case .bar: return "竖线 |"
+        case .space: return "空格"
+        }
+    }
+    var text: String {
+        switch self {
+        case .dot: return "  ·  "
+        case .bar: return "  |  "
+        case .space: return "   "
         }
     }
 }
 
-struct ReaderTipBar: Codable, Equatable {
-    var left: ReaderTipKind
-    var center: ReaderTipKind
-    var right: ReaderTipKind
+enum ReaderTipWeight: String, Codable, CaseIterable, Identifiable {
+    case light, regular, medium, semibold, bold
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .light: return "细"
+        case .regular: return "常规"
+        case .medium: return "中等"
+        case .semibold: return "半粗"
+        case .bold: return "粗"
+        }
+    }
+    var uiWeight: UIFont.Weight {
+        switch self {
+        case .light: return .light
+        case .regular: return .regular
+        case .medium: return .medium
+        case .semibold: return .semibold
+        case .bold: return .bold
+        }
+    }
 }
 
 struct ReaderTipConfig: Codable, Equatable {
-    var header = ReaderTipBar(left: .chapterTitle, center: .none, right: .none)
-    var footer = ReaderTipBar(left: .timeBattery, center: .none, right: .pageProgress)
+    var header = ReaderTipBar(left: [.chapterTitle], center: [], right: [])
+    var footer = ReaderTipBar(left: [.timeBattery], center: [], right: [.pageProgress])
+    /// 章节首页单独设置（legado-ri 的「章节首页 / 正文页」、Yuedu 的 chapterOpeningFields）
+    var separateChapterStart = false
+    var startHeader = ReaderTipBar(left: [], center: [], right: [])
+    var startFooter = ReaderTipBar(left: [], center: [.page], right: [])
     /// 文字大小（pt）
     var fontSize: Double = 11.5
-    /// 颜色深浅：正文颜色的不透明度
+    var weight: ReaderTipWeight = .regular
+    /// 用阅读正文的字体
+    var followsBodyFont = false
+    /// 颜色深浅：文字颜色的不透明度
     var opacity: Double = 0.5
+    var usesCustomColor = false
+    var customColor = RGBAColor(red: 0.55, green: 0.45, blue: 0.35)
+    var separator: ReaderTipSeparator = .space
     var headerLine = false
     var footerLine = false
-    /// 章节第一页不显示页眉（标题已经在正文里）
+    /// 章节第一页不显示页眉（没有单独设置章节首页时）
     var hideHeaderOnChapterStart = false
     /// 页脚上方显示全书进度细条
     var footerProgressBar = false
+    /// 页眉离屏幕顶部、页脚离屏幕底部再多留的距离
+    var headerEdge: Double = 0
+    var footerEdge: Double = 0
+    /// 页眉页脚左右再往里收的距离
+    var sideInset: Double = 0
     var customText = ""
+    var customDateFormat = "yyyy-MM-dd"
 
     static let standard = ReaderTipConfig()
+    static let fontRange: ClosedRange<Double> = 8...16
 
     init() {}
 
-    /// 缺少的字段用默认值（以后加新选项不会让旧设置读不出来）
+    /// 缺少的字段用默认值（旧设置照常读出，以后加新选项也不会读不出来）
     init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        let fallback = ReaderTipConfig()
-        header = try container.decodeIfPresent(ReaderTipBar.self, forKey: .header) ?? fallback.header
-        footer = try container.decodeIfPresent(ReaderTipBar.self, forKey: .footer) ?? fallback.footer
-        fontSize = try container.decodeIfPresent(Double.self, forKey: .fontSize) ?? fallback.fontSize
-        opacity = try container.decodeIfPresent(Double.self, forKey: .opacity) ?? fallback.opacity
-        headerLine = try container.decodeIfPresent(Bool.self, forKey: .headerLine) ?? fallback.headerLine
-        footerLine = try container.decodeIfPresent(Bool.self, forKey: .footerLine) ?? fallback.footerLine
-        hideHeaderOnChapterStart = try container.decodeIfPresent(Bool.self, forKey: .hideHeaderOnChapterStart)
-            ?? fallback.hideHeaderOnChapterStart
-        footerProgressBar = try container.decodeIfPresent(Bool.self, forKey: .footerProgressBar) ?? fallback.footerProgressBar
-        customText = try container.decodeIfPresent(String.self, forKey: .customText) ?? fallback.customText
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = ReaderTipConfig()
+        func value<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T {
+            (try? c.decodeIfPresent(T.self, forKey: key)) ?? fallback
+        }
+        header = value(.header, d.header)
+        footer = value(.footer, d.footer)
+        separateChapterStart = value(.separateChapterStart, d.separateChapterStart)
+        startHeader = value(.startHeader, d.startHeader)
+        startFooter = value(.startFooter, d.startFooter)
+        fontSize = value(.fontSize, d.fontSize)
+        weight = value(.weight, d.weight)
+        followsBodyFont = value(.followsBodyFont, d.followsBodyFont)
+        opacity = value(.opacity, d.opacity)
+        usesCustomColor = value(.usesCustomColor, d.usesCustomColor)
+        customColor = value(.customColor, d.customColor)
+        separator = value(.separator, d.separator)
+        headerLine = value(.headerLine, d.headerLine)
+        footerLine = value(.footerLine, d.footerLine)
+        hideHeaderOnChapterStart = value(.hideHeaderOnChapterStart, d.hideHeaderOnChapterStart)
+        footerProgressBar = value(.footerProgressBar, d.footerProgressBar)
+        headerEdge = value(.headerEdge, d.headerEdge)
+        footerEdge = value(.footerEdge, d.footerEdge)
+        sideInset = value(.sideInset, d.sideInset)
+        customText = value(.customText, d.customText)
+        customDateFormat = value(.customDateFormat, d.customDateFormat)
     }
 
     struct Preset: Identifiable {
         let id: String
         let name: String
-        let apply: (inout ReaderTipConfig) -> Void
+        let header: ReaderTipBar
+        let footer: ReaderTipBar
+        var headerLine = false
+        var footerLine = false
+        var progressBar = false
     }
 
     static let presets: [Preset] = [
-        Preset(id: "classic", name: "经典") {
-            $0.header = ReaderTipBar(left: .chapterTitle, center: .none, right: .none)
-            $0.footer = ReaderTipBar(left: .timeBattery, center: .none, right: .pageProgress)
-            $0.headerLine = false
-            $0.footerLine = false
-            $0.footerProgressBar = false
-        },
-        Preset(id: "simple", name: "简洁") {
-            $0.header = ReaderTipBar(left: .none, center: .chapterShort, right: .none)
-            $0.footer = ReaderTipBar(left: .none, center: .page, right: .none)
-            $0.headerLine = false
-            $0.footerLine = false
-            $0.footerProgressBar = false
-        },
-        Preset(id: "book", name: "书本") {
-            $0.header = ReaderTipBar(left: .bookName, center: .none, right: .chapterShort)
-            $0.footer = ReaderTipBar(left: .time, center: .page, right: .batteryIcon)
-            $0.headerLine = true
-            $0.footerLine = true
-            $0.footerProgressBar = false
-        },
-        Preset(id: "detail", name: "详细") {
-            $0.header = ReaderTipBar(left: .chapterTitle, center: .none, right: .chapterIndexShort)
-            $0.footer = ReaderTipBar(left: .timeBattery, center: .readingTime, right: .pageProgress)
-            $0.headerLine = false
-            $0.footerLine = false
-            $0.footerProgressBar = true
-        }
+        Preset(id: "classic", name: "经典",
+               header: ReaderTipBar(left: [.chapterTitle], center: [], right: []),
+               footer: ReaderTipBar(left: [.timeBattery], center: [], right: [.pageProgress])),
+        Preset(id: "simple", name: "简洁",
+               header: ReaderTipBar(left: [], center: [.chapterShort], right: []),
+               footer: ReaderTipBar(left: [], center: [.page], right: [])),
+        Preset(id: "book", name: "书本",
+               header: ReaderTipBar(left: [.bookName], center: [], right: [.chapterShort]),
+               footer: ReaderTipBar(left: [.time], center: [.page], right: [.batteryIcon]),
+               headerLine: true, footerLine: true),
+        Preset(id: "detail", name: "详细",
+               header: ReaderTipBar(left: [.chapterTitle], center: [], right: [.chapterIndexShort]),
+               footer: ReaderTipBar(left: [.time, .batteryIcon], center: [.readingTime], right: [.page, .totalProgress]),
+               progressBar: true)
     ]
 
-    /// 用到了自定义文字
-    var usesCustomText: Bool {
-        [header.left, header.center, header.right, footer.left, footer.center, footer.right].contains(.customText)
+    mutating func apply(_ preset: Preset) {
+        header = preset.header
+        footer = preset.footer
+        headerLine = preset.headerLine
+        footerLine = preset.footerLine
+        footerProgressBar = preset.progressBar
+    }
+
+    /// 这一页用哪套页眉 / 页脚
+    func bars(chapterStart: Bool) -> (header: ReaderTipBar?, footer: ReaderTipBar) {
+        if chapterStart, separateChapterStart { return (startHeader, startFooter) }
+        if chapterStart, hideHeaderOnChapterStart { return (nil, footer) }
+        return (header, footer)
+    }
+
+    private var allKinds: [ReaderTipKind] {
+        header.allKinds + footer.allKinds + (separateChapterStart ? startHeader.allKinds + startFooter.allKinds : [])
+    }
+    var usesCustomText: Bool { allKinds.contains(.customText) }
+    var usesCustomDate: Bool { allKinds.contains(.customDate) }
+
+    /// 文字一行的高度（页眉页脚区域按它留位置）
+    var lineHeight: CGFloat { ceil(CGFloat(min(max(fontSize, Self.fontRange.lowerBound), Self.fontRange.upperBound)) * 1.35) }
+
+    func font(bodyFontName: String?) -> UIFont {
+        let size = CGFloat(min(max(fontSize, Self.fontRange.lowerBound), Self.fontRange.upperBound))
+        if followsBodyFont, let name = bodyFontName, let custom = UIFont(name: name, size: size) {
+            return custom
+        }
+        return UIFont.monospacedDigitSystemFont(ofSize: size, weight: weight.uiWeight)
+    }
+
+    func textColor(base: UIColor) -> UIColor {
+        (usesCustomColor ? customColor.uiColor : base).withAlphaComponent(min(max(opacity, 0.1), 1))
     }
 }
 
@@ -141,33 +281,31 @@ struct ReaderTipValues {
     var chapterCount = 1
     var totalProgress: Double = 0
     var sessionStart = Date()
+    /// 这次阅读平均每页用的秒数；翻页太少时为 nil
+    var secondsPerPage: Double?
+    /// 阅读正文的字体（「使用正文字体」时用）
+    var bodyFontName: String?
     var isChapterStart: Bool { page <= 1 }
 
     static let sample = ReaderTipValues(bookTitle: "枕上诗书", chapterTitle: "第十二章 雨来佳", page: 3, pageCount: 20,
                                         chapterNumber: 12, chapterCount: 100, totalProgress: 0.123,
-                                        sessionStart: Date().addingTimeInterval(-25 * 60))
+                                        sessionStart: Date().addingTimeInterval(-25 * 60), secondsPerPage: 40)
 }
 
 enum ReaderTipFormatter {
-    private static let time: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm"
-        return formatter
-    }()
-
-    private static let date: DateFormatter = {
+    private static func formatter(_ format: String) -> DateFormatter {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
-        formatter.dateFormat = "M月d日"
+        formatter.dateFormat = format
         return formatter
-    }()
+    }
 
-    private static let weekday: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.dateFormat = "EEE"
-        return formatter
-    }()
+    private static let time24 = formatter("HH:mm")
+    private static let time12 = formatter("a h:mm")
+    private static let timeSeconds = formatter("HH:mm:ss")
+    private static let date = formatter("M月d日")
+    private static let weekday = formatter("EEE")
+    private static var customCache: (String, DateFormatter)?
 
     private static let chapterPrefix = try? NSRegularExpression(
         pattern: #"^\s*第\s*[0-9０-９零〇一二三四五六七八九十百千万两]+\s*[章节回卷集部篇话]\s*[:：、.．]?\s*"#)
@@ -190,62 +328,116 @@ enum ReaderTipFormatter {
         String(format: "%.1f%%", min(max(value, 0), 1) * 100)
     }
 
-    /// 文字；电量图标返回带图标的富文本
+    private static func customDate(_ format: String, _ now: Date) -> String {
+        let pattern = format.trimmingCharacters(in: .whitespaces).isEmpty ? "yyyy-MM-dd" : format
+        if let cached = customCache, cached.0 == pattern { return cached.1.string(from: now) }
+        let made = formatter(pattern)
+        customCache = (pattern, made)
+        return made.string(from: now)
+    }
+
+    private static func batteryImage(_ level: Int, font: UIFont, color: UIColor) -> NSAttributedString? {
+        let symbol: String
+        switch level {
+        case 88...: symbol = "battery.100"
+        case 63..<88: symbol = "battery.75"
+        case 38..<63: symbol = "battery.50"
+        case 13..<38: symbol = "battery.25"
+        default: symbol = "battery.0"
+        }
+        let configuration = UIImage.SymbolConfiguration(pointSize: font.pointSize, weight: .regular)
+        guard let image = UIImage(systemName: symbol, withConfiguration: configuration)?
+            .withTintColor(color, renderingMode: .alwaysOriginal) else { return nil }
+        let attachment = NSTextAttachment(image: image)
+        attachment.bounds = CGRect(x: 0, y: (font.capHeight - image.size.height) / 2,
+                                   width: image.size.width, height: image.size.height)
+        return NSAttributedString(attachment: attachment)
+    }
+
+    private static func progressImage(_ fraction: Double, font: UIFont, color: UIColor) -> NSAttributedString {
+        let width = max(font.pointSize * 3.2, 28)
+        let height: CGFloat = 3
+        let image = UIGraphicsImageRenderer(size: CGSize(width: width, height: height)).image { _ in
+            color.withAlphaComponent(color.cgColor.alpha * 0.3).setFill()
+            UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: width, height: height), cornerRadius: height / 2).fill()
+            color.setFill()
+            let filled = max(width * CGFloat(min(max(fraction, 0), 1)), height)
+            UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: filled, height: height), cornerRadius: height / 2).fill()
+        }
+        let attachment = NSTextAttachment(image: image)
+        attachment.bounds = CGRect(x: 0, y: (font.capHeight - height) / 2, width: width, height: height)
+        return NSAttributedString(attachment: attachment)
+    }
+
+    /// 一项的内容；电量图标、进度条是图片
     static func attributed(_ kind: ReaderTipKind, values: ReaderTipValues, config: ReaderTipConfig,
                            font: UIFont, color: UIColor, now: Date = Date()) -> NSAttributedString? {
         let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
         func plain(_ text: String) -> NSAttributedString? {
             text.isEmpty ? nil : NSAttributedString(string: text, attributes: attributes)
         }
+        let pageCount = max(values.pageCount, 1)
         switch kind {
         case .none: return nil
         case .chapterTitle: return plain(values.chapterTitle)
         case .chapterShort: return plain(shortChapter(values.chapterTitle))
         case .bookName: return plain(values.bookTitle)
-        case .time: return plain(time.string(from: now))
+        case .time: return plain(time24.string(from: now))
+        case .time12: return plain(time12.string(from: now))
+        case .timeSeconds: return plain(timeSeconds.string(from: now))
         case .date: return plain(date.string(from: now))
+        case .customDate: return plain(customDate(config.customDateFormat, now))
         case .weekday: return plain(weekday.string(from: now))
-        case .dateTime: return plain(date.string(from: now) + " " + time.string(from: now))
+        case .dateTime: return plain(date.string(from: now) + " " + time24.string(from: now))
         case .battery: return plain(batteryLevel().map { "\($0)%" } ?? "")
         case .timeBattery:
-            var text = time.string(from: now)
+            var text = time24.string(from: now)
             if let level = batteryLevel() { text += "  电量 \(level)%" }
             return plain(text)
-        case .batteryIcon:
+        case .batteryIcon, .batteryIconOnly:
             guard let level = batteryLevel() else { return nil }
-            let symbol: String
-            switch level {
-            case 88...: symbol = "battery.100"
-            case 63..<88: symbol = "battery.75"
-            case 38..<63: symbol = "battery.50"
-            case 13..<38: symbol = "battery.25"
-            default: symbol = "battery.0"
-            }
             let result = NSMutableAttributedString()
-            let configuration = UIImage.SymbolConfiguration(pointSize: font.pointSize, weight: .regular)
-            if let image = UIImage(systemName: symbol, withConfiguration: configuration)?
-                .withTintColor(color, renderingMode: .alwaysOriginal) {
-                let attachment = NSTextAttachment(image: image)
-                attachment.bounds = CGRect(x: 0, y: (font.capHeight - image.size.height) / 2,
-                                           width: image.size.width, height: image.size.height)
-                result.append(NSAttributedString(attachment: attachment))
-                result.append(NSAttributedString(string: " ", attributes: attributes))
+            if let icon = batteryImage(level, font: font, color: color) { result.append(icon) }
+            if kind == .batteryIcon {
+                if result.length > 0 { result.append(NSAttributedString(string: " ", attributes: attributes)) }
+                result.append(NSAttributedString(string: "\(level)%", attributes: attributes))
             }
-            result.append(NSAttributedString(string: "\(level)%", attributes: attributes))
-            return result
-        case .page: return plain("\(values.page)/\(max(values.pageCount, 1))")
-        case .pageText: return plain("第 \(values.page) 页/共 \(max(values.pageCount, 1)) 页")
-        case .chapterProgress:
-            return plain(percent(Double(values.page) / Double(max(values.pageCount, 1))))
+            return result.length > 0 ? result : nil
+        case .page: return plain("\(values.page)/\(pageCount)")
+        case .pageText: return plain("第 \(values.page) 页/共 \(pageCount) 页")
+        case .chapterProgress: return plain(percent(Double(values.page) / Double(pageCount)))
         case .totalProgress: return plain(percent(values.totalProgress))
-        case .pageProgress: return plain("\(values.page)/\(max(values.pageCount, 1))  " + percent(values.totalProgress))
+        case .pageProgress: return plain("\(values.page)/\(pageCount)  " + percent(values.totalProgress))
+        case .progressBar: return progressImage(values.totalProgress, font: font, color: color)
         case .chapterIndex: return plain("第 \(values.chapterNumber) 章/共 \(values.chapterCount) 章")
         case .chapterIndexShort: return plain("\(values.chapterNumber)/\(values.chapterCount)")
         case .readingTime:
             let minutes = max(Int(now.timeIntervalSince(values.sessionStart) / 60), 0)
             return plain(minutes < 60 ? "已读 \(minutes) 分钟" : "已读 \(minutes / 60) 小时 \(minutes % 60) 分")
+        case .remainingTime:
+            let left = max(pageCount - values.page, 0)
+            guard left > 0 else { return plain("本章读完") }
+            // 翻页太少时按每页 30 秒估算
+            let seconds = Double(left) * (values.secondsPerPage ?? 30)
+            let minutes = max(Int((seconds / 60).rounded(.up)), 1)
+            return plain(minutes < 60 ? "本章剩余 \(minutes) 分钟" : "本章剩余 \(minutes / 60) 小时 \(minutes % 60) 分")
         case .customText: return plain(config.customText)
         }
+    }
+
+    /// 一格：多项按顺序并排，中间用分隔符
+    static func slot(_ kinds: ReaderTipSlot, values: ReaderTipValues, config: ReaderTipConfig,
+                     font: UIFont, color: UIColor, now: Date) -> NSAttributedString? {
+        let parts = kinds.compactMap { attributed($0, values: values, config: config, font: font, color: color, now: now) }
+        guard !parts.isEmpty else { return nil }
+        let result = NSMutableAttributedString()
+        for (index, part) in parts.enumerated() {
+            if index > 0 {
+                result.append(NSAttributedString(string: config.separator.text, attributes: [.font: font, .foregroundColor: color]))
+            }
+            result.append(part)
+        }
+        return result
     }
 }
 
@@ -260,7 +452,7 @@ final class ReaderTipBarView: UIView {
     private let progressTrack = UIView()
     private let progressFill = UIView()
     private var position: Position = .header
-    private var config = ReaderTipConfig.standard
+    private var hasCenter = false
     private var progress: Double = 0
 
     override init(frame: CGRect) {
@@ -283,40 +475,41 @@ final class ReaderTipBarView: UIView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(position: Position, config: ReaderTipConfig, values: ReaderTipValues, textColor: UIColor) {
+    /// bar 为 nil 时整条不显示（章节首页不显示页眉）
+    func configure(position: Position, bar: ReaderTipBar?, config: ReaderTipConfig, values: ReaderTipValues, textColor: UIColor) {
         self.position = position
-        self.config = config
+        isHidden = bar == nil
+        guard let bar else { return }
         progress = values.totalProgress
-        let bar = position == .header ? config.header : config.footer
-        let color = textColor.withAlphaComponent(min(max(config.opacity, 0.2), 1))
-        let font = UIFont.monospacedDigitSystemFont(ofSize: CGFloat(min(max(config.fontSize, 9), 14)), weight: .regular)
+        hasCenter = !bar.center.isEmpty
+        let color = config.textColor(base: textColor)
+        let font = config.font(bodyFontName: values.bodyFontName)
         let now = Date()
-        leftLabel.attributedText = ReaderTipFormatter.attributed(bar.left, values: values, config: config, font: font, color: color, now: now)
-        centerLabel.attributedText = ReaderTipFormatter.attributed(bar.center, values: values, config: config, font: font, color: color, now: now)
-        rightLabel.attributedText = ReaderTipFormatter.attributed(bar.right, values: values, config: config, font: font, color: color, now: now)
-        line.backgroundColor = textColor.withAlphaComponent(min(config.opacity, 1) * 0.35)
+        leftLabel.attributedText = ReaderTipFormatter.slot(bar.left, values: values, config: config, font: font, color: color, now: now)
+        centerLabel.attributedText = ReaderTipFormatter.slot(bar.center, values: values, config: config, font: font, color: color, now: now)
+        rightLabel.attributedText = ReaderTipFormatter.slot(bar.right, values: values, config: config, font: font, color: color, now: now)
+        line.backgroundColor = color.withAlphaComponent(color.cgColor.alpha * 0.6)
         line.isHidden = !(position == .header ? config.headerLine : config.footerLine)
         let showsBar = position == .footer && config.footerProgressBar
         progressTrack.isHidden = !showsBar
-        progressTrack.backgroundColor = textColor.withAlphaComponent(0.12)
-        progressFill.backgroundColor = textColor.withAlphaComponent(min(config.opacity + 0.15, 1))
+        progressTrack.backgroundColor = color.withAlphaComponent(color.cgColor.alpha * 0.25)
+        progressFill.backgroundColor = color
         setNeedsLayout()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let bar = position == .header ? config.header : config.footer
         let width = bounds.width
         let height = bounds.height
         let gap: CGFloat = 8
-        if bar.center == .none {
-            // 没有中间格：左右按内容分配，长的一边（通常是章节名）可以多占
-            let leftWidth = leftLabel.attributedText == nil ? 0 : leftLabel.intrinsicContentSize.width
-            let rightWidth = rightLabel.attributedText == nil ? 0 : rightLabel.intrinsicContentSize.width
+        if !hasCenter {
+            // 没有中间格：左右按内容分配，放不下时长的一边（通常是章节名）截断
+            let leftWidth = leftLabel.attributedText == nil ? 0 : ceil(leftLabel.intrinsicContentSize.width)
+            let rightWidth = rightLabel.attributedText == nil ? 0 : ceil(rightLabel.intrinsicContentSize.width)
             let available = max(width - gap, 0)
             var rightFrameWidth = min(rightWidth, available)
-            var leftFrameWidth = available - rightFrameWidth
-            if leftWidth < leftFrameWidth { leftFrameWidth = leftWidth } else if rightWidth > available / 2 {
+            var leftFrameWidth = min(leftWidth, available - rightFrameWidth)
+            if leftWidth > leftFrameWidth, rightWidth > available / 2 {
                 rightFrameWidth = max(available / 2, available - leftWidth)
                 leftFrameWidth = available - rightFrameWidth
             }
@@ -341,6 +534,8 @@ final class ReaderTipBarView: UIView {
 struct ReaderTipSettingsPage: View {
     @ObservedObject var settings: ReaderSettings
     let systemDark: Bool
+    @State private var editingStart = false
+    @State private var message: String?
 
     private var config: ReaderTipConfig { settings.tipConfig }
 
@@ -349,57 +544,53 @@ struct ReaderTipSettingsPage: View {
                 set: { value in settings.tipConfig[keyPath: keyPath] = value })
     }
 
-    private var kindOptions: [(value: ReaderTipKind, title: String)] {
-        ReaderTipKind.allCases.map { (value: $0, title: $0.title) }
-    }
+    private var headerPath: WritableKeyPath<ReaderTipConfig, ReaderTipBar> { editingStart ? \.startHeader : \.header }
+    private var footerPath: WritableKeyPath<ReaderTipConfig, ReaderTipBar> { editingStart ? \.startFooter : \.footer }
 
     var body: some View {
         MinePage(title: "页眉与页脚") {
             preview
-            VStack(alignment: .leading, spacing: 8) {
-                Text("预设方案")
-                    .font(.themed(.footnote).weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 6)
-                HStack(spacing: 8) {
-                    ForEach(ReaderTipConfig.presets) { preset in
-                        Button {
-                            preset.apply(&settings.tipConfig)
-                        } label: {
-                            Text(preset.name)
-                                .font(.themed(.subheadline))
-                                .foregroundStyle(.primary)
-                                .frame(maxWidth: .infinity, minHeight: 40)
-                                .glassPanel(in: Capsule())
-                        }
-                        .buttonStyle(.plain)
+            presetRow
+            MinePageSection(title: nil, footer: config.separateChapterStart
+                            ? "章节首页（每章第一页）和正文页分别设置；下面的页眉、页脚格子按所选的页面编辑。"
+                            : nil) {
+                Toggle("章节首页单独设置", isOn: binding(\.separateChapterStart).animation()).frame(minHeight: 50)
+                if config.separateChapterStart {
+                    MinePageDivider()
+                    Picker("编辑", selection: $editingStart) {
+                        Text("正文页").tag(false)
+                        Text("章节首页").tag(true)
                     }
+                    .pickerStyle(.segmented)
+                    .padding(.vertical, 10)
                 }
             }
-            MinePageSection(title: "页眉") {
+            MinePageSection(title: editingStart ? "页眉（章节首页）" : "页眉") {
                 Toggle("显示页眉", isOn: $settings.showHeader).frame(minHeight: 50)
                 if settings.showHeader {
                     MinePageDivider()
-                    slot("左", binding(\.header.left))
+                    slotRow("左", headerPath.appending(path: \.left))
                     MinePageDivider()
-                    slot("中", binding(\.header.center))
+                    slotRow("中", headerPath.appending(path: \.center))
                     MinePageDivider()
-                    slot("右", binding(\.header.right))
+                    slotRow("右", headerPath.appending(path: \.right))
                     MinePageDivider()
                     Toggle("页眉分隔线", isOn: binding(\.headerLine)).frame(minHeight: 50)
-                    MinePageDivider()
-                    Toggle("章节首页不显示页眉", isOn: binding(\.hideHeaderOnChapterStart)).frame(minHeight: 50)
+                    if !config.separateChapterStart {
+                        MinePageDivider()
+                        Toggle("章节首页不显示页眉", isOn: binding(\.hideHeaderOnChapterStart)).frame(minHeight: 50)
+                    }
                 }
             }
-            MinePageSection(title: "页脚") {
+            MinePageSection(title: editingStart ? "页脚（章节首页）" : "页脚") {
                 Toggle("显示页脚", isOn: $settings.showFooter).frame(minHeight: 50)
                 if settings.showFooter {
                     MinePageDivider()
-                    slot("左", binding(\.footer.left))
+                    slotRow("左", footerPath.appending(path: \.left))
                     MinePageDivider()
-                    slot("中", binding(\.footer.center))
+                    slotRow("中", footerPath.appending(path: \.center))
                     MinePageDivider()
-                    slot("右", binding(\.footer.right))
+                    slotRow("右", footerPath.appending(path: \.right))
                     MinePageDivider()
                     Toggle("页脚分隔线", isOn: binding(\.footerLine)).frame(minHeight: 50)
                     MinePageDivider()
@@ -407,52 +598,185 @@ struct ReaderTipSettingsPage: View {
                 }
             }
             if settings.showHeader || settings.showFooter {
-                MinePageSection(title: "样式", footer: config.usesCustomText ? nil : "格子里选「自定义文字」后，在这里填写要显示的文字。") {
-                    ValueSlider(title: "文字大小", value: binding(\.fontSize), range: 9...14, step: 0.5,
-                                format: ValueSlider.decimals(1), unit: "pt")
-                    MinePageDivider()
-                    ValueSlider(title: "颜色深浅", value: binding(\.opacity), range: 0.2...1, step: 0.05,
-                                format: ValueSlider.percent, unit: "%", inputScale: 100)
-                    MinePageDivider()
-                    HStack {
-                        Text("自定义文字")
-                        TextField("例如：好好学习", text: binding(\.customText))
-                            .multilineTextAlignment(.trailing)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(minHeight: 50)
+                styleSection
+                positionSection
+                if config.usesCustomText || config.usesCustomDate {
+                    contentSection
                 }
             }
-            MinePageSection(title: nil) {
-                Button {
+            MinePageSection(title: "方案", footer: "导出会把页眉页脚设置复制成一段文字，可以发给别人；别人复制后点「导入」即可。") {
+                actionRow("导出到剪贴板", icon: "square.and.arrow.up") {
+                    if let data = try? JSONEncoder().encode(config), let text = String(data: data, encoding: .utf8) {
+                        UIPasteboard.general.string = text
+                        message = "已复制页眉页脚方案"
+                    }
+                }
+                MinePageDivider()
+                actionRow("从剪贴板导入", icon: "square.and.arrow.down") {
+                    guard let text = UIPasteboard.general.string, let data = text.data(using: .utf8),
+                          let imported = try? JSONDecoder().decode(ReaderTipConfig.self, from: data),
+                          text.contains("\"header\"") || text.contains("\"footer\"") else {
+                        message = "剪贴板里不是页眉页脚方案"
+                        return
+                    }
+                    settings.tipConfig = imported
+                    message = "已导入"
+                }
+                MinePageDivider()
+                actionRow("恢复默认", icon: "arrow.counterclockwise", destructive: true) {
                     settings.tipConfig = .standard
                     settings.showHeader = true
                     settings.showFooter = true
-                } label: {
-                    HStack {
-                        Text("恢复默认").foregroundStyle(.red)
-                        Spacer()
-                    }
-                    .frame(minHeight: 50)
-                    .contentShape(Rectangle())
+                    editingStart = false
                 }
-                .buttonStyle(.plain)
+            }
+        }
+        .alert(message ?? "", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+            Button("好", role: .cancel) {}
+        }
+    }
+
+    private var presetRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("预设方案")
+                .font(.themed(.footnote).weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 6)
+            HStack(spacing: 8) {
+                ForEach(ReaderTipConfig.presets) { preset in
+                    Button {
+                        settings.tipConfig.apply(preset)
+                        editingStart = false
+                    } label: {
+                        Text(preset.name)
+                            .font(.themed(.subheadline))
+                            .foregroundStyle(.primary)
+                            .frame(maxWidth: .infinity, minHeight: 38)
+                            .glassPanel(in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
     }
 
-    private func slot(_ title: String, _ selection: Binding<ReaderTipKind>) -> some View {
-        PopoverPickerRow(title: title, options: kindOptions, selection: selection)
+    private var styleSection: some View {
+        MinePageSection(title: "文字") {
+            ValueSlider(title: "文字大小", value: binding(\.fontSize), range: ReaderTipConfig.fontRange, step: 0.5,
+                        format: ValueSlider.decimals(1), unit: "pt")
+            MinePageDivider()
+            PopoverPickerRow(title: "字重", options: ReaderTipWeight.allCases.map { (value: $0, title: $0.title) },
+                             selection: binding(\.weight))
+            MinePageDivider()
+            Toggle("使用正文字体", isOn: binding(\.followsBodyFont)).frame(minHeight: 50)
+            MinePageDivider()
+            Toggle("自定义颜色", isOn: binding(\.usesCustomColor)).frame(minHeight: 50)
+            if config.usesCustomColor {
+                MinePageDivider()
+                ColorPicker("文字颜色", selection: Binding(get: { config.customColor.color },
+                                                       set: { settings.tipConfig.customColor = RGBAColor(UIColor($0)) }),
+                            supportsOpacity: false)
+                    .frame(minHeight: 50)
+            }
+            MinePageDivider()
+            ValueSlider(title: "不透明度", value: binding(\.opacity), range: 0.1...1, step: 0.05,
+                        format: ValueSlider.percent, unit: "%", inputScale: 100)
+            MinePageDivider()
+            PopoverPickerRow(title: "同一格多项之间", options: ReaderTipSeparator.allCases.map { (value: $0, title: $0.title) },
+                             selection: binding(\.separator))
+        }
     }
 
-    /// 实时预览：用当前阅读主题的颜色画一页
+    private var positionSection: some View {
+        MinePageSection(title: "位置", footer: "页眉往下、页脚往上挪时，正文区域会相应变小，不会被遮住。") {
+            if settings.showHeader {
+                ValueSlider(title: "页眉离顶部", value: binding(\.headerEdge), range: 0...40, step: 1,
+                            format: ValueSlider.integer, unit: "pt")
+                MinePageDivider()
+            }
+            if settings.showFooter {
+                ValueSlider(title: "页脚离底部", value: binding(\.footerEdge), range: 0...40, step: 1,
+                            format: ValueSlider.integer, unit: "pt")
+                MinePageDivider()
+            }
+            ValueSlider(title: "左右缩进", value: binding(\.sideInset), range: 0...40, step: 1,
+                        format: ValueSlider.integer, unit: "pt")
+        }
+    }
+
+    private var contentSection: some View {
+        MinePageSection(title: "内容", footer: config.usesCustomDate ? "日期格式例如 yyyy-MM-dd、M月d日 EEEE、HH:mm。" : nil) {
+            if config.usesCustomText {
+                HStack {
+                    Text("自定义文字")
+                    TextField("例如：好好学习", text: binding(\.customText))
+                        .multilineTextAlignment(.trailing)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(minHeight: 50)
+            }
+            if config.usesCustomText, config.usesCustomDate { MinePageDivider() }
+            if config.usesCustomDate {
+                HStack {
+                    Text("日期格式")
+                    TextField("yyyy-MM-dd", text: binding(\.customDateFormat))
+                        .multilineTextAlignment(.trailing)
+                        .foregroundStyle(.secondary)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+                .frame(minHeight: 50)
+            }
+        }
+    }
+
+    private func actionRow(_ title: String, icon: String, destructive: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: icon).frame(width: 22)
+                Text(title)
+                Spacer()
+            }
+            .foregroundStyle(destructive ? Color.red : Color.primary)
+            .frame(minHeight: 50)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func slotRow(_ title: String, _ path: WritableKeyPath<ReaderTipConfig, ReaderTipSlot>) -> some View {
+        let kinds = settings.tipConfig[keyPath: path]
+        return NavigationLink {
+            ReaderTipSlotPicker(title: title, selection: binding(path))
+        } label: {
+            HStack(spacing: 8) {
+                Text(title)
+                Spacer(minLength: 12)
+                Text(kinds.isEmpty ? "不显示" : kinds.map(\.title).joined(separator: " + "))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .frame(minHeight: 50)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 实时预览：用当前阅读主题的颜色画一页；分开设置章节首页时预览正在编辑的那一种
     private var preview: some View {
         let palette = settings.palette(for: settings.effectiveTheme(systemDark: systemDark))
         let text = palette.textColor
+        var values = ReaderTipValues.sample
+        if editingStart && config.separateChapterStart { values.page = 1 }
+        let bars = config.bars(chapterStart: values.isChapterStart)
         return VStack(spacing: 0) {
             if settings.showHeader {
-                TipBarPreview(position: .header, config: config, textColor: text)
-                    .frame(height: 16)
+                TipBarPreview(position: .header, bar: bars.header, config: config, values: values, textColor: text)
+                    .frame(height: config.lineHeight)
+                    .padding(.bottom, 8)
             }
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(0..<4, id: \.self) { index in
@@ -462,27 +786,87 @@ struct ReaderTipSettingsPage: View {
                         .padding(.trailing, index == 3 ? 80 : 0)
                 }
             }
-            .padding(.vertical, 14)
+            .padding(.vertical, 8)
             if settings.showFooter {
-                TipBarPreview(position: .footer, config: config, textColor: text)
-                    .frame(height: 16)
+                TipBarPreview(position: .footer, bar: bars.footer, config: config, values: values, textColor: text)
+                    .frame(height: config.lineHeight)
+                    .padding(.top, 8)
             }
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 18 + CGFloat(config.sideInset) / 2)
         .padding(.vertical, 14)
         .background(Color(uiColor: palette.backgroundColor), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
     }
 }
 
+/// 选择一格要显示的内容：可以多选，按点选的先后排列
+private struct ReaderTipSlotPicker: View {
+    let title: String
+    @Binding var selection: ReaderTipSlot
+
+    var body: some View {
+        MinePage(title: "\(title)侧内容") {
+            MinePageSection(title: nil, footer: "可以选多项，按点选的先后从左到右排列；再点一次取消。") {
+                Button {
+                    selection = []
+                } label: {
+                    HStack {
+                        Text("不显示")
+                        Spacer()
+                        RadioMark(selected: selection.isEmpty)
+                    }
+                    .frame(minHeight: 48)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            ForEach(ReaderTipKind.groups, id: \.0) { group in
+                MinePageSection(title: group.0) {
+                    ForEach(Array(group.1.enumerated()), id: \.element) { index, kind in
+                        if index > 0 { MinePageDivider() }
+                        row(kind)
+                    }
+                }
+            }
+        }
+    }
+
+    private func row(_ kind: ReaderTipKind) -> some View {
+        let order = selection.firstIndex(of: kind)
+        return Button {
+            if let order { selection.remove(at: order) } else { selection.append(kind) }
+        } label: {
+            HStack {
+                Text(kind.title)
+                Spacer()
+                if let order {
+                    Text("\(order + 1)")
+                        .font(.system(.footnote, design: .rounded).weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(Color.accentColor))
+                } else {
+                    Circle().strokeBorder(Color.secondary.opacity(0.5), lineWidth: 1.5).frame(width: 24, height: 24)
+                }
+            }
+            .frame(minHeight: 48)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 private struct TipBarPreview: UIViewRepresentable {
     let position: ReaderTipBarView.Position
+    let bar: ReaderTipBar?
     let config: ReaderTipConfig
+    let values: ReaderTipValues
     let textColor: UIColor
 
     func makeUIView(context: Context) -> ReaderTipBarView { ReaderTipBarView(frame: .zero) }
 
     func updateUIView(_ view: ReaderTipBarView, context: Context) {
-        view.configure(position: position, config: config, values: .sample, textColor: textColor)
+        view.configure(position: position, bar: bar, config: config, values: values, textColor: textColor)
     }
 }

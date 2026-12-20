@@ -134,6 +134,12 @@ final class ReaderViewModel: ObservableObject {
     private(set) var geometry = PageGeometry(size: .zero, insets: .zero, margin: 24)
     /// 这次打开阅读页的时间（页眉页脚「本次阅读时长」）
     let sessionStart = Date()
+    /// 这次翻过的页数（估算「本章剩余时间」）
+    private var pagesTurned = 0
+    private var secondsPerPage: Double? {
+        guard pagesTurned >= 5 else { return nil }
+        return min(max(Date().timeIntervalSince(sessionStart) / Double(pagesTurned), 5), 300)
+    }
     private(set) var style: LayoutStyle = .default
     private var cache: [Int: ChapterLayout] = [:]
 
@@ -343,11 +349,13 @@ final class ReaderViewModel: ObservableObject {
                            tips: ReaderTipValues(bookTitle: book.title, chapterTitle: chapters[p.chapter].title,
                                                  page: p.page + 1, pageCount: max(layout.pages.count, 1),
                                                  chapterNumber: p.chapter + 1, chapterCount: max(chapters.count, 1),
-                                                 totalProgress: progress(of: p), sessionStart: sessionStart))
+                                                 totalProgress: progress(of: p), sessionStart: sessionStart,
+                                                 secondsPerPage: secondsPerPage, bodyFontName: style.customFontName))
     }
 
     /// 翻页完成后记录进度
     func didShow(_ p: PagePosition) {
+        if p != position { pagesTurned += 1 }
         position = p
         book.chapterIndex = p.chapter
         book.chapterOffset = offset(of: p)
