@@ -56,6 +56,7 @@ jobs:
           perl -e 'alarm 150; exec @ARGV' xcrun simctl launch --console "$DEV" "$BID" -zjSelfTest > selftest.txt 2>&1
           sleep 2
           cat selftest.txt
+          cat "$(xcrun simctl get_app_container "$DEV" "$BID" data)/tmp/selftest.log"
           true
 
       - name: Package IPA

@@ -3,6 +3,11 @@ import CoreText
 
 /// 自检（只在带 -zjSelfTest 启动参数时运行）：EPUB 标题替换后的排版
 enum TitleLayoutSelfTest {
+    static var log = ""
+    static func print(_ items: Any...) {
+        log += items.map { "\($0)" }.joined(separator: " ") + "\n"
+    }
+
     static func dump(_ text: NSAttributedString, label: String) {
         print("== \(label) len=\(text.length)")
         let framesetter = CTFramesetterCreateWithAttributedString(text as CFAttributedString)
@@ -53,6 +58,6 @@ enum TitleLayoutSelfTest {
                 }
             }
         }
-        fflush(stdout)
+        try? log.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("selftest.log"), atomically: true, encoding: .utf8)
     }
 }
