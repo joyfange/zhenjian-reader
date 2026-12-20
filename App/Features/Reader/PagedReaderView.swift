@@ -740,10 +740,11 @@ final class ScrollPager: ReaderPagerController, UITableViewDataSource, UITableVi
         let content = vm.content(for: position)
         let color = vm.style.palette.textColor
         let tips = vm.geometry.tips
-        // 滚动时一屏可能跨两页，章节首页的单独设置只在翻页模式里生效
-        header.configure(position: .header, bar: tips.header, config: tips, values: content.tips, textColor: color)
-        footer.configure(position: .footer, bar: tips.footer, config: tips, values: content.tips, textColor: color)
-        header.isHidden = !vm.geometry.showHeader
+        // 滚动时一屏可能跨两页，按屏幕顶端那一页算；章节首页的单独设置照常生效
+        let bars = tips.bars(chapterStart: content.tips.isChapterStart)
+        header.configure(position: .header, bar: bars.header, config: tips, values: content.tips, textColor: color)
+        footer.configure(position: .footer, bar: bars.footer, config: tips, values: content.tips, textColor: color)
+        header.isHidden = !vm.geometry.showHeader || bars.header == nil
         footer.isHidden = !vm.geometry.showFooter
     }
 

@@ -479,7 +479,12 @@ final class ReaderTipBarView: UIView {
     func configure(position: Position, bar: ReaderTipBar?, config: ReaderTipConfig, values: ReaderTipValues, textColor: UIColor) {
         self.position = position
         isHidden = bar == nil
-        guard let bar else { return }
+        guard let bar else {
+            leftLabel.attributedText = nil
+            centerLabel.attributedText = nil
+            rightLabel.attributedText = nil
+            return
+        }
         progress = values.totalProgress
         hasCenter = !bar.center.isEmpty
         let color = config.textColor(base: textColor)
