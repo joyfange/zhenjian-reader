@@ -51,6 +51,8 @@ struct BookshelfView: View {
     @State private var confirmBatchDelete = false
     /// 长按弹出菜单的那本书
     @State private var menuBookID: UUID?
+    @State private var showAddBook = false
+    @State private var showWiFiTransfer = false
 
     private var filter: ShelfFilter { ShelfFilter(rawValue: filterRaw) ?? .all }
     private var sort: ShelfSort { ShelfSort(rawValue: sortRaw) ?? .recent }
@@ -140,45 +142,83 @@ struct BookshelfView: View {
                         Button("完成") { endSelecting() }.fontWeight(.semibold)
                     }
                 } else {
-                    // 参考 legado / Yuedu：导入单独一个 +，布局、排序、分组、批量管理收进一个「更多」菜单
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            presentImporter()
-                        } label: {
-                            Image(systemName: "plus")
-                        }
-                        .accessibilityLabel("导入书籍")
-                    }
+                    // 和 Yuedu 一样：「…」在前、「+」在后，各自一颗玻璃（iOS 26 用 ToolbarSpacer 拆开自动合并）
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
-                            Section("布局") {
-                                Picker("布局", selection: Binding(get: { gridMode }, set: { value in
-                                    withAnimation(.easeInOut(duration: 0.2)) { gridMode = value }
-                                })) {
-                                    Label("网格", systemImage: "square.grid.2x2").tag(true)
-                                    Label("列表", systemImage: "list.bullet").tag(false)
-                                }
+                            Button {
+                                withAnimation { selecting = true }
+                            } label: { Label("选择", systemImage: "checkmark.circle") }
+                            Button { showGroups = true } label: { Label("管理分组", systemImage: "folder") }
+                            Divider()
+                            Picker("布局", selection: Binding(get: { gridMode }, set: { value in
+                                withAnimation(.easeInOut(duration: 0.2)) { gridMode = value }
+                            })) {
+                                Label("列表", systemImage: "list.bullet").tag(false)
+                                Label("网格", systemImage: "square.grid.2x2").tag(true)
                             }
-                            Section("排序") {
-                                Picker("排序", selection: $sortRaw) {
-                                    ForEach(ShelfSort.allCases) { Text($0.name).tag($0.rawValue) }
-                                }
+                            .pickerStyle(.inline)
+                            .labelsHidden()
+                            Divider()
+                            Picker("排序", selection: $sortRaw) {
+                                ForEach(ShelfSort.allCases) { Text($0.name).tag($0.rawValue) }
                             }
-                            Section {
-                                Button { showGroups = true } label: { Label("管理分组", systemImage: "folder") }
-                                Button {
-                                    withAnimation { selecting = true }
-                                } label: { Label("批量管理", systemImage: "checkmark.circle") }
-                            }
+                            .pickerStyle(.inline)
+                            .labelsHidden()
                         } label: {
                             Image(systemName: "ellipsis")
                         }
                         .accessibilityLabel("更多")
                     }
+                    #if compiler(>=6.2)
+                    if #available(iOS 26.0, *) {
+                        ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                    }
+                    #endif
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            Button {
+                                showAddBook = true
+                            } label: { Label("从本地导入", systemImage: "folder") }
+                            Button {
+                                showWiFiTransfer = true
+                            } label: { Label("电脑传书", systemImage: "desktopcomputer") }
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                        .accessibilityLabel("添加书籍")
+                    }
                 }
             }
             .safeAreaInset(edge: .bottom) {
                 if selecting { batchBar }
+            }
+            .sheet(isPresented: $showAddBook) {
+                AddBookSheet(
+                    onPickFiles: {
+                        showAddBook = false
+                        Task { @MainActor in
+                            // 等「添加书籍」收起后再弹文件选择器
+                            try? await Task.sleep(nanoseconds: 450_000_000)
+                            presentImporter()
+                        }
+                    },
+                    onImport: { urls in
+                        showAddBook = false
+                        importFiles(urls)
+                    })
+                    .presentationDetents([.medium, .large])
+                    .glassSheetBackground()
+            }
+            .sheet(isPresented: $showWiFiTransfer) {
+                NavigationStack {
+                    WiFiTransferView()
+                        .toolbar {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button("完成") { showWiFiTransfer = false }.fontWeight(.semibold)
+                            }
+                        }
+                }
+                .glassSheetBackground()
             }
             .sheet(isPresented: $showGroups) {
                 ShelfGroupsView()

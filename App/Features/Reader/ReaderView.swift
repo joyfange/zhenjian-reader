@@ -79,6 +79,20 @@ struct ReaderView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .environment(\.colorScheme, palette.isDark ? .dark : .light)
                 }
+                if let toast = vm.bookmarkToast {
+                    VStack {
+                        BookmarkToastView(added: toast.added)
+                            .padding(.top, 8)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                        Spacer()
+                    }
+                    .environment(\.colorScheme, palette.isDark ? .dark : .light)
+                    .allowsHitTesting(false)
+                    .task(id: toast.id) {
+                        try? await Task.sleep(nanoseconds: 1_400_000_000)
+                        if vm.bookmarkToast?.id == toast.id { vm.bookmarkToast = nil }
+                    }
+                }
                 if vm.selection != nil {
                     VStack {
                         Spacer()
@@ -89,6 +103,7 @@ struct ReaderView: View {
                 }
             }
             .animation(.easeOut(duration: 0.2), value: vm.selection)
+            .animation(.spring(response: 0.32, dampingFraction: 0.86), value: vm.bookmarkToast?.id)
             .animation(.easeOut(duration: 0.22), value: vm.showMenu)
             .animation(.spring(response: 0.34, dampingFraction: 0.88), value: vm.showReadAloud)
             .onAppear { vm.configure(geometry: geometry, style: style) }
@@ -258,7 +273,8 @@ struct ReaderMenu: View {
     }
 
     private var topBar: some View {
-        GlassGroup(spacing: 10) {
+        // 不放进 GlassGroup：玻璃容器会把书名胶囊的玻璃合并到文字上面，书名被盖住只剩一条空玻璃
+        Group {
             HStack(spacing: 10) {
                 Button(action: onClose) {
                     Image(systemName: "chevron.left")
@@ -283,7 +299,8 @@ struct ReaderMenu: View {
                 } label: {
                     Image(systemName: vm.currentPageBookmark == nil ? "bookmark" : "bookmark.fill")
                         .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(vm.currentPageBookmark == nil ? Color.primary : Color.red)
+                        .foregroundStyle(vm.currentPageBookmark == nil ? Color.primary : Color.orange)
+                        .contentTransition(.symbolEffect(.replace))
                         .frame(width: 44, height: 44)
                         .contentShape(Circle())
                 }
@@ -648,33 +665,81 @@ struct TOCView: View {
         }
     }
 
+    /// 书签按章分组（参照 Yuedu）：章名只出现一次，点章名跳到这一章开头；章内按书中位置排列
+    private var bookmarkGroups: [(chapter: Int, items: [Annotation])] {
+        Dictionary(grouping: bookmarks, by: \.chapterIndex)
+            .map { (chapter: $0.key, items: $0.value.sorted { $0.offset < $1.offset }) }
+            .sorted { $0.chapter < $1.chapter }
+    }
+
+    private static let bookmarkDateFormatter: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateTimeStyle = .named
+        formatter.unitsStyle = .full
+        return formatter
+    }()
+
     private var bookmarkList: some View {
         List {
             if bookmarks.isEmpty {
-                emptyRow("还没有书签", detail: "阅读时点上方的书签按钮添加")
+                emptyRow("没有书签", detail: "在想记住的那一页向下拉，或点一下右上角的书签按钮。")
             }
-            ForEach(bookmarks) { bookmark in
-                SelectableRow(id: bookmark.id, isSelecting: isSelecting, selection: $selection) {
-                Button {
-                    vm.open(bookmark)
-                    dismiss()
-                } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(bookmark.chapterTitle).font(.subheadline.weight(.semibold)).lineLimit(1)
-                        Text(bookmark.text).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
-                        Text(bookmark.createdAt, format: .dateTime.year().month().day().hour().minute())
-                            .font(.caption2).foregroundStyle(.tertiary)
+            ForEach(bookmarkGroups, id: \.chapter) { group in
+                Section {
+                    ForEach(group.items) { bookmark in
+                        SelectableRow(id: bookmark.id, isSelecting: isSelecting, selection: $selection) {
+                            Button {
+                                vm.open(bookmark)
+                                dismiss()
+                            } label: {
+                                HStack(alignment: .top, spacing: 10) {
+                                    Image(systemName: "bookmark.fill")
+                                        .font(.footnote)
+                                        .foregroundStyle(.orange)
+                                        .padding(.top, 2)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(bookmark.text.isEmpty ? bookmark.chapterTitle : bookmark.text)
+                                            .font(.subheadline)
+                                            .lineLimit(3)
+                                        Text(Self.bookmarkDateFormatter.localizedString(for: bookmark.createdAt, relativeTo: Date()))
+                                            .font(.caption2)
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .listRowBackground(Color.clear)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+                    .onDelete { offsets in
+                        let targets = offsets.map { group.items[$0] }
+                        for target in targets { vm.delete(target) }
+                    }
+                } header: {
+                    Button {
+                        vm.jump(toChapter: group.chapter)
+                        dismiss()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(vm.chapters.indices.contains(group.chapter) ? vm.chapters[group.chapter].title
+                                 : (group.items.first?.chapterTitle ?? ""))
+                                .font(.footnote.weight(.semibold))
+                                .lineLimit(1)
+                            Spacer()
+                            Text("\(group.items.count)")
+                                .font(.caption.monospacedDigit())
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .foregroundStyle(.secondary)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isSelecting)
                 }
-                .buttonStyle(.plain)
-                }
-                .listRowBackground(Color.clear)
-            }
-            .onDelete { offsets in
-                let targets = offsets.map { bookmarks[$0] }
-                for target in targets { vm.delete(target) }
             }
         }
         .listStyle(.plain)
@@ -958,5 +1023,26 @@ struct AutoPageBar: View {
         }
         .frame(maxWidth: .infinity)
         .animation(.easeOut(duration: 0.2), value: vm.autoPaging)
+    }
+}
+
+
+/// 书签加入 / 移除后的提示（参照 Yuedu：顶部一颗不挡手的胶囊，1.4 秒后消失）
+struct BookmarkToastView: View {
+    let added: Bool
+
+    var body: some View {
+        Label {
+            Text(added ? "已加入书签" : "已移除书签").foregroundStyle(.primary)
+        } icon: {
+            Image(systemName: added ? "bookmark.fill" : "bookmark.slash")
+                .foregroundStyle(added ? Color.orange : Color.secondary)
+        }
+        .font(.subheadline.weight(.semibold))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.regularMaterial, in: Capsule())
+        .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
+        .accessibilityHidden(true)
     }
 }

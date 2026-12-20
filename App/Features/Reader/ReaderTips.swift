@@ -544,8 +544,10 @@ struct ReaderTipSettingsPage: View {
                 set: { value in settings.tipConfig[keyPath: keyPath] = value })
     }
 
-    private var headerPath: WritableKeyPath<ReaderTipConfig, ReaderTipBar> { editingStart ? \.startHeader : \.header }
-    private var footerPath: WritableKeyPath<ReaderTipConfig, ReaderTipBar> { editingStart ? \.startFooter : \.footer }
+    /// 关掉「章节首页单独设置」后一律编辑正文页（避免切换残留导致改的是看不见的那一套）
+    private var editsStart: Bool { editingStart && config.separateChapterStart }
+    private var headerPath: WritableKeyPath<ReaderTipConfig, ReaderTipBar> { editsStart ? \.startHeader : \.header }
+    private var footerPath: WritableKeyPath<ReaderTipConfig, ReaderTipBar> { editsStart ? \.startFooter : \.footer }
 
     var body: some View {
         MinePage(title: "页眉与页脚") {
@@ -565,7 +567,7 @@ struct ReaderTipSettingsPage: View {
                     .padding(.vertical, 10)
                 }
             }
-            MinePageSection(title: editingStart ? "页眉（章节首页）" : "页眉") {
+            MinePageSection(title: editsStart ? "页眉（章节首页）" : "页眉") {
                 Toggle("显示页眉", isOn: $settings.showHeader).frame(minHeight: 50)
                 if settings.showHeader {
                     MinePageDivider()
@@ -582,7 +584,7 @@ struct ReaderTipSettingsPage: View {
                     }
                 }
             }
-            MinePageSection(title: editingStart ? "页脚（章节首页）" : "页脚") {
+            MinePageSection(title: editsStart ? "页脚（章节首页）" : "页脚") {
                 Toggle("显示页脚", isOn: $settings.showFooter).frame(minHeight: 50)
                 if settings.showFooter {
                     MinePageDivider()

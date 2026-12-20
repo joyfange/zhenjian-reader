@@ -139,7 +139,7 @@ struct RootView: View {
             }
             .overlay(alignment: .bottom) {
                 if classicBar, tabBarVisibility.hiddenCount == 0 {
-                    ClassicTabBar(selection: $tab, tabs: visibleTabs) { item in tabIcon(item) }
+                    ClassicTabBar(selection: $tab, tabs: visibleTabs) { item in tabIcon(item, baked: false) }
                 }
             }
             .modifier(AppThemeChrome())
@@ -233,7 +233,9 @@ struct RootView: View {
         }
     }
 
-    private func tabIcon(_ item: RootTab) -> Image {
+    /// baked：系统标签栏里直接把颜色画进图标（iOS 26 的标签栏不给自定义图片上色，模板图也会画成黑色）；
+    /// 经典底栏自己用 foregroundStyle 上色，保持模板图
+    private func tabIcon(_ item: RootTab, baked: Bool = true) -> Image {
         let custom = appTheme.customization
         let state = ThemeTabIconState.state(selected: tab == item, dark: colorScheme == .dark)
         let size = appTheme.isStandard ? 24 : CGFloat(custom.tabIconSize)
@@ -241,8 +243,11 @@ struct RootView: View {
            let image = ThemeAssetStore.shared.image(for: id) {
             return Image(uiImage: TabIconRenderer.fit(image, side: size))
         }
-        // 系统图标画成模板图：选中 / 未选中都跟随主题强调色和文字色（不加 renderingMode 时 SwiftUI 会按原色画成黑色）
-        return Image(uiImage: TabIconRenderer.symbol(item.symbol, size: size)).renderingMode(.template)
+        let symbol = TabIconRenderer.symbol(item.symbol, size: size)
+        guard baked, !appTheme.isStandard else { return Image(uiImage: symbol).renderingMode(.template) }
+        let palette = ResolvedAppPalette(theme: appTheme, dark: colorScheme == .dark)
+        let color = UIColor(tab == item ? palette.accent : palette.primary)
+        return Image(uiImage: symbol.withTintColor(color, renderingMode: .alwaysOriginal)).renderingMode(.original)
     }
 
     /// 迷你播放条放在标签栏上方

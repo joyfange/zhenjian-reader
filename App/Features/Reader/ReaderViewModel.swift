@@ -82,6 +82,12 @@ final class ReaderViewModel: ObservableObject {
     @Published private(set) var isConfigured = false
     @Published private(set) var reloadToken = 0
     @Published var showMenu = false
+    /// 书签加入 / 移除的提示（顶部按钮、下拉都走 toggleBookmark）
+    struct BookmarkToast: Equatable {
+        let id = UUID()
+        let added: Bool
+    }
+    @Published var bookmarkToast: BookmarkToast?
 
     // MARK: 自动翻页
 
@@ -649,6 +655,8 @@ final class ReaderViewModel: ObservableObject {
         guard let context else { return }
         if let existing = currentPageBookmark {
             delete(existing)
+            bookmarkToast = BookmarkToast(added: false)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
             return
         }
         let layout = layout(for: position.chapter)
@@ -665,6 +673,8 @@ final class ReaderViewModel: ObservableObject {
                                   chapterTitle: chapters[position.chapter].title)
         context.insert(bookmark)
         save()
+        bookmarkToast = BookmarkToast(added: true)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
     func open(_ annotation: Annotation) {

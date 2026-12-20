@@ -225,6 +225,106 @@ class ReaderPagerController: UIViewController {
         }
     }
 
+    // MARK: 下拉书签（参照 Yuedu：整页跟手下拉，上方出现提示，过半松手加 / 删书签；滚动模式不装）
+
+    private lazy var pullDownDelegate = PullDownBookmarkDelegate(owner: self)
+    private lazy var pullDownGesture: UIPanGestureRecognizer = {
+        let gesture = UIPanGestureRecognizer(target: self, action: #selector(handlePullDown(_:)))
+        gesture.maximumNumberOfTouches = 1
+        gesture.delegate = pullDownDelegate
+        return gesture
+    }()
+    private var pullHint: UILabel?
+    private var pullWasBookmarked = false
+    private var pullArmed = false
+
+    private static let pullFullTranslation: CGFloat = 180
+    private static let pullCommitProgress: CGFloat = 0.55
+
+    func installPullDownBookmark() {
+        view.addGestureRecognizer(pullDownGesture)
+    }
+
+    var canPullDownBookmark: Bool {
+        !vm.showMenu && vm.selection == nil && !vm.autoPaging && !vm.showReadAloud
+    }
+
+    private func pullHintText() -> String {
+        switch (pullWasBookmarked, pullArmed) {
+        case (false, false): return "下拉添加书签"
+        case (false, true): return "松开添加书签"
+        case (true, false): return "下拉删除书签"
+        case (true, true): return "松开删除书签"
+        }
+    }
+
+    private func updatePullHint() {
+        guard let hint = pullHint else { return }
+        let icon = NSTextAttachment(image: UIImage(systemName: pullWasBookmarked ? "bookmark.slash" : "bookmark.fill",
+                                                  withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))?
+            .withTintColor(pullWasBookmarked ? vm.style.palette.textColor.withAlphaComponent(0.6) : .systemOrange,
+                           renderingMode: .alwaysOriginal) ?? UIImage())
+        let text = NSMutableAttributedString(attachment: icon)
+        text.append(NSAttributedString(string: "  " + pullHintText(), attributes: [
+            .font: UIFont.systemFont(ofSize: 14, weight: .semibold),
+            .foregroundColor: vm.style.palette.textColor.withAlphaComponent(0.7)
+        ]))
+        hint.attributedText = text
+        hint.sizeToFit()
+    }
+
+    @objc private func handlePullDown(_ gesture: UIPanGestureRecognizer) {
+        let translation = max(gesture.translation(in: view).y, 0)
+        let progress = min(translation / Self.pullFullTranslation, 1)
+        switch gesture.state {
+        case .began:
+            resetAutoReading()
+            pullWasBookmarked = vm.currentPageBookmark != nil
+            pullArmed = false
+            let hint = UILabel()
+            hint.alpha = 0
+            view.addSubview(hint)
+            pullHint = hint
+            updatePullHint()
+        case .changed:
+            // 跟手，越往下越「硬」（橡皮筋），最多降 220pt
+            let offset = 220 * (1 - exp(-translation / 220))
+            for subview in view.subviews where subview !== pullHint {
+                subview.transform = CGAffineTransform(translationX: 0, y: offset)
+            }
+            if let hint = pullHint {
+                hint.alpha = min(progress * 2.5, 1)
+                hint.center = CGPoint(x: view.bounds.midX, y: offset - 10 - hint.bounds.height / 2)
+            }
+            let armed = progress >= Self.pullCommitProgress
+            if armed != pullArmed {
+                pullArmed = armed
+                updatePullHint()
+                UISelectionFeedbackGenerator().selectionChanged()
+            }
+        case .ended, .cancelled, .failed:
+            let velocity = gesture.velocity(in: view).y
+            let commit = gesture.state == .ended
+                && (progress >= Self.pullCommitProgress || (velocity >= 1100 && progress >= 0.18))
+            let hint = pullHint
+            pullHint = nil
+            if commit, (vm.currentPageBookmark != nil) == pullWasBookmarked {
+                vm.toggleBookmark()
+            }
+            UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.88, initialSpringVelocity: 0,
+                           options: [.allowUserInteraction, .beginFromCurrentState]) {
+                for subview in self.view.subviews where subview !== hint {
+                    subview.transform = .identity
+                }
+                hint?.alpha = 0
+            } completion: { _ in
+                hint?.removeFromSuperview()
+            }
+        default:
+            break
+        }
+    }
+
     func embed(_ child: UIViewController, below sibling: UIView? = nil) {
         addChild(child)
         child.view.frame = view.bounds
@@ -283,6 +383,8 @@ final class PageViewPager: ReaderPagerController, UIPageViewControllerDataSource
             recognizer.isEnabled = false
         }
         pageController.setViewControllers([makePage(vm.position)], direction: .forward, animated: false)
+        view.clipsToBounds = true
+        installPullDownBookmark()
     }
 
     override func reload() {
@@ -388,6 +490,7 @@ final class CoverPager: ReaderPagerController, UIGestureRecognizerDelegate {
         super.viewDidLoad()
         view.clipsToBounds = true
         view.addGestureRecognizer(pan)
+        installPullDownBookmark()
         show(vm.position)
     }
 
@@ -846,10 +949,12 @@ final class PageContentViewController: UIViewController {
         self.textView = textView
 
         if content.isBookmarked {
-            let ribbon = UIImageView(image: UIImage(systemName: "bookmark.fill"))
-            ribbon.tintColor = UIColor.systemRed.withAlphaComponent(0.85)
-            ribbon.contentMode = .scaleAspectFit
-            ribbon.frame = CGRect(x: geometry.size.width - geometry.insets.right - 34, y: max(geometry.insets.top, 20) - 6, width: 18, height: 26)
+            // 参照 Yuedu：页面右上角从顶边垂下一条带 V 形缺口的橙色缎带
+            // 不压到页眉：页眉离顶边近（没有刘海的机型）时缎带缩短
+            let room = geometry.showHeader ? geometry.headerFrame.minY - 4 : BookmarkRibbonView.length
+            var frame = BookmarkRibbonView.frame(in: CGRect(origin: .zero, size: geometry.size))
+            frame.size.height = max(36, min(BookmarkRibbonView.length, room))
+            let ribbon = BookmarkRibbonView(frame: frame)
             view.addSubview(ribbon)
         }
 
@@ -884,5 +989,69 @@ private final class AutoReadProxy: NSObject {
             return
         }
         MainActor.assumeIsolated { owner.autoStep(link) }
+    }
+}
+
+
+/// 下拉书签手势的代理：只在明显向下拖时开始；翻页的横向拖动等它失败后再开始，互不抢手势
+final class PullDownBookmarkDelegate: NSObject, UIGestureRecognizerDelegate {
+    weak var owner: ReaderPagerController?
+
+    init(owner: ReaderPagerController) {
+        self.owner = owner
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let owner, owner.canPullDownBookmark, let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+        let velocity = pan.velocity(in: owner.view)
+        return velocity.y > 0 && abs(velocity.y) > abs(velocity.x) * 1.4
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let owner, otherGestureRecognizer is UIPanGestureRecognizer, otherGestureRecognizer !== gestureRecognizer,
+              let otherView = otherGestureRecognizer.view else { return false }
+        return otherView.isDescendant(of: owner.view)
+    }
+}
+
+/// 书签缎带（参照 Yuedu）：页面右上角从顶边垂下，下端剪成 V 形缺口，橙色
+final class BookmarkRibbonView: UIView {
+    static let width: CGFloat = 16
+    static let length: CGFloat = 60
+    static let trailingInset: CGFloat = 32
+    static let notchDepth: CGFloat = 6
+
+    static func frame(in pageBounds: CGRect) -> CGRect {
+        CGRect(x: pageBounds.maxX - trailingInset - width, y: pageBounds.minY, width: width, height: length)
+    }
+
+    override class var layerClass: AnyClass { CAShapeLayer.self }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        let shape = layer as? CAShapeLayer
+        shape?.fillColor = UIColor.systemOrange.cgColor
+        shape?.shadowColor = UIColor.black.cgColor
+        shape?.shadowOpacity = 0.15
+        shape?.shadowRadius = 1.5
+        shape?.shadowOffset = CGSize(width: 0, height: 1)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let rect = bounds
+        let path = UIBezierPath()
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY - Self.notchDepth))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        path.close()
+        (layer as? CAShapeLayer)?.path = path.cgPath
     }
 }
