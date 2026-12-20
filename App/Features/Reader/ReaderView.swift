@@ -423,6 +423,7 @@ struct ReaderMenu: View {
                     vm.showMenu = false
                     vm.showTOC = true
                 }
+                if isComic { Spacer(minLength: 0) } else {
                 Button {
                     vm.showMenu = false
                     vm.showSearch = true
@@ -443,6 +444,7 @@ struct ReaderMenu: View {
                            label: "听书") {
                     vm.showMenu = false
                     if vm.speech.isActive { vm.showReadAloud = true } else { vm.speech.start(with: vm) }
+                }
                 }
                 chatButton(.style, symbol: "textformat.size", label: "设置") {
                     showsBookCard = false
@@ -496,13 +498,15 @@ struct ReaderMenu: View {
                     vm.showMenu = false
                     vm.showTOC = true
                 }
-                menuButton("搜索", item: .search, icon: "magnifyingglass") {
-                    vm.showMenu = false
-                    vm.showSearch = true
+                if !isComic {
+                    menuButton("搜索", item: .search, icon: "magnifyingglass") {
+                        vm.showMenu = false
+                        vm.showSearch = true
+                    }
+                    ReadAloudMenuButton(vm: vm, speech: vm.speech, iconSize: toolbarIconSize,
+                                        customIcon: appTheme.isStandard ? nil
+                                            : ThemeAssetStore.shared.image(for: appTheme.customization.readerToolbarIcon(.tts, dark: isDark)))
                 }
-                ReadAloudMenuButton(vm: vm, speech: vm.speech, iconSize: toolbarIconSize,
-                                    customIcon: appTheme.isStandard ? nil
-                                        : ThemeAssetStore.shared.image(for: appTheme.customization.readerToolbarIcon(.tts, dark: isDark)))
                 menuButton(vm.autoPaging ? "停止" : "自动", item: nil, icon: vm.autoPaging ? "stop.circle" : "play.circle") {
                     if vm.autoPaging { vm.stopAutoPage() } else { vm.startAutoPage() }
                 }
@@ -524,6 +528,9 @@ struct ReaderMenu: View {
 
     // MARK: 书籍卡片
 
+    /// 漫画（CBZ）：只有图片，没有文字，文字相关的工具都不显示
+    private var isComic: Bool { vm.book.format == "cbz" }
+
     private var bookCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
@@ -543,9 +550,11 @@ struct ReaderMenu: View {
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
                 // 加书签改为下拉页面；这里放正则高亮
-                bookAction("正则高亮", icon: "highlighter",
-                           tint: ReaderHighlightStore.shared.enabled ? Color.accentColor : nil) {
-                    openSettings(.highlight)
+                if !isComic {
+                    bookAction("正则高亮", icon: "highlighter",
+                               tint: ReaderHighlightStore.shared.enabled ? Color.accentColor : nil) {
+                        openSettings(.highlight)
+                    }
                 }
                 bookAction("书签列表", icon: "list.star") {
                     vm.tocTab = 1
@@ -557,9 +566,11 @@ struct ReaderMenu: View {
                     vm.showMenu = false
                     vm.showTOC = true
                 }
-                bookAction("替换净化", icon: "wand.and.stars") {
-                    vm.showMenu = false
-                    vm.showReplaceRules = true
+                if !isComic {
+                    bookAction("替换净化", icon: "wand.and.stars") {
+                        vm.showMenu = false
+                        vm.showReplaceRules = true
+                    }
                 }
                 bookAction("本章开头", icon: "arrow.up.to.line") {
                     showsBookCard = false
@@ -652,7 +663,7 @@ struct ReaderMenu: View {
     private var styleMainPage: some View {
         let _ = settings.themeRevision
         return VStack(spacing: 12) {
-            fontRow
+            if !isComic { fontRow }
             brightnessRow
             swatchRow(dark: false)
             swatchRow(dark: true)
@@ -664,24 +675,26 @@ struct ReaderMenu: View {
             }
             pageModeRow
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
-                styleTile("间距设置", icon: "text.alignleft") { showsSpacing = true }
-                styleTile("标题样式", icon: "textformat") { openSettings(.titleStyle) }
+                if !isComic {
+                    styleTile("间距设置", icon: "text.alignleft") { showsSpacing = true }
+                    styleTile("标题样式", icon: "textformat") { openSettings(.titleStyle) }
+                    styleTile("朗读设置", icon: "speaker.wave.2") {
+                        vm.showMenu = false
+                        vm.showReadAloud = true
+                    }
+                    PopoverMenu(items: ChineseConversion.allCases.map { mode in
+                        PopoverMenuItem(title: mode.title, checked: settings.chineseConversion == mode) {
+                            settings.chineseConversion = mode
+                        }
+                    }) {
+                        tileLabel(settings.chineseConversion == .off ? "繁简转换" : settings.chineseConversion.title,
+                                  icon: "character.book.closed.zh", active: settings.chineseConversion != .off)
+                    }
+                    .accessibilityLabel("繁简转换")
+                    styleTile("文字加粗", icon: "bold", active: settings.boldText) { settings.boldText.toggle() }
+                }
                 styleTile("页眉页脚", icon: "doc.text") { openSettings(.headerFooter) }
                 styleTile("主题背景", icon: "paintpalette") { openSettings(.theme) }
-                styleTile("朗读设置", icon: "speaker.wave.2") {
-                    vm.showMenu = false
-                    vm.showReadAloud = true
-                }
-                PopoverMenu(items: ChineseConversion.allCases.map { mode in
-                    PopoverMenuItem(title: mode.title, checked: settings.chineseConversion == mode) {
-                        settings.chineseConversion = mode
-                    }
-                }) {
-                    tileLabel(settings.chineseConversion == .off ? "繁简转换" : settings.chineseConversion.title,
-                              icon: "character.book.closed.zh", active: settings.chineseConversion != .off)
-                }
-                .accessibilityLabel("繁简转换")
-                styleTile("文字加粗", icon: "bold", active: settings.boldText) { settings.boldText.toggle() }
                 styleTile("更多设置", icon: "ellipsis.circle") { openSettings(.all) }
             }
         }

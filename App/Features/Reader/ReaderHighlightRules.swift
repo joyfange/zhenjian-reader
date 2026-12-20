@@ -409,7 +409,7 @@ struct ReaderHighlightSettingsPage: View {
         MinePage(title: "正则高亮") {
             ReaderHighlightPreview(rules: store.enabled ? store.rules.filter(\.enabled) : [],
                                    settings: settings, systemDark: systemDark)
-            MinePageSection(title: nil, footer: "打开后，正文里符合规则的文字按规则显示；对 TXT 与在线排版的正文生效。") {
+            MinePageSection(title: nil, footer: "打开后，正文里符合规则的文字按规则显示；TXT、EPUB、MOBI、Markdown 都生效（漫画没有文字，不适用）。") {
                 Toggle("正则高亮", isOn: Binding(get: { store.enabled }, set: { store.setEnabled($0) }))
                     .frame(minHeight: 50)
             }

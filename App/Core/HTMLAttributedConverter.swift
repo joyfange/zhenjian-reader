@@ -117,6 +117,8 @@ struct EPUBChapterContent {
     let backgroundImagePath: String?
     /// 元素 id（及 <a name>）在正文里的位置：目录里带锚点的条目跳到这里
     var anchors: [String: Int] = [:]
+    /// 章首标题（正文之前的 h1–h3）在正文里的范围：开了组合标题样式时用标题样式替换它
+    var titleRange: NSRange? = nil
 }
 
 /// 元素的计算样式（可继承部分 + 本元素部分）
@@ -210,6 +212,9 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
     private var continuesLine = false
     /// 刚插入盒子顶部占位：下一段不再加段前距（已算在占位里）
     private var suppressSpacingBefore = false
+    /// 章首标题的范围；正文出现后不再记录
+    private var headingRange: NSRange?
+    private var bodyTextStarted = false
     private var decorations: [BlockDecoration] = []
 
     private static let blockTags: Set<String> = [
@@ -767,7 +772,16 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         }
         pendingLineBreak = false
         if atParagraphStart { paragraphStart = output.length }
+        let appended = NSRange(location: output.length, length: (value as NSString).length)
         output.append(NSAttributedString(string: value, attributes: attributes(for: computed)))
+        if !bodyTextStarted {
+            let inHeading = frames.contains { ["h1", "h2", "h3"].contains($0.element.tag) }
+            if inHeading {
+                headingRange = headingRange.map { NSUnionRange($0, appended) } ?? appended
+            } else if !value.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{3000}"))).isEmpty {
+                bodyTextStarted = true
+            }
+        }
         atParagraphStart = false
         continuesLine = false
         suppressSpacingBefore = false
@@ -1001,8 +1015,16 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
             return EPUBChapterContent(text: replacement, backgroundImagePath: bodyBackground)
         }
         let length = output.length
+        var title: NSRange?
+        if let headingRange, NSMaxRange(headingRange) <= length {
+            // 连同标题后面的换行一起替换
+            var end = NSMaxRange(headingRange)
+            let string = output.string as NSString
+            while end < length, [0x0A, 0x2028].contains(string.character(at: end)) { end += 1 }
+            title = NSRange(location: headingRange.location, length: end - headingRange.location)
+        }
         return EPUBChapterContent(text: output, backgroundImagePath: bodyBackground,
-                                  anchors: anchors.mapValues { min($0, length) })
+                                  anchors: anchors.mapValues { min($0, length) }, titleRange: title)
     }
 
     private func plainTextFallback(_ data: Data) -> NSAttributedString {

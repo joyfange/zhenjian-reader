@@ -789,6 +789,9 @@ struct ReaderTitleStylePage: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
+        // 固定高度：换预设时预览高度不变，下面的内容不会上下跳
+        .frame(height: 190, alignment: .top)
+        .clipped()
         .background(Color(uiColor: palette.backgroundColor), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
     }
@@ -796,7 +799,7 @@ struct ReaderTitleStylePage: View {
     // MARK: 简单样式
 
     private var simpleSection: some View {
-        MinePageSection(title: "简单样式") {
+        MinePageSection(title: "简单样式", footer: "简单样式用于 TXT；EPUB、MOBI 等保留书里自带的标题。想让所有格式的标题统一，请用组合样式。") {
             ValueSlider(title: "标题字号（比正文大）", value: $settings.titleSizeDelta, range: 0...16, step: 1,
                         format: { "+" + ValueSlider.integer($0) }, unit: "pt")
             MinePageDivider()
