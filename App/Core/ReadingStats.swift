@@ -198,6 +198,47 @@ final class ReadingStatsStore: ObservableObject {
         save()
     }
 
+    /// 每本书的阅读记录（参照 legado「阅读记录」）：阅读、听书秒数，读过几天，最后一次阅读的日期
+    struct BookRecord {
+        var read = 0
+        var listen = 0
+        var days = 0
+        var last: Date?
+        var total: Int { read + listen }
+    }
+
+    func bookRecords() -> [UUID: BookRecord] {
+        var result: [UUID: BookRecord] = [:]
+        for (key, day) in days {
+            let date = Self.date(key)
+            var touched = Set<UUID>()
+            for (id, value) in day.read {
+                guard let uuid = UUID(uuidString: id) else { continue }
+                result[uuid, default: BookRecord()].read += value
+                touched.insert(uuid)
+            }
+            for (id, value) in day.listen {
+                guard let uuid = UUID(uuidString: id) else { continue }
+                result[uuid, default: BookRecord()].listen += value
+                touched.insert(uuid)
+            }
+            for uuid in touched {
+                result[uuid]?.days += 1
+                if let date, (result[uuid]?.last).map({ date > $0 }) ?? true { result[uuid]?.last = date }
+            }
+        }
+        return result
+    }
+
+    /// 清空全部阅读记录
+    func clearAll() {
+        days = [:]
+        readMark = nil
+        listenMark = nil
+        dirty = true
+        save()
+    }
+
     /// 最长连续阅读天数
     var longestStreak: Int {
         let calendar = Calendar.current

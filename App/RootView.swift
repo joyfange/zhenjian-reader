@@ -80,10 +80,10 @@ enum RootTab: Hashable, CaseIterable {
 
     var symbol: String {
         switch self {
-        case .bookshelf: return "books.vertical"
-        case .notes: return "highlighter"
-        case .stats: return "chart.bar"
-        case .mine: return "person"
+        case .bookshelf: return "books.vertical.fill"
+        case .notes: return "bookmark.fill"
+        case .stats: return "chart.bar.fill"
+        case .mine: return "person.fill"
         case .search: return "magnifyingglass"
         }
     }
@@ -394,7 +394,7 @@ struct ClassicTabBar: View {
 /// Tab 图标：SF 符号按大小渲染（跟随强调色），自定义图片缩放后按原色显示
 enum TabIconRenderer {
     static func symbol(_ name: String, size: CGFloat) -> UIImage {
-        let config = UIImage.SymbolConfiguration(pointSize: size * 0.78, weight: .regular)
+        let config = UIImage.SymbolConfiguration(pointSize: size * 0.78, weight: .semibold)
         return (UIImage(systemName: name, withConfiguration: config) ?? UIImage()).withRenderingMode(.alwaysTemplate)
     }
 

@@ -236,7 +236,7 @@ private final class HTTPUploadConnection: @unchecked Sendable {
 
     private static let page = """
     <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>拾页 · 传书</title>
+    <title>枕简 · 传书</title>
     <style>
     body{margin:0;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:linear-gradient(135deg,#eef2f7,#f7f1ea);min-height:100vh;display:flex;align-items:center;justify-content:center;color:#222}
     .card{width:min(560px,92vw);background:rgba(255,255,255,.72);backdrop-filter:blur(20px);border-radius:28px;padding:36px;box-shadow:0 20px 60px rgba(0,0,0,.08)}
@@ -246,7 +246,7 @@ private final class HTTPUploadConnection: @unchecked Sendable {
     ul{list-style:none;padding:0;margin:20px 0 0}li{display:flex;justify-content:space-between;padding:10px 0;border-bottom:1px solid #eee;font-size:14px}
     .ok{color:#16a34a}.err{color:#dc2626}.wait{color:#999}
     </style></head><body><div class="card">
-    <h1>拾页 · 传书</h1><p>把书拖到下面，或点击选择文件。支持 TXT、EPUB、MOBI、AZW3、PDF、Markdown、CBZ。传书时请保持手机上的传书页面打开。</p>
+    <h1>枕简 · 传书</h1><p>把书拖到下面，或点击选择文件。支持 TXT、EPUB、MOBI、AZW3、PDF、Markdown、CBZ。传书时请保持手机上的传书页面打开。</p>
     <div id="drop">拖到这里，或点击选择文件<input id="file" type="file" multiple hidden></div><ul id="list"></ul></div>
     <script>
     const drop=document.getElementById('drop'),input=document.getElementById('file'),list=document.getElementById('list');

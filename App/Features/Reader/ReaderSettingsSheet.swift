@@ -115,18 +115,6 @@ struct ReaderSettingsSheet: View {
                             .cardFootnote()
                     }
                 }
-                SettingsCard(title: "正文显示") {
-                    NavigationLink {
-                        ReaderHighlightSettingsPage(settings: settings, systemDark: systemDark)
-                    } label: {
-                        navLine("正则高亮", detail: ReaderHighlightStore.shared.enabled ? "已开启" : "已关闭")
-                    }
-                    .buttonStyle(.plain)
-                    Text("给对话、提示等按正则换颜色、加色块。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .cardFootnote()
-                }
                 SettingsCard(title: "屏幕") {
                     Toggle("阅读时屏幕常亮", isOn: $settings.keepScreenOn)
                 }
@@ -339,12 +327,6 @@ struct ReaderSettingsSheet: View {
                         .foregroundStyle(.tertiary)
                 }
                 .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            NavigationLink {
-                ReaderHighlightSettingsPage(settings: settings, systemDark: systemDark)
-            } label: {
-                navLine("正则高亮", detail: ReaderHighlightStore.shared.enabled ? "已开启" : "已关闭")
             }
             .buttonStyle(.plain)
         }
