@@ -150,7 +150,7 @@ enum BackupError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .notBackup: return "这不是枕间阅读的备份文件"
+        case .notBackup: return "这不是拾页的备份文件"
         case .webdav(let message): return message
         }
     }

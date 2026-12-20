@@ -17,7 +17,7 @@ struct OnboardingView: View {
         Page(icon: "square.and.arrow.down.on.square", tint: .blue, title: "把书放进书架",
              detail: "支持 TXT、EPUB、MOBI / AZW3、PDF、Markdown、漫画 CBZ",
              points: [("plus.circle", "书架右上角「+」从「文件」导入"),
-                      ("square.and.arrow.up", "在其他 App 里分享或「用枕间阅读打开」"),
+                      ("square.and.arrow.up", "在其他 App 里分享或「用拾页打开」"),
                       ("wifi", "「我的 › 局域网传书」用电脑浏览器拖进来")]),
         Page(icon: "book.pages", tint: .orange, title: "舒服地读，安心地听",
              detail: "排版、主题、翻页方式都可以按自己的习惯调",

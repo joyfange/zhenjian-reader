@@ -162,8 +162,7 @@ struct ReaderView: View {
         .onChange(of: settings.brightness) { _, _ in applyScreenSettings() }
         .sheet(isPresented: $vm.showSearch) {
             BookSearchView(vm: vm)
-                .presentationDetents([.medium, .large])
-                .glassSheetBackground()
+                .readerHalfSheet()
         }
         .sheet(isPresented: $vm.showReplaceRules) {
             NavigationStack {
@@ -174,8 +173,7 @@ struct ReaderView: View {
                         }
                     }
             }
-            .presentationDetents([.large])
-            .glassSheetBackground()
+            .readerHalfSheet()
         }
         .sheet(item: $vm.replaceDraft) { rule in
             ReplaceRuleEditor(rule: rule, groups: ReplaceRuleStore.shared.groups, bookTitle: vm.book.title) {
@@ -190,14 +188,12 @@ struct ReaderView: View {
         }
         .sheet(isPresented: $vm.showTOC) {
             TOCView(vm: vm)
-                .presentationDetents([.medium, .large])
-                .glassSheetBackground()
+                .readerHalfSheet()
         }
         .sheet(isPresented: $vm.showSettings) {
             ReaderSettingsSheet(settings: settings, isEPUB: ["epub", "mobi"].contains(vm.book.format), systemDark: systemDark,
                                 focus: vm.settingsFocus)
-                .presentationDetents([.medium, .large])
-                .glassSheetBackground()
+                .readerHalfSheet()
         }
     }
 
@@ -546,17 +542,17 @@ struct ReaderMenu: View {
                 Spacer(minLength: 0)
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
-                bookAction(vm.currentPageBookmark == nil ? "加书签" : "删书签",
-                           icon: vm.currentPageBookmark == nil ? "bookmark" : "bookmark.slash",
-                           tint: vm.currentPageBookmark == nil ? nil : .orange) {
-                    vm.toggleBookmark()
+                // 加书签改为下拉页面；这里放正则高亮
+                bookAction("正则高亮", icon: "highlighter",
+                           tint: ReaderHighlightStore.shared.enabled ? Color.accentColor : nil) {
+                    openSettings(.highlight)
                 }
                 bookAction("书签列表", icon: "list.star") {
                     vm.tocTab = 1
                     vm.showMenu = false
                     vm.showTOC = true
                 }
-                bookAction("笔记高亮", icon: "highlighter") {
+                bookAction("笔记", icon: "note.text") {
                     vm.tocTab = 2
                     vm.showMenu = false
                     vm.showTOC = true
@@ -913,6 +909,10 @@ struct ReaderMenu: View {
     }
 
     private var chapterControls: some View {
+        ChapterProgressRow(vm: vm)
+    }
+
+    private var oldChapterControls: some View {
             HStack(spacing: 12) {
                 Button {
                     vm.jump(toChapter: vm.position.chapter - 1)
@@ -1502,5 +1502,76 @@ struct BookmarkToastView: View {
         .background(.regularMaterial, in: Capsule())
         .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
         .accessibilityHidden(true)
+    }
+}
+
+
+// MARK: - 章节进度（参照 Yuedu / legado：上一章 · 拖动跳章 · 下一章）
+
+struct ChapterProgressRow: View {
+    @ObservedObject var vm: ReaderViewModel
+    /// 拖动中的目标章节；松手才跳转
+    @State private var dragging: Double?
+
+    private var count: Int { vm.chapters.count }
+    private var current: Int { vm.position.chapter }
+    private var shownIndex: Int {
+        let value = dragging.map { Int($0.rounded()) } ?? current
+        return min(max(value, 0), max(count - 1, 0))
+    }
+
+    private var title: String {
+        guard vm.chapters.indices.contains(shownIndex) else { return vm.currentChapterTitle }
+        return dragging == nil ? vm.currentChapterTitle : vm.chapters[shownIndex].title
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title.isEmpty ? "第 \(shownIndex + 1) 章" : title)
+                    .font(.footnote.weight(.medium))
+                    .lineLimit(1)
+                    .foregroundStyle(dragging == nil ? Color.primary : Color.accentColor)
+                Spacer(minLength: 8)
+                Text(dragging == nil
+                     ? "\(current + 1)/\(count) · " + String(format: "%.1f%%", vm.progress(of: vm.position) * 100)
+                     : "\(shownIndex + 1)/\(count)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            HStack(spacing: 10) {
+                stepButton("上一章", enabled: current > 0) { vm.jump(toChapter: current - 1) }
+                if count > 1 {
+                    Slider(value: Binding(get: { dragging ?? Double(current) },
+                                          set: { dragging = $0 }),
+                           in: 0...Double(count - 1), step: 1) { editing in
+                        if !editing, let target = dragging {
+                            let index = Int(target.rounded())
+                            dragging = nil
+                            if index != current { vm.jump(toChapter: index) }
+                        }
+                    }
+                    .accessibilityLabel("章节进度")
+                    .accessibilityValue("第 \(shownIndex + 1) 章，共 \(count) 章")
+                } else {
+                    Capsule().fill(Color.primary.opacity(0.1)).frame(height: 4).frame(maxWidth: .infinity)
+                }
+                stepButton("下一章", enabled: current < count - 1) { vm.jump(toChapter: current + 1) }
+            }
+        }
+    }
+
+    private func stepButton(_ title: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(Capsule().fill(Color.primary.opacity(0.08)))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.35)
     }
 }

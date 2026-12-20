@@ -15,11 +15,12 @@ struct ReaderSettingsSheet: View {
 
     /// 「我的」里按分区单独打开：字体与排版、主题与背景、翻页与显示
     enum Focus: String, Hashable {
-        case all, typography, theme, pageTurn, readerTheme, titleStyle, headerFooter, textProcessing
+        case all, typography, theme, pageTurn, readerTheme, titleStyle, headerFooter, textProcessing, highlight
 
         var title: String {
             switch self {
             case .titleStyle: return "标题样式"
+            case .highlight: return "正则高亮"
             case .headerFooter: return "页眉与页脚"
             case .textProcessing: return "文字处理"
             case .all: return "阅读设置"
@@ -44,6 +45,8 @@ struct ReaderSettingsSheet: View {
                 NavigationStack { moreSettings }
             } else if focus == .headerFooter {
                 NavigationStack { ReaderTipSettingsPage(settings: settings, systemDark: systemDark) }
+            } else if focus == .highlight {
+                NavigationStack { ReaderHighlightSettingsPage(settings: settings, systemDark: systemDark) }
             } else if focus == .titleStyle {
                 NavigationStack { ReaderTitleStylePage(settings: settings, systemDark: systemDark) }
             } else {

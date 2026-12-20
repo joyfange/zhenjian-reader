@@ -61,7 +61,7 @@ struct MineView: View {
                     section("更多") {
                         linkRow("其他设置", icon: "gearshape", value: nil) { OtherSettingsView() }
                         linkRow("隐私说明", icon: "lock.shield", value: nil) { PrivacyView() }
-                        linkRow("关于枕间阅读", icon: "info.circle", value: AboutView.version) { AboutView() }
+                        linkRow("关于拾页", icon: "info.circle", value: AboutView.version) { AboutView() }
                     }
                 }
                 .padding(.horizontal, 20)
@@ -193,7 +193,7 @@ struct AboutView: View {
             VStack(spacing: 22) {
                 VStack(spacing: 12) {
                     AppBadge(size: 96)
-                    Text("枕间阅读").font(.themed(.title).bold())
+                    Text("拾页").font(.themed(.title).bold())
                     Text("版本 \(Self.version)").font(.themed(.subheadline)).foregroundStyle(.secondary)
                 }
                 .padding(.top, 30)
@@ -254,7 +254,7 @@ struct AcknowledgementsView: View {
                 }
                 .padding(.vertical, 4)
             } footer: {
-                Text("枕间阅读的代码为原创实现。功能设计参考了开源阅读软件 legado 及其 iOS 移植，在此致谢。")
+                Text("拾页的代码为原创实现。功能设计参考了开源阅读软件 legado 及其 iOS 移植，在此致谢。")
             }
         }.glassListRow() }
         .scrollContentBackground(.hidden)

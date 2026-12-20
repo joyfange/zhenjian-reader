@@ -105,7 +105,7 @@ final class AppearanceLiveModel: ObservableObject {
 
     func importShareCode(_ text: String?) {
         guard let text, let data = ThemeFileCodec.data(fromShareCode: text) else {
-            message = "剪贴板里没有枕间主题码。请先复制完整的分享码。"
+            message = "剪贴板里没有主题码。请先复制完整的分享码。"
             return
         }
         prepareImport(data: data)

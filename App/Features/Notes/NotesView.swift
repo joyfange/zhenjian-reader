@@ -72,7 +72,7 @@ struct NotesView: View {
                     }
                     if !isSelecting {
                         ToolbarItem(placement: .topBarTrailing) {
-                            ShareLink(item: markdown(), preview: SharePreview("枕间阅读笔记")) {
+                            ShareLink(item: markdown(), preview: SharePreview("拾页笔记")) {
                                 Image(systemName: "square.and.arrow.up")
                             }
                         }
@@ -166,7 +166,7 @@ struct NotesView: View {
 
     /// 导出成 Markdown：每本书一节，划线用引用，笔记跟在后面
     private func markdown(only ids: Set<UUID>? = nil) -> String {
-        var lines = ["# 枕间阅读笔记", ""]
+        var lines = ["# 拾页笔记", ""]
         for whole in groups {
             let group = (book: whole.book, items: ids.map { set in whole.items.filter { set.contains($0.id) } } ?? whole.items)
             if group.items.isEmpty { continue }

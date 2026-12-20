@@ -7,7 +7,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.30.0"
+    MARKETING_VERSION: "0.31.0"
     CURRENT_PROJECT_VERSION: "1"
 targets:
   ZhenjianReader:
@@ -18,7 +18,7 @@ targets:
     info:
       path: App/Info.plist
       properties:
-        CFBundleDisplayName: 枕间阅读
+        CFBundleDisplayName: 拾页
         CFBundleName: $(PRODUCT_NAME)
         CFBundleExecutable: $(EXECUTABLE_NAME)
         CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)

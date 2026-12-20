@@ -81,3 +81,15 @@ extension View {
             .listRowSeparator(.hidden)
     }
 }
+
+
+extension View {
+    /// 阅读页弹出的页面：参照 legado 半屏弹出（可上拉到全屏），带拖动条
+    func readerHalfSheet() -> some View {
+        self
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .presentationContentInteraction(.scrolls)
+            .glassSheetBackground()
+    }
+}
