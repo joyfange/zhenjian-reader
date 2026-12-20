@@ -20,17 +20,6 @@ jobs:
           if [ -n "$XC" ]; then sudo xcode-select -s "$XC"; fi
           xcodebuild -version
 
-      - name: CoreText probe (iOS simulator)
-        run: |
-          set +e
-          RT=$(xcrun simctl list runtimes | grep -o 'com.apple.CoreSimulator.SimRuntime.iOS[^ ]*' | tail -1)
-          DEV=$(xcrun simctl create probe "iPhone 16" "$RT" 2>/dev/null || xcrun simctl create probe com.apple.CoreSimulator.SimDeviceType.iPhone-16 "$RT")
-          xcrun simctl boot "$DEV"
-          SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
-          xcrun --sdk iphonesimulator swiftc -target arm64-apple-ios17.0-simulator -sdk "$SDK" Tools/ctprobe_ios.swift -o probe_ios
-          xcrun simctl spawn "$DEV" "$PWD/probe_ios"
-          true
-
       - name: Install XcodeGen
         run: brew install xcodegen
 
@@ -51,6 +40,21 @@ jobs:
             CURRENT_PROJECT_VERSION=${{ github.run_number }} \
             build | tee build.log | grep -E "error:|warning: unre|BUILD (SUCCEEDED|FAILED)" || true
           grep -q "BUILD SUCCEEDED" build.log && test -f build/Build/Products/Release-iphoneos/ZhenjianReader.app/ZhenjianReader
+
+      - name: Title layout self test (simulator)
+        run: |
+          set +e
+          xcodebuild -project ZhenjianReader.xcodeproj -scheme ZhenjianReader -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath simbuild CODE_SIGNING_ALLOWED=NO build > sim.log 2>&1
+          grep -E "error:|BUILD (SUCCEEDED|FAILED)" sim.log | head -20
+          RT=$(xcrun simctl list runtimes | grep -o 'com.apple.CoreSimulator.SimRuntime.iOS[^ ]*' | tail -1)
+          DEV=$(xcrun simctl create selftest com.apple.CoreSimulator.SimDeviceType.iPhone-16 "$RT")
+          xcrun simctl boot "$DEV"
+          APP=$(ls -d simbuild/Build/Products/Debug-iphonesimulator/*.app | head -1)
+          xcrun simctl install "$DEV" "$APP"
+          BID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist")
+          timeout 120 xcrun simctl launch --console-pty "$DEV" "$BID" -zjSelfTest
+          true
 
       - name: Package IPA
         run: |
