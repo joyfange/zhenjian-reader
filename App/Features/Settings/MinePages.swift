@@ -2,7 +2,7 @@ import SwiftUI
 import SwiftData
 import AVFoundation
 
-// 「我的」里的二级页面（参照 legado / Yuedu 的设置分区，代码自写）：
+// 「我的」里的二级页面（参照 主流阅读软件 / 主流阅读软件 的设置分区，代码自写）：
 // 单选列表、字体管理、朗读设置、TXT 目录规则、存储空间、其他设置、隐私说明
 
 // MARK: - 通用：玻璃分组
@@ -97,7 +97,7 @@ struct OptionListPage<Value: Hashable>: View {
 
 // MARK: - 字体管理
 
-/// 字体管理（参照 legado：书籍字体 + 界面字体；结合 Yuedu：一次导入多个、预览、正在使用的字体删除后回到系统默认）
+/// 字体管理（参照 主流阅读软件：书籍字体 + 界面字体；结合 主流阅读软件：一次导入多个、预览、正在使用的字体删除后回到系统默认）
 /// 导入的字体文件放在同一个字体库里，书籍正文和应用界面都能用。
 struct FontManagerView: View {
     enum Part: String, CaseIterable, Identifiable {
@@ -505,7 +505,7 @@ struct ReadAloudSettingsView: View {
             }
             // 2. 声音从哪里来
             MinePageSection(title: "语音来源",
-                            footer: "系统语音不用联网；微软在线语音免费、声音自然；朗读源与 legado 格式一致，可以导入别人分享的；云端语音用你自己的密钥，能按语气朗读。在线语音某段失败时会自动改用系统语音继续读。") {
+                            footer: "系统语音不用联网；微软在线语音免费、声音自然；朗读源使用通用格式，可以导入别人分享的；云端语音用你自己的密钥，能按语气朗读。在线语音某段失败时会自动改用系统语音继续读。") {
                 NavigationLink { SystemVoicesPage(speech: speech) } label: {
                     valueRow("系统语音", "\(ReadAloudController.voiceOptions.count) 个")
                 }
@@ -606,7 +606,7 @@ struct ReadAloudSettingsView: View {
                 .buttonStyle(.plain)
             }
             // 7. 看起来
-            MinePageSection(title: "朗读高亮", footer: "文字变色：正在读的段落改用高亮色文字；底色框：在正在读的段落下面铺一层浅浅的高亮色（参照 Yuedu）。翻页和滚动模式都一样。") {
+            MinePageSection(title: "朗读高亮", footer: "文字变色：正在读的段落改用高亮色文字；底色框：在正在读的段落下面铺一层浅浅的高亮色。翻页和滚动模式都一样。") {
                 Toggle("朗读高亮", isOn: $speech.highlightEnabled).frame(minHeight: 50)
                 if speech.highlightEnabled {
                     MinePageDivider()
@@ -914,8 +914,8 @@ struct StorageView: View {
     private var total: Int { sizes.values.reduce(0, +) }
 
     var body: some View {
-        MinePage(title: "存储空间") {
-            MinePageSection(title: nil, footer: "缓存、临时文件在「我的 › 缓存管理」里清理。") {
+        MinePage(title: "书籍占用") {
+            MinePageSection(title: nil) {
                 HStack {
                     Text("书籍共占用")
                     Spacer()

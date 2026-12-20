@@ -1,10 +1,10 @@
 import SwiftData
 import SwiftUI
 
-// MARK: - TXT 目录规则管理（legado + Yuedu）
+// MARK: - TXT 目录规则管理（主流阅读软件 + 主流阅读软件）
 //
-// legado：启用勾选、左滑启用 / 停用、删除、拖动排序、新建、导入导出 JSON、恢复内置规则、标题处理 JS、测试文本。
-// Yuedu：分卷正则、示例、用书架上的 TXT 预览分章结果、从网址导入、删除确认、自动识别取章节最多的规则。
+// 主流阅读软件：启用勾选、左滑启用 / 停用、删除、拖动排序、新建、导入导出 JSON、恢复内置规则、标题处理 JS、测试文本。
+// 主流阅读软件：分卷正则、示例、用书架上的 TXT 预览分章结果、从网址导入、删除确认、自动识别取章节最多的规则。
 // 另外：搜索、多选（全选 / 反选 / 批量启用停用 / 导出 / 删除 / 置顶置底）、复制、上移下移。
 
 struct TOCRulesView: View {
@@ -121,7 +121,7 @@ struct TOCRulesView: View {
             Button("导入") { Task { await importFromURL() } }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("legado 的 TXT 目录规则 JSON 网址")
+            Text("TXT 目录规则 JSON 网址")
         }
         .alert("TXT 目录规则", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("好", role: .cancel) {}
@@ -351,7 +351,7 @@ struct TOCRuleEditor: View {
                     } header: {
                         Text("章节正则")
                     } footer: {
-                        Text("和 legado 一样按多行模式匹配，不会自动加 ^；每处匹配到的文字就是一章的标题。")
+                        Text("按多行模式匹配，不会自动加 ^；每处匹配到的文字就是一章的标题。")
                     }
                     Section {
                         regexField("选填", text: $rule.volumeRule)

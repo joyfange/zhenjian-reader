@@ -1,19 +1,19 @@
 import Foundation
 import JavaScriptCore
 
-// MARK: - TXT 目录规则（合并 legado 与 Yuedu）
+// MARK: - TXT 目录规则（合并 主流阅读软件 与 主流阅读软件）
 //
-// - 字段与 legado 的 TxtTocRule 一致（name / rule / replacement / example / serialNumber / enable），
-//   也读 legado MD3 与 Yuedu 的 chapterRule、volumeRule，导入导出可以直接互通。
+// - 字段与 主流阅读软件 的 TxtTocRule 一致（name / rule / replacement / example / serialNumber / enable），
+//   也读 主流阅读软件 MD3 与 主流阅读软件 的 chapterRule、volumeRule，导入导出可以直接互通。
 // - 列表里的规则全部可以编辑、启用 / 停用、排序、删除；内置规则删掉后可以「恢复内置规则」。
-// - 自动分章：所有启用的规则各自匹配，找到章节最多的那条胜出，数量相同取靠前的（Yuedu）。
-// - 分卷正则：卷名只在后面紧跟章节标题时才算一章（Yuedu）。
-// - 标题处理 JavaScript：用 result 拿到标题，返回新标题（legado 的 replacement）。
+// - 自动分章：所有启用的规则各自匹配，找到章节最多的那条胜出，数量相同取靠前的（主流阅读软件）。
+// - 分卷正则：卷名只在后面紧跟章节标题时才算一章（主流阅读软件）。
+// - 标题处理 JavaScript：用 result 拿到标题，返回新标题（主流阅读软件 的 replacement）。
 
 struct TXTTocRule: Identifiable, Hashable {
     var id = UUID()
     var name: String
-    /// 章节正则（多行模式，和 legado 一样不自动加 ^）
+    /// 章节正则（多行模式，和 主流阅读软件 一样不自动加 ^）
     var rule: String
     /// 分卷正则（可空）
     var volumeRule: String = ""
@@ -23,7 +23,7 @@ struct TXTTocRule: Identifiable, Hashable {
     var enable = true
     /// 内置规则的标识（恢复内置规则时用）；自己建的为 nil
     var builtin: String? = nil
-    /// 从 legado 导入时的原 id（再次导入同一条时更新而不是重复添加）
+    /// 从 主流阅读软件 导入时的原 id（再次导入同一条时更新而不是重复添加）
     var legadoID: Int64? = nil
 
     var isBuiltin: Bool { builtin != nil }
@@ -56,7 +56,7 @@ extension TXTTocRule: Codable {
         } else {
             id = UUID()
         }
-        // legado 的 id 是数字（有时写成字符串）
+        // 主流阅读软件 的 id 是数字（有时写成字符串）
         if let number = try? c.decodeIfPresent(Int64.self, forKey: .id) {
             legadoID = number
         } else if let text = try? c.decodeIfPresent(String.self, forKey: .id), let number = Int64(text) {
@@ -86,7 +86,7 @@ extension TXTTocRule: Codable {
     }
 }
 
-/// legado 格式导出（legado、legado MD3、Yuedu 都能导入）
+/// 主流阅读软件 格式导出（主流阅读软件、主流阅读软件 MD3、主流阅读软件 都能导入）
 private struct LegadoTocRuleExport: Encodable {
     let id: Int64
     let name: String
@@ -132,7 +132,7 @@ enum TXTTocRuleDefaults {
     private static let legadoNumerals = #"[\d〇零一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]"#
     private static let volume = #"^[ \t\u3000]*第[0-9０-９零〇一二两三四五六七八九十百千万]{1,6}[卷部篇][^\n]{0,30}$"#
 
-    /// 新装时的默认规则：前四条是原来的自动识别（默认启用），后面是可手动选用的格式和 legado 的默认规则（默认停用）
+    /// 新装时的默认规则：前四条是原来的自动识别（默认启用），后面是可手动选用的格式和 主流阅读软件 的默认规则（默认停用）
     static let rules: [TXTTocRule] = [
         TXTTocRule(name: "第X章（含序章、番外）",
                    rule: blank + "(?:第[\(digits)]{1,9}[章节回卷集部篇幕话][^\\n]{0,40}|(?:序章|序言|序幕|楔子|引子|引言|前言|尾声|后记|终章|番外|完本感言)[^\\n]{0,30})$",
@@ -167,7 +167,7 @@ enum TXTTocRuleDefaults {
         TXTTocRule(name: "书名 + 序号",
                    rule: blank + #"[^\n\s]{2,15}?"# + "\(space)*[（(]?[\(digits)]{1,6}[)）]?\(space)*$",
                    example: "某某书 12\n某某书（十二）", enable: false, builtin: "zj.titleNumber"),
-        // 以下为 legado 的默认目录规则（正则来自 legado 的默认数据）
+        // 以下为 主流阅读软件 的默认目录规则（正则来自 主流阅读软件 的默认数据）
         TXTTocRule(name: "目录（去空白）",
                    rule: #"(?<=[　\s])(?:序章|楔子|正文(?!完|结)|终章|后记|尾声|番外|第\s{0,4}"# + legadoNumerals + #"+?\s{0,4}(?:章|节(?!课)|卷|集(?![合和]))).{0,30}$"#,
                    volumeRule: #"第\s{0,4}"# + legadoNumerals + #"+?\s{0,4}(?:卷|集(?![合和]))"#,
@@ -339,7 +339,7 @@ final class TXTTocRuleStore: ObservableObject {
         return restored
     }
 
-    /// 导入 legado / Yuedu / 本软件导出的目录规则 JSON（数组或单条）；返回导入或更新的条数
+    /// 导入 主流阅读软件 / 主流阅读软件 / 本软件导出的目录规则 JSON（数组或单条）；返回导入或更新的条数
     func importData(_ data: Data) throws -> Int {
         let decoded: [TXTTocRule]
         if let list = try? JSONDecoder().decode([TXTTocRule].self, from: data) {
@@ -370,7 +370,7 @@ final class TXTTocRuleStore: ObservableObject {
         return count
     }
 
-    /// 导出为 legado 格式 JSON；ids 为空时导出全部
+    /// 导出为 主流阅读软件 格式 JSON；ids 为空时导出全部
     func exportFile(_ ids: Set<UUID> = []) -> URL? {
         let base = Int64(Date().timeIntervalSince1970 * 1000)
         let picked = ids.isEmpty ? rules : rules.filter { ids.contains($0.id) }

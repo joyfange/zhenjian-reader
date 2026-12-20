@@ -9,7 +9,7 @@ import JavaScriptCore
 //   ""                    系统默认中文语音
 //   系统语音标识符         iOS 自带语音（旧版本存的就是这个，保持兼容）
 //   "edge:<发言人>"        微软在线语音（Edge 大声朗读，免费）
-//   "http:<朗读源 ID>"     legado 格式的在线朗读源
+//   "http:<朗读源 ID>"     主流阅读软件 格式的在线朗读源
 //   "azure:<发言人>"       Azure 语音（自己的密钥，能演出语气）
 //   "openai:<音色>"        OpenAI 兼容的语音接口（自己的密钥）
 
@@ -551,23 +551,23 @@ enum EdgeTTSClient {
     }
 }
 
-// MARK: - legado 格式的在线朗读源
+// MARK: - 主流阅读软件 格式的在线朗读源
 
 struct HTTPTTSSource: Codable, Identifiable, Hashable {
     var id = UUID()
     var name: String
-    /// 和 legado 一样：可含 {{speakText}}、{{speakSpeed}}、{{js 表达式}}，可用 @js: / <js></js>，
+    /// 和 主流阅读软件 一样：可含 {{speakText}}、{{speakSpeed}}、{{js 表达式}}，可用 @js: / <js></js>，
     /// 也可在后面加 ,{"method":"POST","body":"..."} 发 POST
     var url: String
     /// 请求头 JSON
     var header: String = ""
     /// 返回内容类型校验（可写正则），空表示不校验
     var contentType: String = ""
-    /// 请求时带上网站 Cookie（legado 的 enabledCookieJar）
+    /// 请求时带上网站 Cookie（主流阅读软件 的 enabledCookieJar）
     var enabledCookieJar = false
     /// 登录网址：http(s) 网址会在内置浏览器里打开登录，登录后 Cookie 自动带进朗读请求
     var loginUrl: String = ""
-    /// 账号设置的字段（legado 的 loginUi，JSON 数组，例如 [{"name":"AppKey","type":"text"}]）
+    /// 账号设置的字段（主流阅读软件 的 loginUi，JSON 数组，例如 [{"name":"AppKey","type":"text"}]）
     var loginUi: String = ""
     /// 内置朗读源的标识
     var builtin: String? = nil
@@ -589,7 +589,7 @@ struct HTTPTTSSource: Codable, Identifiable, Hashable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        // legado 导出的 id 是数字时间戳，这里换成自己的 UUID
+        // 主流阅读软件 导出的 id 是数字时间戳，这里换成自己的 UUID
         id = (try? c.decodeIfPresent(UUID.self, forKey: .id)) ?? UUID()
         name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
         url = (try? c.decodeIfPresent(String.self, forKey: .url)) ?? ""
@@ -597,7 +597,7 @@ struct HTTPTTSSource: Codable, Identifiable, Hashable {
         contentType = (try? c.decodeIfPresent(String.self, forKey: .contentType)) ?? ""
         enabledCookieJar = (try? c.decodeIfPresent(Bool.self, forKey: .enabledCookieJar)) ?? false
         loginUrl = (try? c.decodeIfPresent(String.self, forKey: .loginUrl)) ?? ""
-        // legado 的 loginUi 是数组，也可能是字符串
+        // 主流阅读软件 的 loginUi 是数组，也可能是字符串
         if let text = try? c.decodeIfPresent(String.self, forKey: .loginUi) {
             loginUi = text
         } else if let items = try? c.decodeIfPresent([LoginField].self, forKey: .loginUi),
@@ -641,7 +641,7 @@ struct HTTPTTSSource: Codable, Identifiable, Hashable {
         return URL(string: text)
     }
 
-    /// legado 格式的 JSON（导出、复制用）
+    /// 主流阅读软件 格式的 JSON（导出、复制用）
     var legadoJSON: [String: Any] {
         var object: [String: Any] = ["name": name, "url": url, "header": header, "contentType": contentType,
                                      "enabledCookieJar": enabledCookieJar, "loginUrl": loginUrl]
@@ -659,7 +659,7 @@ final class HTTPTTSStore: ObservableObject {
 
     @Published private(set) var sources: [HTTPTTSSource]
 
-    /// 内置朗读源（参照 legado 的默认朗读源，只保留不需要额外脚本的）
+    /// 内置朗读源（参照 主流阅读软件 的默认朗读源，只保留不需要额外脚本的）
     static let builtIns: [HTTPTTSSource] = [
         HTTPTTSSource(name: "百度语音",
                       url: "https://tts.baidu.com/text2audio,{\"method\":\"POST\",\"body\":\"tex={{java.encodeURI(java.encodeURI(speakText))}}&spd={{Math.round((speakSpeed + 5) / 10 + 4)}}&per=0&cuid=baidu_speech_demo&idx=1&cod=2&lan=zh&ctp=1&pdt=301&vol=5&aue=3&pit=5&_res_tag_=audio\"}",
@@ -723,7 +723,7 @@ final class HTTPTTSStore: ObservableObject {
         return added
     }
 
-    /// 导入 legado 的朗读源 JSON（数组或单个）；同名同网址的会覆盖；返回导入个数
+    /// 导入 主流阅读软件 的朗读源 JSON（数组或单个）；同名同网址的会覆盖；返回导入个数
     func importSources(from data: Data) -> Int {
         var incoming: [HTTPTTSSource] = []
         if let list = try? JSONDecoder().decode([HTTPTTSSource].self, from: data) {
@@ -749,7 +749,7 @@ final class HTTPTTSStore: ObservableObject {
         return count
     }
 
-    /// 一个朗读源的 legado JSON 文字（复制用）
+    /// 一个朗读源的 主流阅读软件 JSON 文字（复制用）
     func jsonText(_ id: UUID) -> String? {
         guard let source = source(id),
               let data = try? JSONSerialization.data(withJSONObject: source.legadoJSON, options: [.prettyPrinted, .withoutEscapingSlashes]) else { return nil }
@@ -803,9 +803,9 @@ final class HTTPTTSStore: ObservableObject {
     }
 }
 
-/// 按 legado 朗读源规则拼出请求并取回音频
+/// 按 主流阅读软件 朗读源规则拼出请求并取回音频
 enum HTTPTTSClient {
-    /// legado 的语速：正常为 10（范围约 5～50）
+    /// 主流阅读软件 的语速：正常为 10（范围约 5～50）
     static func speakSpeed(_ speed: Double) -> Int { max(1, Int((speed * 10).rounded())) }
 
     /// 不带 Cookie 的会话（朗读源没开启 Cookie 时用）
@@ -890,7 +890,7 @@ enum HTTPTTSClient {
         if let extra = options["headers"] as? [String: Any] {
             for (key, value) in extra { headers[key] = "\(value)" }
         }
-        // 登录头（legado 的 loginHeader）
+        // 登录头（主流阅读软件 的 loginHeader）
         for (key, value) in parseHeaders(HTTPTTSStore.loginHeader(source.id), context: context) { headers[key] = value }
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
         if method == "POST", request.value(forHTTPHeaderField: "Content-Type") == nil {
@@ -953,7 +953,7 @@ enum HTTPTTSClient {
         let context: JSContext = JSContext()
         context.setObject(text, forKeyedSubscript: "speakText" as NSString)
         context.setObject(speed, forKeyedSubscript: "speakSpeed" as NSString)
-        // legado 常用的 java.* 辅助函数
+        // 主流阅读软件 常用的 java.* 辅助函数
         let java = JSValue(newObjectIn: context)!
         let encodeURI: @convention(block) (String, JSValue?) -> String = { value, _ in
             var allowed = CharacterSet.alphanumerics
@@ -972,7 +972,7 @@ enum HTTPTTSClient {
         java.setObject(unsafeBitCast(uuid, to: AnyObject.self), forKeyedSubscript: "randomUUID" as NSString)
         java.setObject(unsafeBitCast(log, to: AnyObject.self), forKeyedSubscript: "log" as NSString)
         context.setObject(java, forKeyedSubscript: "java" as NSString)
-        // legado 的 source 对象：账号字段、登录头
+        // 主流阅读软件 的 source 对象：账号字段、登录头
         let info = HTTPTTSStore.loginInfo(source.id)
         let infoJSON = (try? JSONEncoder().encode(info)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         context.setObject(infoJSON, forKeyedSubscript: "__loginInfo" as NSString)
@@ -992,7 +992,7 @@ enum HTTPTTSClient {
     }
 }
 
-// MARK: - 云端语音（自己的密钥，参照 Yuedu：Azure 语音能按情绪演出语气，OpenAI 兼容接口可加语气说明）
+// MARK: - 云端语音（自己的密钥，参照 主流阅读软件：Azure 语音能按情绪演出语气，OpenAI 兼容接口可加语气说明）
 
 struct AzureVoice: Codable, Hashable, Identifiable {
     let name: String
@@ -1157,7 +1157,7 @@ enum CloudTTSClient {
     }
 }
 
-// MARK: - TTS 缓存（参照 legado：在线语音保存在本机，重读同一段不再下载）
+// MARK: - TTS 缓存（参照 主流阅读软件：在线语音保存在本机，重读同一段不再下载）
 
 enum TTSDiskCache {
     static var directory: URL {
@@ -1270,7 +1270,7 @@ enum OnlineAudioFetcher {
     }
 }
 
-/// AI 判断的语气（参照 Yuedu 的朗读语气）
+/// AI 判断的语气（参照 主流阅读软件 的朗读语气）
 enum AIEmotion {
     static let all: [(key: String, title: String)] = [
         ("cheerful", "开心"), ("sad", "悲伤"), ("angry", "生气"), ("fearful", "害怕"),
@@ -1307,7 +1307,7 @@ final class MixedSpeechPlayer: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesi
     var onFinish: ((Int) -> Void)?
     var onError: ((String) -> Void)?
     var preload = 3
-    /// 同时合成的段数（Yuedu 的预合成并行数）
+    /// 同时合成的段数（主流阅读软件 的预合成并行数）
     var concurrency = 2
 
     private var jobs: [Job] = []

@@ -142,7 +142,7 @@ struct BookshelfView: View {
                         Button("完成") { endSelecting() }.fontWeight(.semibold)
                     }
                 } else {
-                    // 和 Yuedu 一样：「…」在前、「+」在后，各自一颗玻璃（iOS 26 用 ToolbarSpacer 拆开自动合并）
+                    // 和 主流阅读软件 一样：「…」在前、「+」在后，各自一颗玻璃（iOS 26 用 ToolbarSpacer 拆开自动合并）
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
                             Button {
@@ -661,7 +661,7 @@ struct BookGridCell: View {
     }
 }
 
-/// 列表卡片（参照 legado）：封面、书名与格式标签、作者与未读章数、读到哪里、最新章节
+/// 列表卡片（参照 主流阅读软件）：封面、书名与格式标签、作者与未读章数、读到哪里、最新章节
 struct BookListCard: View {
     let book: Book
 

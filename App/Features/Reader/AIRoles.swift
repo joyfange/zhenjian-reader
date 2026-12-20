@@ -3,11 +3,11 @@ import SwiftUI
 
 // MARK: - AI 多角色朗读
 //
-// 合并 legado 与 Yuedu：
+// 合并 主流阅读软件 与 主流阅读软件：
 // - 用大模型（OpenAI 兼容接口，可以存多个接口配置，点选一个使用）判断每句对白的说话人、性别、年龄段和语气；
 // - 朗读时按角色换语音：本书里给角色单独指定的语音 → 按性别 / 年龄的语音 → 对白语音；
-// - 同性别角色共用一个语音时自动区分音调（legado），Azure / OpenAI 兼容语音按语气朗读（Yuedu）；
-// - 人物别名可以合并到同一个角色、可以改性别（Yuedu 的人物卡）；可以预先分析接下来 5 / 20 章；
+// - 同性别角色共用一个语音时自动区分音调（主流阅读软件），Azure / OpenAI 兼容语音按语气朗读（主流阅读软件）；
+// - 人物别名可以合并到同一个角色、可以改性别（主流阅读软件 的人物卡）；可以预先分析接下来 5 / 20 章；
 // - 分析结果按「书 + 章」保存在本机，同一章不会重复花费。
 
 struct AIRoleAttribution: Codable, Hashable, Sendable {
@@ -67,13 +67,13 @@ final class AIRoleStore: ObservableObject {
     @Published var unknownVoice: String { didSet { save(unknownVoice, Keys.unknown); voicesChanged() } }
     @Published var childVoice: String { didSet { save(childVoice, Keys.child); voicesChanged() } }
     @Published var elderVoice: String { didSet { save(elderVoice, Keys.elder); voicesChanged() } }
-    /// 同性别角色共用一个语音时，按角色名自动区分音调（legado）
+    /// 同性别角色共用一个语音时，按角色名自动区分音调（主流阅读软件）
     @Published var autoPitch: Bool { didSet { save(autoPitch, Keys.autoPitch); voicesChanged() } }
-    /// 按 AI 判断的语气朗读（Azure、OpenAI 兼容语音支持，Yuedu）
+    /// 按 AI 判断的语气朗读（Azure、OpenAI 兼容语音支持，主流阅读软件）
     @Published var emotionEnabled: Bool { didSet { save(emotionEnabled, Keys.emotion); voicesChanged() } }
-    /// 每次请求发送的对白句数（legado 的上下文窗口）
+    /// 每次请求发送的对白句数（主流阅读软件 的上下文窗口）
     @Published var batchSize: Int { didSet { save(batchSize, Keys.batchSize) } }
-    /// 同时发送的请求数（legado 的并发批数）
+    /// 同时发送的请求数（主流阅读软件 的并发批数）
     @Published var concurrency: Int { didSet { save(concurrency, Keys.concurrency) } }
     /// 书 ID → 角色名 → 语音
     @Published private(set) var bindings: [String: [String: String]]
@@ -364,7 +364,7 @@ final class AIRoleStore: ObservableObject {
 
     func analyzedChapterCount(book: UUID) -> Int { cachedChapters(book: book).count }
 
-    /// 清除本书的分析结果、角色语音、别名和性别修改（Yuedu 的重设）
+    /// 清除本书的分析结果、角色语音、别名和性别修改（主流阅读软件 的重设）
     func clearBook(_ book: UUID) {
         memory = memory.filter { !$0.key.hasPrefix(book.uuidString) }
         try? FileManager.default.removeItem(at: Self.bookDirectory(book))
@@ -447,7 +447,7 @@ final class AIRoleStore: ObservableObject {
         }
     }
 
-    /// 预先分析接下来几章（Yuedu）
+    /// 预先分析接下来几章（主流阅读软件）
     func prefetch(book: UUID, chapters: [Int], text: @escaping (Int) -> NSString) {
         prefetchTask?.cancel()
         let pending = chapters.filter { !isAnalyzed(book: book, chapter: $0) }

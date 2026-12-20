@@ -2,9 +2,9 @@ import SwiftUI
 import UIKit
 import CoreText
 
-// 正则高亮（参照 legado 与 Yuedu 的正则高亮）：用正则找出正文里的对话、提示等，按规则改文字颜色、加背景色块、加粗、下划线、
+// 正则高亮（参照 主流阅读软件 与 主流阅读软件 的正则高亮）：用正则找出正文里的对话、提示等，按规则改文字颜色、加背景色块、加粗、下划线、
 // 字号与字间距；浅色 / 深色主题各一套颜色；内置五种引号规则（名称与正则固定，可改样式），可添加自定义规则；
-// 选项：不跨段、引号跨段补偿（引号没闭合时高亮到段尾，下一段到闭合引号为止）、忽略大小写；导入导出（也认 legado 的规则）。
+// 选项：不跨段、引号跨段补偿（引号没闭合时高亮到段尾，下一段到闭合引号为止）、忽略大小写；导入导出（也认 主流阅读软件 的规则）。
 
 struct ReaderHighlightRule: Codable, Identifiable, Hashable {
     var id: String
@@ -46,7 +46,7 @@ struct ReaderHighlightRule: Codable, Identifiable, Hashable {
         case id, name, pattern, builtIn, enabled, lightColor, darkColor, lightBackground, darkBackground
         case backgroundOpacity, backgroundRadius, bold, underline, fontScale, letterSpacing
         case noCrossParagraph, quoteCompensation, ignoreCase
-        // legado 的字段
+        // 主流阅读软件 的字段
         case fontWeight, pageCompensation
     }
 
@@ -258,7 +258,7 @@ final class ReaderHighlightStore: ObservableObject {
         return String(data: data, encoding: .utf8)
     }
 
-    /// 导入（也认 legado 导出的规则 JSON、单独的规则数组）；返回导入的自定义规则数，nil 表示不是规则
+    /// 导入（也认 主流阅读软件 导出的规则 JSON、单独的规则数组）；返回导入的自定义规则数，nil 表示不是规则
     func importText(_ text: String) -> Int? {
         guard let data = text.data(using: .utf8) else { return nil }
         let imported: [ReaderHighlightRule]
@@ -437,7 +437,7 @@ struct ReaderHighlightSettingsPage: View {
                     .buttonStyle(.plain)
                 }
             }
-            MinePageSection(title: "分享", footer: "导出会把全部规则复制成一段文字；也能导入 legado 导出的高亮规则。") {
+            MinePageSection(title: "分享", footer: "导出会把全部规则复制成一段文字；也能导入通用格式的高亮规则。") {
                 actionRow("导出到剪贴板", icon: "square.and.arrow.up") {
                     if let text = store.exportText() {
                         UIPasteboard.general.string = text

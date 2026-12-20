@@ -311,7 +311,7 @@ private struct ClassicSystemBarHidden: ViewModifier {
     }
 }
 
-/// App 内所有 NavigationLink 推入的页面都隐藏底栏（参照 legado 的同名包装）
+/// App 内所有 NavigationLink 推入的页面都隐藏底栏（参照 主流阅读软件 的同名包装）
 struct NavigationLink<Label: View, Destination: View>: View {
     private let destination: Destination
     private let label: Label
@@ -330,7 +330,7 @@ struct NavigationLink<Label: View, Destination: View>: View {
     }
 }
 
-/// 二级页面不显示底栏（参照 legado：推入设置、详情等页面时隐藏底栏，内容不被悬浮底栏挡住）
+/// 二级页面不显示底栏（参照 主流阅读软件：推入设置、详情等页面时隐藏底栏，内容不被悬浮底栏挡住）
 @MainActor
 final class RootTabBarVisibility: ObservableObject {
     static let shared = RootTabBarVisibility()

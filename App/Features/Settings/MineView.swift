@@ -1,7 +1,7 @@
 import SwiftUI
 import SwiftData
 
-/// 我的（参考 legado：大标题 + App 卡片 + 分组圆角设置卡片；Yuedu：数据概览）
+/// 我的（参考 主流阅读软件：大标题 + App 卡片 + 分组圆角设置卡片；主流阅读软件：数据概览）
 struct MineView: View {
     @EnvironmentObject private var settings: ReaderSettings
     @Environment(\.colorScheme) private var colorScheme
@@ -17,7 +17,7 @@ struct MineView: View {
     var body: some View {
         NavigationStack { ThemePageContainer(scope: .settings) {
             ScrollView(showsIndicators: false) {
-                // 参照 Yuedu「我的」：顶部概览卡 + 按用途分组，每项一条独立玻璃长条，名称直白
+                // 参照 主流阅读软件「我的」：顶部概览卡 + 按用途分组，每项一条独立玻璃长条，名称直白
                 VStack(alignment: .leading, spacing: 24) {
                     Text("我的")
                         .font(.themed(.largeTitle).bold())
@@ -30,11 +30,6 @@ struct MineView: View {
                         linkRow("听书设置", icon: "headphones", value: nil) {
                             ReadAloudSettingsView(speech: ReadAloudController.shared)
                         }
-                        linkRow("字体管理", icon: "character.textbox", value: nil) {
-                            FontManagerView(settings: settings)
-                        }
-                    }
-                    section("界面") {
                         linkRow("界面外观", icon: "paintpalette", value: appTheme.displayName) {
                             AppearanceSettingsView()
                         }
@@ -57,13 +52,11 @@ struct MineView: View {
                                 value: ReadingStatsStore.format(stats.totalSeconds)) { ReadRecordsView() }
                         linkRow("Wi-Fi 传书", icon: "wifi", value: nil) { WiFiTransferView() }
                         linkRow("备份与恢复", icon: "externaldrive.badge.icloud", value: autoBackup ? "每天自动" : nil) { BackupView() }
-                        linkRow("存储空间", icon: "internaldrive",
-                                value: ByteCountFormatter.string(fromByteCount: Int64(storage), countStyle: .file)) { StorageView() }
-                        linkRow("缓存管理", icon: "trash.circle", value: nil) { CacheManagerView() }
+                        linkRow("存储与缓存", icon: "internaldrive",
+                                value: ByteCountFormatter.string(fromByteCount: Int64(storage), countStyle: .file)) { CacheManagerView() }
                     }
                     section("其他") {
                         linkRow("通用设置", icon: "gearshape", value: nil) { OtherSettingsView() }
-                        linkRow("隐私说明", icon: "lock.shield", value: nil) { PrivacyView() }
                         linkRow("关于枕简", icon: "info.circle", value: AboutView.version) { AboutView() }
                     }
                 }
@@ -136,7 +129,7 @@ struct MineView: View {
 
 }
 
-/// 「我的」行图标：墨色为主、暖棕点缀（参照 legado-ios 的双色线性图标）
+/// 「我的」行图标：墨色为主、暖棕点缀（参照 主流阅读软件 的双色线性图标）
 struct MineRowIcon: View {
     let systemName: String
     @Environment(\.colorScheme) private var colorScheme
@@ -205,6 +198,19 @@ struct AboutView: View {
                 .padding(18)
                 .glassPanel(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 NavigationLink {
+                    PrivacyView()
+                } label: {
+                    HStack {
+                        Text("隐私说明")
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.themed(.footnote).weight(.semibold)).foregroundStyle(.tertiary)
+                    }
+                    .padding(16)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .glassPanel(in: RoundedRectangle(cornerRadius: 18, style: .continuous), interactive: true)
+                NavigationLink {
                     AcknowledgementsView()
                 } label: {
                     HStack {
@@ -252,7 +258,7 @@ struct AcknowledgementsView: View {
                 }
                 .padding(.vertical, 4)
             } footer: {
-                Text("枕简的代码为原创实现。功能设计参考了开源阅读软件 legado 及其 iOS 移植，在此致谢。")
+                Text("枕简的代码为原创实现。感谢所有开源阅读项目的启发。")
             }
         }.glassListRow() }
         .scrollContentBackground(.hidden)
@@ -277,6 +283,9 @@ struct ReadingSettingsHub: View {
             MinePageSection(title: "正文") {
                 row("文字与排版", "字号、字体、行距、段距、边距、缩进", icon: "textformat.size") {
                     ReaderSettingsSheet(settings: settings, isEPUB: true, systemDark: dark, focus: .typography, embedded: true)
+                }
+                row("字体管理", "导入、删除自己的字体", icon: "character.textbox") {
+                    FontManagerView(settings: settings)
                 }
                 row("标题样式", titleStore.config.advanced ? "组合样式" : "章节标题的字号、对齐、预设", icon: "textformat") {
                     ReaderTitleStylePage(settings: settings, systemDark: dark).themePage(.settings)

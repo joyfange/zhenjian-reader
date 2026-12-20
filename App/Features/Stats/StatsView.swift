@@ -2,7 +2,7 @@ import SwiftUI
 import SwiftData
 import Charts
 
-/// 阅读统计（参考 legado 的今日卡片 + 概览网格 + 热力图，Yuedu 的时间范围切换 + 排行）
+/// 阅读统计（参考 主流阅读软件 的今日卡片 + 概览网格 + 热力图，主流阅读软件 的时间范围切换 + 排行）
 struct StatsView: View {
     @ObservedObject private var stats = ReadingStatsStore.shared
     @EnvironmentObject private var settings: ReaderSettings
@@ -678,7 +678,7 @@ enum StatsPalette {
 }
 
 
-// MARK: - 全部阅读记录（参照 legado「阅读记录」）：玻璃长条、搜索、排序、多选删除
+// MARK: - 全部阅读记录（参照 主流阅读软件「阅读记录」）：玻璃长条、搜索、排序、多选删除
 
 struct ReadRecordsView: View {
     @ObservedObject private var stats = ReadingStatsStore.shared

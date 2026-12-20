@@ -5,7 +5,7 @@ import JavaScriptCore
 
 // MARK: - 规则
 
-/// 替换净化规则（字段与 legado 的 ReplaceRule 对应，可直接导入 legado 导出的 JSON）
+/// 替换净化规则（字段与 主流阅读软件 的 ReplaceRule 对应，可直接导入 主流阅读软件 导出的 JSON）
 struct ReplaceRule: Codable, Identifiable, Hashable {
     var id = UUID()
     var name = ""
@@ -23,11 +23,11 @@ struct ReplaceRule: Codable, Identifiable, Hashable {
     var scopeContent = true
     var isEnabled = true
     var order = 0
-    /// 一条规则处理一章最多用的时间（毫秒），超时这一章跳过这条规则（legado 的 timeoutMillisecond，默认 3000）
+    /// 一条规则处理一章最多用的时间（毫秒），超时这一章跳过这条规则（主流阅读软件 的 timeoutMillisecond，默认 3000）
     var timeoutMillisecond = 3000
 
     var displayName: String { name.isEmpty ? pattern : name }
-    /// 替换为 @js: 开头：每处匹配交给脚本处理，脚本里 result 是匹配到的文字，返回值替换它（与 legado 相同）
+    /// 替换为 @js: 开头：每处匹配交给脚本处理，脚本里 result 是匹配到的文字，返回值替换它（与 主流阅读软件 相同）
     var isScriptReplacement: Bool { replacement.hasPrefix("@js:") }
 
     /// 规则是否能用：正则要能编译
@@ -150,7 +150,7 @@ struct TextProcessor: @unchecked Sendable {
         return result as String
     }
 
-    /// 每处匹配要换成的文字。超时（legado：timeoutMillisecond）返回 nil，这一章跳过这条规则
+    /// 每处匹配要换成的文字。超时（主流阅读软件：timeoutMillisecond）返回 nil，这一章跳过这条规则
     private static func edits(in text: String, _ rule: Compiled) -> [(NSRange, String)]? {
         let string = text as NSString
         let deadline = Date().addingTimeInterval(rule.timeout)
@@ -202,7 +202,7 @@ struct TextProcessor: @unchecked Sendable {
 }
 
 
-/// @js: 替换脚本（与 legado 一致）：脚本里 result 是匹配到的文字，脚本最后一个表达式的值替换它。
+/// @js: 替换脚本（与 主流阅读软件 一致）：脚本里 result 是匹配到的文字，脚本最后一个表达式的值替换它。
 /// 出错时保留原文，不影响阅读。
 final class ReplaceScript {
     private let source: String
@@ -431,7 +431,7 @@ final class ReplaceRuleStore: ObservableObject {
 
     var sortedRules: [ReplaceRule] { rules.sorted { $0.order < $1.order } }
 
-    /// 导入 JSON（legado 导出的规则数组或单条规则，也可以是本软件导出的）；返回导入条数
+    /// 导入 JSON（主流阅读软件 导出的规则数组或单条规则，也可以是本软件导出的）；返回导入条数
     func importRules(from data: Data) throws -> Int {
         let object = try JSONSerialization.jsonObject(with: data)
         let items: [[String: Any]]
@@ -460,7 +460,7 @@ final class ReplaceRuleStore: ObservableObject {
         return imported
     }
 
-    /// 导出成 legado 兼容的 JSON 文件；ids 为空时导出全部
+    /// 导出成 主流阅读软件 兼容的 JSON 文件；ids 为空时导出全部
     func exportFile(_ ids: Set<UUID> = []) -> URL? {
         let list = ids.isEmpty ? sortedRules : sortedRules.filter { ids.contains($0.id) }
         let items = list.enumerated().map { Self.legadoJSON($0.element, index: $0.offset) }
@@ -508,9 +508,9 @@ final class ReplaceRuleStore: ObservableObject {
 
 // MARK: - 界面
 
-/// 替换净化（legado + Yuedu）：
-/// legado：启用开关、分组、搜索、编辑 / 测试 / 复制 / 删除、拖动排序、从文件 / 网址 / 剪贴板导入、导出全部、规则 JSON 复制粘贴；
-/// Yuedu：多选（全选 / 全不选）批量删除并确认、阅读时选中文字直接新建净化规则。
+/// 替换净化（主流阅读软件 + 主流阅读软件）：
+/// 主流阅读软件：启用开关、分组、搜索、编辑 / 测试 / 复制 / 删除、拖动排序、从文件 / 网址 / 剪贴板导入、导出全部、规则 JSON 复制粘贴；
+/// 主流阅读软件：多选（全选 / 全不选）批量删除并确认、阅读时选中文字直接新建净化规则。
 /// 另外：按分组筛选、批量启用停用 / 设分组 / 置顶置底 / 导出、恢复内置规则。
 struct ReplaceRulesView: View {
     @ObservedObject private var store = ReplaceRuleStore.shared
@@ -555,7 +555,7 @@ struct ReplaceRulesView: View {
                     Section {
                         Toggle("启用替换净化", isOn: $store.isEnabled)
                     } footer: {
-                        Text("规则按顺序作用于正文（可选章节名），支持正则，可以导入 legado 的净化规则 JSON。关掉后所有规则都不生效，规则本身保留。")
+                        Text("规则按顺序作用于正文（可选章节名），支持正则，可以导入通用格式的净化规则 JSON。关掉后所有规则都不生效，规则本身保留。")
                     }
                 }
                 if !store.groups.isEmpty {
@@ -575,7 +575,7 @@ struct ReplaceRulesView: View {
                         VStack(spacing: 8) {
                             Image(systemName: "wand.and.stars").font(.system(size: 30)).foregroundStyle(.secondary)
                             Text(store.rules.isEmpty ? "还没有净化规则" : "没有找到相关规则").font(.headline)
-                            Text(store.rules.isEmpty ? "点右上角 + 新建、导入 legado 净化规则，或恢复内置规则。阅读时选中文字也能直接新建。" : "换个关键词或分组试试")
+                            Text(store.rules.isEmpty ? "点右上角 + 新建、导入净化规则，或恢复内置规则。阅读时选中文字也能直接新建。" : "换个关键词或分组试试")
                                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         }
                         .frame(maxWidth: .infinity)

@@ -1,7 +1,7 @@
 import SwiftUI
 import SwiftData
 
-/// 缓存管理（参照 Yuedu「缓存管理」，只保留本地阅读用得到的部分）：
+/// 缓存管理（参照 主流阅读软件「缓存管理」，只保留本地阅读用得到的部分）：
 /// 听书音频缓存、网络缓存、临时文件、已删除书籍留下的文件、已删除书籍的阅读记录，可分项清除或一键清理。
 struct CacheManagerView: View {
     @Query private var books: [Book]
@@ -11,6 +11,7 @@ struct CacheManagerView: View {
     @State private var working = false
     @State private var message: String?
     @State private var confirmAll = false
+    @State private var booksSize = 0
 
     struct CacheSizes {
         var tts = 0
@@ -29,7 +30,7 @@ struct CacheManagerView: View {
     }
 
     var body: some View {
-        MinePage(title: "缓存管理") {
+        MinePage(title: "存储与缓存") {
             MinePageSection(title: nil) {
                 VStack(spacing: 6) {
                     Text(loaded ? format(sizes.total) : "正在统计…")
@@ -38,6 +39,21 @@ struct CacheManagerView: View {
                     Text("可以清理的缓存").font(.themed(.caption)).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, minHeight: 90)
+            }
+            MinePageSection(title: "书籍", footer: "删除书籍请到书架长按封面。") {
+                NavigationLink {
+                    StorageView()
+                } label: {
+                    HStack {
+                        Text("书籍占用")
+                        Spacer()
+                        Text(loaded ? format(booksSize) : "…").foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                    }
+                    .frame(minHeight: 54)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
             MinePageSection(title: "缓存", footer: "清除缓存不会删除书籍、笔记、进度和设置。听书音频清除后，再听同一段会重新下载。") {
                 cacheRow("听书音频", detail: "在线语音朗读过的段落", size: sizes.tts) { clear(.tts) }
@@ -123,6 +139,7 @@ struct CacheManagerView: View {
         }.value
         sizes = result
         sizes.network = network
+        booksSize = await Task.detached { BookStorage.totalSize() }.value
         loaded = true
     }
 

@@ -5,7 +5,7 @@ import WebKit
 
 // MARK: - 朗读：语音来源各页（系统语音、微软在线语音、朗读源、云端语音）与 AI 多角色
 //
-// 合并 legado 的「朗读管理」与 Yuedu 的「语音朗读设定」。
+// 合并 主流阅读软件 的「朗读管理」与 主流阅读软件 的「语音朗读设定」。
 
 private let previewSample = "枕上诗书闲处好，门前风景雨来佳。"
 
@@ -271,7 +271,7 @@ struct EdgeVoicesPage: View {
     }
 }
 
-// MARK: - 朗读源（legado 格式）
+// MARK: - 朗读源（主流阅读软件 格式）
 
 struct HTTPSourcesPage: View {
     @ObservedObject var speech: ReadAloudController
@@ -309,7 +309,7 @@ struct HTTPSourcesPage: View {
                         VStack(spacing: 8) {
                             Image(systemName: "waveform").font(.system(size: 30)).foregroundStyle(.secondary)
                             Text(store.sources.isEmpty ? "还没有朗读源" : "没有找到相关朗读源").font(.headline)
-                            Text(store.sources.isEmpty ? "点右上角 + 新建、导入 legado 朗读源，或恢复内置朗读源。" : "换个关键词试试")
+                            Text(store.sources.isEmpty ? "点右上角 + 新建、导入朗读源，或恢复内置朗读源。" : "换个关键词试试")
                                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         }
                         .frame(maxWidth: .infinity)
@@ -324,7 +324,7 @@ struct HTTPSourcesPage: View {
                         store.move(fromOffsets: from, toOffset: to)
                     }
                 } footer: {
-                    Text("朗读源和 legado（阅读）的格式一致。点「…」可以试听、设为默认 / 对白 / 本书语音、编辑、填写账号或登录、复制源 JSON。点「选择」可以多选导出、删除，拖动排序。")
+                    Text("朗读源使用通用格式。点「…」可以试听、设为默认 / 对白 / 本书语音、编辑、填写账号或登录、复制源 JSON。点「选择」可以多选导出、删除，拖动排序。")
                 }
             }
             .glassListRow()
@@ -564,7 +564,7 @@ struct HTTPTTSSourceEditor: View {
                     } header: {
                         Text("请求")
                     } footer: {
-                        Text("和 legado 一样：{{speakText}} 是朗读文字、{{speakSpeed}} 是语速（正常为 10），{{ }} 里可以写 JS（如 java.encodeURI(speakText)）；整段可用 @js: 或 <js></js>；网址后加 ,{\"method\":\"POST\",\"body\":\"…\"} 发 POST。账号字段用 source.getLoginInfoMap().get('名称') 取。")
+                        Text("{{speakText}} 是朗读文字、{{speakSpeed}} 是语速（正常为 10），{{ }} 里可以写 JS（如 java.encodeURI(speakText)）；整段可用 @js: 或 <js></js>；网址后加 ,{\"method\":\"POST\",\"body\":\"…\"} 发 POST。账号字段用 source.getLoginInfoMap().get('名称') 取。")
                     }
                     Section {
                         TextField("登录网址（可不填）", text: $source.loginUrl, axis: .vertical)
@@ -580,7 +580,7 @@ struct HTTPTTSSourceEditor: View {
                     } header: {
                         Text("登录")
                     } footer: {
-                        Text("登录网址是网页时，可以在「账号设置与登录」里打开网页登录，登录后的 Cookie 会带进朗读请求（需开启 Cookie）。legado 用脚本登录的朗读源暂不支持脚本部分，可以手动填写登录头。")
+                        Text("登录网址是网页时，可以在「账号设置与登录」里打开网页登录，登录后的 Cookie 会带进朗读请求（需开启 Cookie）。用脚本登录的朗读源暂不支持脚本部分，可以手动填写登录头。")
                     }
                     Section("试听") {
                         TextField("试听文字", text: $sample, axis: .vertical)
@@ -668,7 +668,7 @@ struct HTTPTTSSourceEditor: View {
     }
 }
 
-/// 朗读源的账号字段、登录头和网页登录（legado 的登录、Yuedu 的帐号设定）
+/// 朗读源的账号字段、登录头和网页登录（主流阅读软件 的登录、主流阅读软件 的帐号设定）
 struct HTTPSourceAccountPage: View {
     @Environment(\.dismiss) private var dismiss
     let source: HTTPTTSSource

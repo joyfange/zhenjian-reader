@@ -1,14 +1,14 @@
 import SwiftUI
 import UIKit
 
-// MARK: - 页眉页脚（legado + legado-ri + Yuedu 合并）
+// MARK: - 页眉页脚（主流阅读软件 + 主流阅读软件-ri + 主流阅读软件 合并）
 //
-// legado：页眉 / 页脚各左中右三格，每格一种内容；分隔线；页眉页脚边距；文字颜色。
-// legado-ri：章节首页与正文页分别设置；时间（含秒）、自定义日期格式、电量图标（含 / 不含数字）、
+// 主流阅读软件：页眉 / 页脚各左中右三格，每格一种内容；分隔线；页眉页脚边距；文字颜色。
+// 主流阅读软件-ri：章节首页与正文页分别设置；时间（含秒）、自定义日期格式、电量图标（含 / 不含数字）、
 //            进度条、阅读时长、剩余时间、自定义文本；组件可用正文字体。
-// Yuedu：一格可以放多项、用分隔点隔开；字号 8–16、字重、颜色（跟随正文 / 自定义）、不透明度；
+// 主流阅读软件：一格可以放多项、用分隔点隔开；字号 8–16、字重、颜色（跟随正文 / 自定义）、不透明度；
 //        页眉页脚到屏幕边的距离、左右边距；章节首页不显示页眉；预设导入导出。
-// 没有搬：legado-ri 的「自由拖动摆放」——Yuedu 已经改回「格子」，因为自由摆放的组件会压到正文上，
+// 没有搬：主流阅读软件-ri 的「自由拖动摆放」——主流阅读软件 已经改回「格子」，因为自由摆放的组件会压到正文上，
 //        滚动翻页时也没法留出位置；「状态栏显示时隐藏页眉」——本应用阅读时状态栏一直隐藏。
 
 enum ReaderTipKind: String, Codable, CaseIterable, Identifiable {
@@ -54,7 +54,7 @@ enum ReaderTipKind: String, Codable, CaseIterable, Identifiable {
         }
     }
 
-    /// 选择内容页的分组（顺序同 legado-ri）
+    /// 选择内容页的分组（顺序同 主流阅读软件-ri）
     static let groups: [(String, [ReaderTipKind])] = [
         ("基础", [.chapterTitle, .chapterShort, .bookName]),
         ("进度", [.page, .pageText, .chapterProgress, .totalProgress, .pageProgress, .progressBar]),
@@ -144,7 +144,7 @@ enum ReaderTipWeight: String, Codable, CaseIterable, Identifiable {
 struct ReaderTipConfig: Codable, Equatable {
     var header = ReaderTipBar(left: [.chapterTitle], center: [], right: [])
     var footer = ReaderTipBar(left: [.timeBattery], center: [], right: [.pageProgress])
-    /// 章节首页单独设置（legado-ri 的「章节首页 / 正文页」、Yuedu 的 chapterOpeningFields）
+    /// 章节首页单独设置（主流阅读软件-ri 的「章节首页 / 正文页」、主流阅读软件 的 chapterOpeningFields）
     var separateChapterStart = false
     var startHeader = ReaderTipBar(left: [], center: [], right: [])
     var startFooter = ReaderTipBar(left: [], center: [.page], right: [])
@@ -169,7 +169,7 @@ struct ReaderTipConfig: Codable, Equatable {
     var footerEdge: Double = 0
     /// 页眉页脚左右再往里收的距离
     var sideInset: Double = 0
-    /// 页眉、页脚四边边距（参照 legado「页眉页脚边距」）：左右相对正文边缘，负数往屏幕边靠；
+    /// 页眉、页脚四边边距（参照 主流阅读软件「页眉页脚边距」）：左右相对正文边缘，负数往屏幕边靠；
     /// 页眉上边距 = 离屏幕顶部再多留的距离（负数进安全区），页眉下边距 = 与正文的距离；页脚同理
     var headerTop: Double = 0
     var headerBottom: Double = 0
@@ -719,7 +719,7 @@ struct ReaderTipSettingsPage: View {
         }
     }
 
-    /// 页眉、页脚各自的四边边距（参照 legado）
+    /// 页眉、页脚各自的四边边距（参照 主流阅读软件）
     @ViewBuilder
     private var positionSection: some View {
         if settings.showHeader {

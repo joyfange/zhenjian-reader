@@ -20,8 +20,16 @@ jobs:
           if [ -n "$XC" ]; then sudo xcode-select -s "$XC"; fi
           xcodebuild -version
 
-      - name: CoreText probe
-        run: swift Tools/ctprobe.swift || true
+      - name: CoreText probe (iOS simulator)
+        run: |
+          set +e
+          RT=$(xcrun simctl list runtimes | grep -o 'com.apple.CoreSimulator.SimRuntime.iOS[^ ]*' | tail -1)
+          DEV=$(xcrun simctl create probe "iPhone 16" "$RT" 2>/dev/null || xcrun simctl create probe com.apple.CoreSimulator.SimDeviceType.iPhone-16 "$RT")
+          xcrun simctl boot "$DEV"
+          SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
+          xcrun --sdk iphonesimulator swiftc -target arm64-apple-ios17.0-simulator -sdk "$SDK" Tools/ctprobe_ios.swift -o probe_ios
+          xcrun simctl spawn "$DEV" "$PWD/probe_ios"
+          true
 
       - name: Install XcodeGen
         run: brew install xcodegen

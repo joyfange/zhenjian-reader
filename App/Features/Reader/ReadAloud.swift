@@ -11,11 +11,11 @@ import MediaPlayer
 final class ReadAloudController: NSObject, ObservableObject {
     enum State { case idle, playing, paused }
 
-    /// 全局唯一：退出阅读页、切到后台、锁屏都继续读（参考 legado），书架底部显示迷你播放条
+    /// 全局唯一：退出阅读页、切到后台、锁屏都继续读（参考 主流阅读软件），书架底部显示迷你播放条
     static let shared = ReadAloudController()
 
     static let speedPresets: [Double] = [0.8, 1.0, 1.25, 1.5, 2.0, 3.0]
-    /// 语速 0.5× - 5×（legado）：系统语音最快 2×（iOS 限制），微软在线最快 3×，朗读源和云端语音按各自上限
+    /// 语速 0.5× - 5×（主流阅读软件）：系统语音最快 2×（iOS 限制），微软在线最快 3×，朗读源和云端语音按各自上限
     static let speedRange: ClosedRange<Double> = 0.5...5.0
     static let sleepMinutes = [15, 30, 45, 60, 90]
     static let defaultLightHighlight = "#D0312D"
@@ -47,7 +47,7 @@ final class ReadAloudController: NSObject, ObservableObject {
         static let bookVoices = "tts.bookVoices"
     }
 
-    /// 朗读高亮样式（参照 Yuedu 的朗读底色框）
+    /// 朗读高亮样式（参照 主流阅读软件 的朗读底色框）
     enum HighlightStyle: Int, CaseIterable {
         case text, box, both
         var title: String {
@@ -59,7 +59,7 @@ final class ReadAloudController: NSObject, ObservableObject {
         }
     }
 
-    /// 读音修正：把读错的字词换成正确读法再读（参照 legado）
+    /// 读音修正：把读错的字词换成正确读法再读（参照 主流阅读软件）
     struct Pronunciation: Codable, Hashable, Identifiable {
         var id = UUID()
         var from: String
@@ -86,11 +86,11 @@ final class ReadAloudController: NSObject, ObservableObject {
     @Published var highlightStyle: HighlightStyle {
         didSet { save(highlightStyle.rawValue, Keys.highlightStyle); vm?.speechStyleChanged() }
     }
-    /// 在线语音预先下载后面几段（参照 legado「预下载段数」）
+    /// 在线语音预先下载后面几段（参照 主流阅读软件「预下载段数」）
     @Published var preloadCount: Int { didSet { save(preloadCount, Keys.preload); mixed.preload = preloadCount } }
-    /// 在线语音同时合成的段数（Yuedu 的预合成并行数）
+    /// 在线语音同时合成的段数（主流阅读软件 的预合成并行数）
     @Published var concurrency: Int { didSet { save(concurrency, Keys.concurrency); mixed.concurrency = concurrency } }
-    /// 每本书单独指定的旁白语音（legado：单本书可以单独指定朗读源）；书 ID → 语音
+    /// 每本书单独指定的旁白语音（主流阅读软件：单本书可以单独指定朗读源）；书 ID → 语音
     @Published private(set) var bookVoices: [String: String]
     /// 在线语音出错时的提示（面板上显示一会儿）
     @Published var onlineError: String?
@@ -317,7 +317,7 @@ final class ReadAloudController: NSObject, ObservableObject {
         return false
     }
 
-    /// 个人语音授权（iOS 17 起，参照 Yuedu）：授权后用户录制的个人语音出现在语音列表里
+    /// 个人语音授权（iOS 17 起，参照 主流阅读软件）：授权后用户录制的个人语音出现在语音列表里
     static var personalVoiceStatus: String {
         if #available(iOS 17.0, *) {
             switch AVSpeechSynthesizer.personalVoiceAuthorizationStatus {
@@ -416,7 +416,7 @@ final class ReadAloudController: NSObject, ObservableObject {
         let start = vm.currentPageStart
         load(chapter: start.chapter)
         nextIndex = segments.firstIndex { NSMaxRange($0) > start.offset } ?? segments.count
-        // 本页第一段是从上一页接过来的：只读本页这一半，不从上一页末尾读起（参考 legado「从本页开始读」）
+        // 本页第一段是从上一页接过来的：只读本页这一半，不从上一页末尾读起（参考 主流阅读软件「从本页开始读」）
         if nextIndex < segments.count, segments[nextIndex].location < start.offset {
             let paragraph = segments[nextIndex]
             let text = vm.speechText(chapter: start.chapter)
@@ -1905,7 +1905,7 @@ struct ReadAloudFollowPrompt: View {
     }
 }
 
-/// 书架底部的迷你播放条（参考 legado）：退出阅读页后继续朗读时显示；点按回到那本书
+/// 书架底部的迷你播放条（参考 主流阅读软件）：退出阅读页后继续朗读时显示；点按回到那本书
 struct ReadAloudMiniBar: View {
     @ObservedObject var speech: ReadAloudController
     let onOpen: () -> Void

@@ -260,7 +260,7 @@ struct ReaderMenu: View {
     @Environment(\.appTheme) private var appTheme
     /// 轻点右上角封面 / 书名胶囊展开的书籍卡片
     @State private var showsBookCard = false
-    /// 底栏「设置」：在底部卡片里换成样式面板（参照 legado 的「大小」面板）
+    /// 底栏「设置」：在底部卡片里换成样式面板（参照 主流阅读软件 的「大小」面板）
     @State private var showsStylePanel = false
     @State private var showsSpacing = false
     @State private var fonts: [ImportedFont] = []
@@ -336,7 +336,7 @@ struct ReaderMenu: View {
                 .buttonStyle(.plain)
                 .glassPanel(in: Circle(), interactive: true)
 
-                // 书名居中；轻点展开书籍卡片（参照 legado）
+                // 书名居中；轻点展开书籍卡片（参照 主流阅读软件）
                 VStack(alignment: .center, spacing: 1) {
                     Text(vm.book.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                     Text(vm.currentChapterTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -625,7 +625,7 @@ struct ReaderMenu: View {
         vm.showSettings = true
     }
 
-    // MARK: 样式面板（参照 legado「大小」：字号字体、亮度、浅色 / 深色主题、跟随系统、翻页方式、2×4 入口）
+    // MARK: 样式面板（参照 主流阅读软件「大小」：字号字体、亮度、浅色 / 深色主题、跟随系统、翻页方式、2×4 入口）
 
     private var stylePanel: some View {
         Group {
@@ -1123,7 +1123,7 @@ struct TOCView: View {
         }
     }
 
-    /// 书签按章分组（参照 Yuedu）：章名只出现一次，点章名跳到这一章开头；章内按书中位置排列
+    /// 书签按章分组：章名只出现一次，点章名跳到这一章开头；章内按书中位置排列
     private var bookmarkGroups: [(chapter: Int, items: [Annotation])] {
         Dictionary(grouping: bookmarks, by: \.chapterIndex)
             .map { (chapter: $0.key, items: $0.value.sorted { $0.offset < $1.offset }) }
@@ -1485,7 +1485,7 @@ struct AutoPageBar: View {
 }
 
 
-/// 书签加入 / 移除后的提示（参照 Yuedu：顶部一颗不挡手的胶囊，1.4 秒后消失）
+/// 书签加入 / 移除后的提示（参照 主流阅读软件：顶部一颗不挡手的胶囊，1.4 秒后消失）
 struct BookmarkToastView: View {
     let added: Bool
 
@@ -1506,7 +1506,7 @@ struct BookmarkToastView: View {
 }
 
 
-// MARK: - 章节进度（参照 Yuedu / legado：上一章 · 拖动跳章 · 下一章）
+// MARK: - 章节进度（参照 主流阅读软件 / 主流阅读软件：上一章 · 拖动跳章 · 下一章）
 
 struct ChapterProgressRow: View {
     @ObservedObject var vm: ReaderViewModel

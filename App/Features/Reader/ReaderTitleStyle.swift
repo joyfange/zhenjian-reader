@@ -3,7 +3,7 @@ import UIKit
 import CoreText
 import PhotosUI
 
-// 章节标题样式（参照 legado 的「标题样式」：章节数 / 章节名拆分、元素组合、六个官方预设、我的预设、
+// 章节标题样式（参照 主流阅读软件 的「标题样式」：章节数 / 章节名拆分、元素组合、六个官方预设、我的预设、
 // 浅色 / 深色两套、字体、章节数识别正则、导入导出）。标题由一组元素组成：章节数、章节名、文本、装饰线、线条、色块、图片。
 // 阅读页用 CoreText 排版：线条、色块、图片画成图片占位（和插图同一套绘制）。
 
@@ -102,7 +102,7 @@ struct ReaderTitleElement: Codable, Identifiable, Hashable {
              backgroundHex, leadingBar, imageName
     }
 
-    /// 缺字段时取默认值（也能读 legado 导出的标题样式）
+    /// 缺字段时取默认值（也能读 主流阅读软件 导出的标题样式）
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let kind = (try? c.decode(ReaderTitleElementKind.self, forKey: .kind)) ?? .text
@@ -333,7 +333,7 @@ final class ReaderTitleStyleStore: ObservableObject {
         return String(data: data, encoding: .utf8)
     }
 
-    /// 导入别人分享的样式（也认 legado 导出的 JSON）；成功返回 true
+    /// 导入别人分享的样式（也认 主流阅读软件 导出的 JSON）；成功返回 true
     func importText(_ text: String) -> Bool {
         guard let data = text.data(using: .utf8),
               var file = try? JSONDecoder().decode(ExportFile.self, from: data),
@@ -643,6 +643,11 @@ struct ReaderTitleStylePage: View {
     @State private var message: String?
     @State private var naming = false
     @State private var presetName = ""
+    @State private var tab: Tab = .presets
+
+    enum Tab: String, CaseIterable, Hashable {
+        case presets = "预设", elements = "元素", layout = "间距字体", share = "导入导出"
+    }
 
     private var config: ReaderTitleStyleConfig { store.config }
     private var template: ReaderTitleTemplate { config.template(dark: editingDark) }
@@ -659,40 +664,47 @@ struct ReaderTitleStylePage: View {
     var body: some View {
         MinePage(title: "标题样式") {
             preview
-            MinePageSection(title: nil, footer: config.advanced ? nil : "关闭组合样式时，标题用下面的简单设置排版。") {
-                Toggle("组合样式（预设与元素）", isOn: Binding(get: { config.advanced },
-                                                     set: { value in store.update { $0.advanced = value } }))
-                    .frame(minHeight: 50)
+            MinePageSection(title: nil) {
+                GlassSegmented(options: [(value: false, title: "简单样式"), (value: true, title: "组合样式")],
+                               selection: Binding(get: { config.advanced }, set: { value in store.update { $0.advanced = value } }))
+                    .padding(.vertical, 6)
             }
             if config.advanced {
-                presetSection
-                elementSection
-                spacingSection
-                fontSection
-                MinePageSection(title: "章节数识别", footer: "从标题里分出「第几章」和章节名；拆不出来时整个标题都当章节名。") {
-                    NavigationLink {
-                        ReaderTitleRegexEditor(regex: config.numberRegex) { value in store.update { $0.numberRegex = value } }
-                    } label: {
-                        navRow("识别规则", detail: config.numberRegex == ReaderTitleStyleConfig.defaultRegex ? "默认" : "自定义")
+                GlassSegmented(options: Tab.allCases.map { (value: $0, title: $0.rawValue) }, selection: $tab)
+                switch tab {
+                case .presets:
+                    presetSection
+                case .elements:
+                    elementSection
+                    MinePageSection(title: "可视化编辑", footer: "画布：点选元素后拖动换位置、换对齐，直接调大小；源码：整套样式以文字编辑，可整段复制、粘贴。") {
+                        NavigationLink {
+                            ReaderTitleCanvasPage(settings: settings, systemDark: systemDark, dark: editingDark)
+                        } label: {
+                            navRow("画布设计", detail: editingDark ? "深色主题" : "浅色主题")
+                        }
+                        .buttonStyle(.plain)
+                        MinePageDivider()
+                        NavigationLink {
+                            ReaderTitleSourceEditor(dark: editingDark)
+                        } label: {
+                            navRow("源码编辑", detail: editingDark ? "深色主题" : "浅色主题")
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+                case .layout:
+                    spacingSection
+                    fontSection
+                    MinePageSection(title: "章节数识别", footer: "从标题里分出「第几章」和章节名；拆不出来时整个标题都当章节名。") {
+                        NavigationLink {
+                            ReaderTitleRegexEditor(regex: config.numberRegex) { value in store.update { $0.numberRegex = value } }
+                        } label: {
+                            navRow("识别规则", detail: config.numberRegex == ReaderTitleStyleConfig.defaultRegex ? "默认" : "自定义")
+                        }
+                        .buttonStyle(.plain)
+                    }
+                case .share:
+                    shareSection
                 }
-                MinePageSection(title: "高级编辑", footer: "画布：点选元素后直接拖动、对齐、缩放；源码：整套标题样式以文字形式编辑，可整段复制、粘贴。") {
-                    NavigationLink {
-                        ReaderTitleCanvasPage(settings: settings, systemDark: systemDark, dark: editingDark)
-                    } label: {
-                        navRow("画布设计", detail: editingDark ? "深色主题" : "浅色主题")
-                    }
-                    .buttonStyle(.plain)
-                    MinePageDivider()
-                    NavigationLink {
-                        ReaderTitleSourceEditor(dark: editingDark)
-                    } label: {
-                        navRow("源码编辑", detail: editingDark ? "深色主题" : "浅色主题")
-                    }
-                    .buttonStyle(.plain)
-                }
-                shareSection
             } else {
                 simpleSection
             }
@@ -1230,7 +1242,7 @@ private struct ReaderTitleRegexEditor: View {
 }
 
 
-// MARK: - 画布设计（参照 legado 标题样式的可视化设计：点选元素，拖动排序 / 对齐，直接调大小与间距）
+// MARK: - 画布设计（参照 主流阅读软件 标题样式的可视化设计：点选元素，拖动排序 / 对齐，直接调大小与间距）
 
 private struct ReaderTitleCanvasPage: View {
     @ObservedObject var settings: ReaderSettings
@@ -1480,7 +1492,7 @@ private struct ReaderTitleCanvasPage: View {
     }
 }
 
-// MARK: - 源码编辑（参照 legado 标题样式的源码模式：整套样式以文字编辑，校验通过才应用）
+// MARK: - 源码编辑（参照 主流阅读软件 标题样式的源码模式：整套样式以文字编辑，校验通过才应用）
 
 private struct ReaderTitleSourceEditor: View {
     let dark: Bool

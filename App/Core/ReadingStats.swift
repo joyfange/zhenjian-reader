@@ -198,7 +198,7 @@ final class ReadingStatsStore: ObservableObject {
         save()
     }
 
-    /// 每本书的阅读记录（参照 legado「阅读记录」）：阅读、听书秒数，读过几天，最后一次阅读的日期
+    /// 每本书的阅读记录（参照 主流阅读软件「阅读记录」）：阅读、听书秒数，读过几天，最后一次阅读的日期
     struct BookRecord {
         var read = 0
         var listen = 0

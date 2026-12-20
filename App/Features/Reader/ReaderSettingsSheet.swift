@@ -97,7 +97,7 @@ struct ReaderSettingsSheet: View {
 
     // MARK: 更多设置（分类）
 
-    /// 阅读页样式面板的「更多设置」：只放面板和其它入口里没有的设置（参照 Yuedu 阅读设置的其余项）
+    /// 阅读页样式面板的「更多设置」：只放面板和其它入口里没有的设置（参照 主流阅读软件 阅读设置的其余项）
     private var moreSettings: some View {
         ScrollView {
             VStack(spacing: 14) {

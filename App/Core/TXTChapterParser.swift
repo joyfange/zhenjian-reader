@@ -28,7 +28,7 @@ enum TXTChapterParser {
 
     static let trimSet = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{3000}"))
 
-    /// 目录页手动选择的规则（参考 legado 的 TXT 目录规则，正则为自写）。自动识别只用上面几组，避免宽松规则误判。
+    /// 目录页手动选择的规则（参考 主流阅读软件 的 TXT 目录规则，正则为自写）。自动识别只用上面几组，避免宽松规则误判。
     struct TOCRule: Identifiable, Hashable {
         let name: String
         let example: String
@@ -86,7 +86,7 @@ enum TXTChapterParser {
         !pattern.isEmpty && (try? NSRegularExpression(pattern: "^(?:" + pattern + ")", options: [.anchorsMatchLines])) != nil
     }
 
-    /// 自动分章（参照 Yuedu）：目录规则里所有启用的规则各自匹配，取找到章节最多的一条，数量相同取靠前的；
+    /// 自动分章：目录规则里所有启用的规则各自匹配，取找到章节最多的一条，数量相同取靠前的；
     /// 都找不到 3 章时按长度分段。
     static func parse(_ text: String) -> [Chapter] {
         let ns = text as NSString
@@ -115,8 +115,8 @@ enum TXTChapterParser {
         return (titles, ranges.count)
     }
 
-    /// 规则在全文里的标题位置（章节正则 + 分卷正则）。正则写法与 legado 相同：多行模式，不自动加 ^。
-    /// 分卷标题只在后面紧跟章节标题时才算一章（参照 Yuedu），避免章节正文里的卷名列表被误分。
+    /// 规则在全文里的标题位置（章节正则 + 分卷正则）。正则写法与 主流阅读软件 相同：多行模式，不自动加 ^。
+    /// 分卷标题只在后面紧跟章节标题时才算一章，避免章节正文里的卷名列表被误分。
     static func matchRanges(_ ns: NSString, rule: TXTTocRule) -> [NSRange]? {
         let chapterPattern = rule.rule.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !chapterPattern.isEmpty,

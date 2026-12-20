@@ -136,7 +136,7 @@ final class ReaderViewModel: ObservableObject {
     }
     @Published private(set) var annotations: [Annotation] = []
     @Published var noteEditing: Annotation?
-    /// 选中文字后新建的净化规则（Yuedu）
+    /// 选中文字后新建的净化规则（主流阅读软件）
     @Published var replaceDraft: ReplaceRule?
     /// 搜索跳转后标出的关键词
     private var searchMark: (chapter: Int, range: NSRange)?
@@ -497,7 +497,7 @@ final class ReaderViewModel: ObservableObject {
             PageHighlight(range: range, color: HighlightColors.color(annotation.colorIndex).withAlphaComponent(0.35),
                           underline: !annotation.note.isEmpty)
         }
-        // 朗读底色框（参照 Yuedu）：正在读的段落底下铺一层高亮色
+        // 朗读底色框：正在读的段落底下铺一层高亮色
         if let mark = speechMark, mark.chapter == chapter, let box = speech.boxHighlightColor(dark: style.palette.isDark) {
             result.append(PageHighlight(range: mark.range, color: box, underline: false))
         }

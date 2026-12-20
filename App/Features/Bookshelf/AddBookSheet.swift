@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 添加书籍（和 Yuedu 的「从本地导入」一样）：导入文件 / 网址导入两页
+/// 添加书籍（和 主流阅读软件 的「从本地导入」一样）：导入文件 / 网址导入两页
 struct AddBookSheet: View {
     /// 选文件：由书架收起这一页后再弹出文件选择器
     let onPickFiles: () -> Void

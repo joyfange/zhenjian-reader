@@ -2,7 +2,7 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-// MARK: - 主题与背景（参照 legado 的阅读主题设置，结合 Yuedu 的自定义阅读背景）
+// MARK: - 主题与背景（参照 主流阅读软件 的阅读主题设置，结合 主流阅读软件 的自定义阅读背景）
 
 struct ReaderThemeSection: View {
     @ObservedObject var settings: ReaderSettings

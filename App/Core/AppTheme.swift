@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-// 外观主题（参照 legado iOS 移植版的「外观主题」设计，代码按本 App 结构自写）：
+// 外观主题（参照 主流阅读软件 iOS 移植版的「外观主题」设计，代码按本 App 结构自写）：
 // 主题切换（配色色块、单独设置深色主题、跟随系统、绑定阅读主题）、书架、默认封面、启动图、
 // 颜色与字体、页面背景、界面效果、卡片背景，以及导出 / 分享码 / 导入 / 重置。
 // 默认主题（经典）完全保持原来的系统外观：系统背景、液态玻璃卡片、系统文字颜色。
@@ -1125,7 +1125,7 @@ struct ThemedSurfaceModifier: ViewModifier {
 
 /// 液态玻璃层（iOS 26）或毛玻璃（更早系统）；关闭时不画。
 /// 卡片（非交互）的玻璃画在内容后面的独立图层里，并按形状裁掉外圈阴影：内容不进玻璃层，
-/// 滚动和弹出菜单时不会出现文字、按钮错位跳动或叠在别的卡片上（参照 legado 的 ThemeSystemGlassFill）。
+/// 滚动和弹出菜单时不会出现文字、按钮错位跳动或叠在别的卡片上（参照 主流阅读软件 的 ThemeSystemGlassFill）。
 /// 只有可点的圆形 / 胶囊按钮（interactive）才把玻璃直接加在内容上，保留按下时的玻璃反馈。
 private struct GlassLayer: ViewModifier {
     let enabled: Bool
@@ -1159,7 +1159,7 @@ private struct GlassBackdrop: View {
 
     var body: some View {
         // 切到后台时系统拍多任务截图，截不到实时玻璃（会变成一块实色）。
-        // 后台时改画接近玻璃观感的半透明底（参照 legado），截图里也能透出页面背景。
+        // 后台时改画接近玻璃观感的半透明底（参照 主流阅读软件），截图里也能透出页面背景。
         if scenePhase == .background {
             shape.fill(scheme == .dark ? Color(white: 0.16).opacity(0.55) : Color.white.opacity(0.55))
                 .allowsHitTesting(false)

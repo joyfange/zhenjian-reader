@@ -94,7 +94,7 @@ class ReaderPagerController: UIViewController {
         resetAutoReading()
     }
 
-    // MARK: 自动阅读（参照 legado：下一页从上往下逐行盖过当前页，盖满即翻到下一页）
+    // MARK: 自动阅读（参照 主流阅读软件：下一页从上往下逐行盖过当前页，盖满即翻到下一页）
 
     private var autoLink: CADisplayLink?
     private var autoLastStamp: CFTimeInterval = 0
@@ -225,7 +225,7 @@ class ReaderPagerController: UIViewController {
         }
     }
 
-    // MARK: 下拉书签（参照 Yuedu：整页跟手下拉，上方出现提示，过半松手加 / 删书签；滚动模式不装）
+    // MARK: 下拉书签（参照 主流阅读软件：整页跟手下拉，上方出现提示，过半松手加 / 删书签；滚动模式不装）
 
     private lazy var pullDownDelegate = PullDownBookmarkDelegate(owner: self)
     private lazy var pullDownGesture: UIPanGestureRecognizer = {
@@ -950,7 +950,7 @@ final class PageContentViewController: UIViewController {
         self.textView = textView
 
         if content.isBookmarked {
-            // 参照 Yuedu：页面右上角从顶边垂下一条带 V 形缺口的橙色缎带
+            // 参照 主流阅读软件：页面右上角从顶边垂下一条带 V 形缺口的橙色缎带
             // 不压到页眉：页眉离顶边近（没有刘海的机型）时缎带缩短
             let room = geometry.showHeader ? geometry.headerFrame.minY - 4 : BookmarkRibbonView.length
             var frame = BookmarkRibbonView.frame(in: CGRect(origin: .zero, size: geometry.size))
@@ -1016,7 +1016,7 @@ final class PullDownBookmarkDelegate: NSObject, UIGestureRecognizerDelegate {
     }
 }
 
-/// 书签缎带（参照 Yuedu）：页面右上角从顶边垂下，下端剪成 V 形缺口，橙色
+/// 书签缎带：页面右上角从顶边垂下，下端剪成 V 形缺口，橙色
 final class BookmarkRibbonView: UIView {
     static let width: CGFloat = 16
     static let length: CGFloat = 60

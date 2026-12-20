@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-// MARK: - 阅读主题（参照 legado 的 ReaderThemeLibrary，并加入 Yuedu 的「自动文字颜色」）
+// MARK: - 阅读主题（参照 主流阅读软件 的 ReaderThemeLibrary，并加入 主流阅读软件 的「自动文字颜色」）
 //
 // - 内置浅色 / 深色预设，可以直接改文字、背景颜色和背景图（改的是预设自己）；
 // - 可以新建任意多个浅色 / 深色主题；
@@ -32,7 +32,7 @@ enum ReaderThemeLibrary {
         let text: RGBAColor
     }
 
-    /// 内置预设：参考微信读书 / Apple 图书的纸色与夜间色（legado），另保留原来的「樱粉」
+    /// 内置预设：参考微信读书 / Apple 图书的纸色与夜间色（主流阅读软件），另保留原来的「樱粉」
     static let builtins: [Builtin] = [
         .init(id: "wechat", name: "微信读书", dark: false, background: hex(0xC0EDC6), text: hex(0x0B0B0B)),
         .init(id: "preset1", name: "纯白", dark: false, background: hex(0xFFFFFF), text: hex(0x1F1F1F)),
@@ -230,7 +230,7 @@ enum ReaderThemeLibrary {
         return presets + users
     }
 
-    /// Yuedu 的「自动文字颜色」：按背景亮度给出清晰、带一点底色倾向的文字颜色
+    /// 主流阅读软件 的「自动文字颜色」：按背景亮度给出清晰、带一点底色倾向的文字颜色
     static func automaticText(for background: RGBAColor) -> RGBAColor {
         let base = background.uiColor
         var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
