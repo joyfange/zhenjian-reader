@@ -11,8 +11,6 @@ struct MineView: View {
     @ObservedObject private var highlight = ReaderHighlightStore.shared
     @Environment(\.appTheme) private var appTheme
     @AppStorage(WebDAVConfig.autoKey) private var autoBackup = false
-    @Query private var books: [Book]
-    @Query private var annotations: [Annotation]
 
     @State private var storage = 0
 
@@ -79,41 +77,6 @@ struct MineView: View {
                 storage = await Task.detached { BookStorage.totalSize() }.value
             }
         } }
-    }
-
-    // MARK: 顶部概览（参照 Yuedu 数据概览）
-
-    private var overviewCard: some View {
-        HStack(spacing: 0) {
-            overviewItem("\(books.count)", "本书")
-            Divider().frame(height: 34)
-            overviewItem(hoursText, "阅读时长")
-            Divider().frame(height: 34)
-            overviewItem("\(stats.activeDays)", "阅读天数")
-            Divider().frame(height: 34)
-            overviewItem("\(annotations.count)", "书签笔记")
-        }
-        .padding(.vertical, 16)
-        .glassPanel(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-    }
-
-    private var hoursText: String {
-        let minutes = stats.totalSeconds / 60
-        if minutes < 60 { return "\(minutes)分" }
-        let hours = Double(stats.totalSeconds) / 3600
-        return hours < 10 ? String(format: "%.1f时", hours) : "\(Int(hours))时"
-    }
-
-    private func overviewItem(_ value: String, _ title: String) -> some View {
-        VStack(spacing: 4) {
-            Text(value)
-                .font(.system(size: 20, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-            Text(title).font(.themed(.caption)).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity)
     }
 
     // MARK: 分组与长条

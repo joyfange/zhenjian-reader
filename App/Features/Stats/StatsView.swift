@@ -7,7 +7,6 @@ struct StatsView: View {
     @ObservedObject private var stats = ReadingStatsStore.shared
     @EnvironmentObject private var settings: ReaderSettings
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.appTheme) private var appTheme
 
     /// 统计页用自己的多彩配色，不跟随主题强调色；今日卡片的渐变每次打开统计页随机一套
     @State private var paletteIndex = Int.random(in: 0..<StatsPalette.heroes.count)

@@ -1528,14 +1528,15 @@ struct ChapterProgressRow: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(title.isEmpty ? "第 \(shownIndex + 1) 章" : title)
+                Text(count == 0 ? "暂无章节" : (title.isEmpty ? "第 \(shownIndex + 1) 章" : title))
                     .font(.footnote.weight(.medium))
                     .lineLimit(1)
                     .foregroundStyle(dragging == nil ? Color.primary : Color.accentColor)
                 Spacer(minLength: 8)
-                Text(dragging == nil
-                     ? "\(current + 1)/\(count) · " + String(format: "%.1f%%", vm.progress(of: vm.position) * 100)
-                     : "\(shownIndex + 1)/\(count)")
+                Text(count == 0 ? "—"
+                     : (dragging == nil
+                        ? "\(current + 1)/\(count) · " + String(format: "%.1f%%", vm.progress(of: vm.position) * 100)
+                        : "\(shownIndex + 1)/\(count)"))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
