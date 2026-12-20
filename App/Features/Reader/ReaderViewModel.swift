@@ -280,26 +280,10 @@ final class ReaderViewModel: ObservableObject {
                 var base: NSAttributedString = converted.text
                 anchors = converted.anchors
                 // 组合标题样式：把章首的 h1–h3 换成标题样式排出的标题（和 TXT 一样）；在替换净化之前做，位置才准
-                let style = self.style
-                if let titleStyle = style.titleStyle, let range = converted.titleRange, NSMaxRange(range) <= base.length {
-                    let heading = (base.string as NSString).substring(with: range)
-                        .replacingOccurrences(of: "\u{2028}", with: " ")
-                        .replacingOccurrences(of: "\n", with: " ")
-                        .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{3000}")))
-                    let titleText = heading.isEmpty ? chapter.title : heading
-                    let context = ReaderTitleRenderContext(
-                        config: titleStyle, template: titleStyle.template(dark: style.palette.isDark),
-                        fontSize: CGFloat(style.fontSize), foreground: style.palette.textColor,
-                        readingFont: { size, weight in style.font(size: Double(size), weight: weight) },
-                        forEngine: true, vertical: style.vertical)
-                    let block = ReaderTitleRenderer.attributedTitle(titleText, context: context)
-                    if block.length > 0 {
-                        let replaced = NSMutableAttributedString(attributedString: base)
-                        replaced.replaceCharacters(in: range, with: block)
-                        let delta = block.length - range.length
-                        base = replaced
-                        anchors = anchors.mapValues { $0 >= NSMaxRange(range) ? $0 + delta : min($0, range.location) }
-                    }
+                if let range = converted.titleRange,
+                   let result = ReaderTitleRenderer.replaceHeading(in: base, range: range, chapterTitle: chapter.title, style: style) {
+                    base = result.text
+                    anchors = anchors.mapValues { $0 >= NSMaxRange(range) ? $0 + result.delta : min($0, range.location) }
                 }
                 if processor.isIdentity {
                     text = base

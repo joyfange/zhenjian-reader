@@ -402,7 +402,8 @@ enum ReaderTitleRenderer {
             name = ns.substring(with: match.range(at: 2))
         }
         name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if name.isEmpty { return (number.isEmpty ? "" : number, number.isEmpty ? trimmed : "") }
+        // 只有「第二章」没有章节名：整个标题当章节名，章节数这一行不画（免得上下各写一遍）
+        if name.isEmpty { return ("", trimmed) }
         return (number.trimmingCharacters(in: .whitespaces), name)
     }
 
@@ -602,6 +603,29 @@ enum ReaderTitleRenderer {
     private static func imageKey(_ element: ReaderTitleElement, ink: UIColor) -> String {
         "\(element.kind.rawValue)-\(Int(element.width * 10))x\(Int(element.height * 10))-r\(Int(element.cornerRadius * 10))"
             + "-\(ink.readerHex)-\(Int(element.opacity * 100))-\(element.backgroundHex)-\(element.imageName)"
+    }
+}
+
+extension ReaderTitleRenderer {
+    /// EPUB 等富文本：把章首标题（range）换成组合标题样式排出的标题。返回新文本和长度变化
+    static func replaceHeading(in base: NSAttributedString, range: NSRange, chapterTitle: String,
+                               style: LayoutStyle) -> (text: NSAttributedString, delta: Int)? {
+        guard let titleStyle = style.titleStyle, NSMaxRange(range) <= base.length else { return nil }
+        let heading = (base.string as NSString).substring(with: range)
+            .replacingOccurrences(of: "\u{2028}", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{3000}")))
+        let titleText = heading.isEmpty ? chapterTitle : heading
+        let context = ReaderTitleRenderContext(
+            config: titleStyle, template: titleStyle.template(dark: style.palette.isDark),
+            fontSize: CGFloat(style.fontSize), foreground: style.palette.textColor,
+            readingFont: { size, weight in style.font(size: Double(size), weight: weight) },
+            forEngine: true, vertical: style.vertical)
+        let block = ReaderTitleRenderer.attributedTitle(titleText, context: context)
+        guard block.length > 0 else { return nil }
+        let replaced = NSMutableAttributedString(attributedString: base)
+        replaced.replaceCharacters(in: range, with: block)
+        return (replaced, block.length - range.length)
     }
 }
 
