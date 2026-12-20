@@ -22,11 +22,11 @@ struct ReaderSettingsSheet: View {
             case .titleStyle: return "标题样式"
             case .highlight: return "正则高亮"
             case .headerFooter: return "页眉与页脚"
-            case .textProcessing: return "文字处理"
+            case .textProcessing: return "繁简与替换"
             case .all: return "阅读设置"
-            case .typography: return "字体与排版"
+            case .typography: return "文字与排版"
             case .theme: return "主题与背景"
-            case .pageTurn: return "翻页与显示"
+            case .pageTurn: return "翻页方式"
             case .readerTheme: return "阅读界面"
             }
         }
@@ -67,6 +67,8 @@ struct ReaderSettingsSheet: View {
                 if focus == .all || focus == .typography {
                     textCard
                     layoutCard
+                }
+                if focus == .all {
                     titleCard
                 }
                 if focus == .all || focus == .theme || focus == .readerTheme {
@@ -75,10 +77,10 @@ struct ReaderSettingsSheet: View {
                 if focus == .all || focus == .pageTurn {
                     pageTurnCard
                 }
-                if focus == .all || focus == .typography || focus == .textProcessing {
+                if focus == .all || focus == .textProcessing {
                     textProcessingCard
                 }
-                if focus == .all || focus == .pageTurn {
+                if focus == .all {
                     displayCard
                 }
             }

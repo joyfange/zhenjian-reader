@@ -7,59 +7,60 @@ struct MineView: View {
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var rules = ReplaceRuleStore.shared
     @ObservedObject private var tocRules = TXTTocRuleStore.shared
+    @ObservedObject private var stats = ReadingStatsStore.shared
     @Environment(\.appTheme) private var appTheme
-    @AppStorage(AppAppearance.key) private var appearanceRaw = 0
     @AppStorage(WebDAVConfig.autoKey) private var autoBackup = false
+    @Query private var books: [Book]
+    @Query private var annotations: [Annotation]
 
     @State private var storage = 0
-    @State private var message: String?
 
     var body: some View {
         NavigationStack { ThemePageContainer(scope: .settings) {
             ScrollView(showsIndicators: false) {
-                // 参照 legado-ios「我的」：大标题 + 分组标题 + 每项一条独立的圆角玻璃长条，项间距 8
+                // 参照 Yuedu「我的」：顶部概览卡 + 按用途分组，每项一条独立玻璃长条，名称直白
                 VStack(alignment: .leading, spacing: 24) {
                     Text("我的")
                         .font(.themed(.largeTitle).bold())
                         .padding(.top, 12)
                         .padding(.bottom, -10)
+                    overviewCard
                     section("阅读") {
-                        linkRow("字体与排版", icon: "textformat.size", value: nil) {
-                            ReaderSettingsSheet(settings: settings, isEPUB: true, systemDark: colorScheme == .dark,
-                                                focus: .typography, embedded: true)
+                        linkRow("阅读设置", icon: "book", value: settings.pageTurn.name) {
+                            ReadingSettingsHub(settings: settings)
                         }
-                        linkRow("外观主题", icon: "paintpalette", value: appTheme.displayName) {
-                            AppearanceSettingsView()
-                        }
-                        linkRow("翻页与显示", icon: "book.pages", value: settings.pageTurn.name) {
-                            ReaderSettingsSheet(settings: settings, isEPUB: true, systemDark: colorScheme == .dark,
-                                                focus: .pageTurn, embedded: true)
+                        linkRow("听书设置", icon: "headphones", value: nil) {
+                            ReadAloudSettingsView(speech: ReadAloudController.shared)
                         }
                         linkRow("字体管理", icon: "character.textbox", value: nil) {
                             FontManagerView(settings: settings)
                         }
-                        linkRow("朗读", icon: "headphones", value: nil) {
-                            ReadAloudSettingsView(speech: ReadAloudController.shared)
+                    }
+                    section("界面") {
+                        linkRow("界面外观", icon: "paintpalette", value: appTheme.displayName) {
+                            AppearanceSettingsView()
                         }
                     }
-                    section("规则") {
+                    section("文字规则") {
                         linkRow("替换净化", icon: "text.badge.checkmark",
                                 value: rules.isEnabled ? "\(rules.rules.filter(\.isEnabled).count) 条启用" : "已关闭") {
                             ReplaceRulesView(bookTitle: nil)
                         }
-                        linkRow("TXT 目录规则", icon: "list.bullet.indent",
+                        linkRow("TXT 目录识别", icon: "list.bullet.indent",
                                 value: "\(tocRules.enabledCount) 条启用") {
                             TOCRulesView()
                         }
                     }
-                    section("文件与存储") {
-                        linkRow("局域网传书", icon: "wifi", value: nil) { WiFiTransferView() }
+                    section("数据") {
+                        linkRow("阅读记录", icon: "clock.arrow.circlepath",
+                                value: ReadingStatsStore.format(stats.totalSeconds)) { ReadRecordsView() }
+                        linkRow("Wi-Fi 传书", icon: "wifi", value: nil) { WiFiTransferView() }
                         linkRow("备份与恢复", icon: "externaldrive.badge.icloud", value: autoBackup ? "每天自动" : nil) { BackupView() }
                         linkRow("存储空间", icon: "internaldrive",
                                 value: ByteCountFormatter.string(fromByteCount: Int64(storage), countStyle: .file)) { StorageView() }
                     }
-                    section("更多") {
-                        linkRow("其他设置", icon: "gearshape", value: nil) { OtherSettingsView() }
+                    section("其他") {
+                        linkRow("通用设置", icon: "gearshape", value: nil) { OtherSettingsView() }
                         linkRow("隐私说明", icon: "lock.shield", value: nil) { PrivacyView() }
                         linkRow("关于枕简", icon: "info.circle", value: AboutView.version) { AboutView() }
                     }
@@ -70,15 +71,45 @@ struct MineView: View {
                 .frame(maxWidth: .infinity)
             }
             .toolbar(.hidden, for: .navigationBar)
-            .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
-                Button("好", role: .cancel) {}
-            } message: {
-                Text(message ?? "")
-            }
             .task {
                 storage = await Task.detached { BookStorage.totalSize() }.value
             }
         } }
+    }
+
+    // MARK: 顶部概览（参照 Yuedu 数据概览）
+
+    private var overviewCard: some View {
+        HStack(spacing: 0) {
+            overviewItem("\(books.count)", "本书")
+            Divider().frame(height: 34)
+            overviewItem(hoursText, "阅读时长")
+            Divider().frame(height: 34)
+            overviewItem("\(stats.activeDays)", "阅读天数")
+            Divider().frame(height: 34)
+            overviewItem("\(annotations.count)", "书签笔记")
+        }
+        .padding(.vertical, 16)
+        .glassPanel(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private var hoursText: String {
+        let minutes = stats.totalSeconds / 60
+        if minutes < 60 { return "\(minutes)分" }
+        let hours = Double(stats.totalSeconds) / 3600
+        return hours < 10 ? String(format: "%.1f时", hours) : "\(Int(hours))时"
+    }
+
+    private func overviewItem(_ value: String, _ title: String) -> some View {
+        VStack(spacing: 4) {
+            Text(value)
+                .font(.system(size: 20, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            Text(title).font(.themed(.caption)).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
     }
 
     // MARK: 分组与长条
@@ -261,5 +292,82 @@ struct AcknowledgementsView: View {
         .themePage(.settings)
         .navigationTitle("开源许可")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+
+/// 「我的 › 阅读设置」：把原来的「字体与排版」「翻页与显示」合成一页，按用途分组，每项一句话说明
+struct ReadingSettingsHub: View {
+    @ObservedObject var settings: ReaderSettings
+    @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var titleStore = ReaderTitleStyleStore.shared
+    @ObservedObject private var highlight = ReaderHighlightStore.shared
+    @State private var confirmsReset = false
+
+    private var dark: Bool { colorScheme == .dark }
+
+    var body: some View {
+        MinePage(title: "阅读设置") {
+            MinePageSection(title: "正文") {
+                row("文字与排版", "字号、字体、行距、段距、边距、缩进", icon: "textformat.size") {
+                    ReaderSettingsSheet(settings: settings, isEPUB: true, systemDark: dark, focus: .typography, embedded: true)
+                }
+                row("标题样式", titleStore.config.advanced ? "组合样式" : "章节标题的字号、对齐、预设", icon: "textformat") {
+                    ReaderTitleStylePage(settings: settings, systemDark: dark).themePage(.settings)
+                }
+                row("背景与配色", "阅读背景、文字颜色、浅色和深色主题", icon: "circle.lefthalf.filled") {
+                    ReaderSettingsSheet(settings: settings, isEPUB: true, systemDark: dark, focus: .readerTheme, embedded: true)
+                }
+            }
+            MinePageSection(title: "翻页与显示") {
+                row("翻页方式", settings.pageTurn.name + (settings.verticalText ? " · 竖排" : ""), icon: "book.pages") {
+                    ReaderSettingsSheet(settings: settings, isEPUB: true, systemDark: dark, focus: .pageTurn, embedded: true)
+                }
+                row("页眉页脚", "书名、章节、时间、电量、进度的位置与边距", icon: "rectangle.topthird.inset.filled") {
+                    ReaderTipSettingsPage(settings: settings, systemDark: dark).themePage(.settings)
+                }
+                Toggle("阅读时屏幕常亮", isOn: $settings.keepScreenOn)
+            }
+            MinePageSection(title: "文字处理", footer: "替换净化在「我的 › 替换净化」里管理全部规则。") {
+                row("繁简转换", settings.chineseConversion.title, icon: "character.bubble") {
+                    ReaderSettingsSheet(settings: settings, isEPUB: true, systemDark: dark, focus: .textProcessing, embedded: true)
+                }
+                row("正则高亮", highlight.enabled ? "已开启" : "已关闭", icon: "highlighter") {
+                    ReaderHighlightSettingsPage(settings: settings, systemDark: dark).themePage(.settings)
+                }
+            }
+            MinePageSection(title: nil) {
+                Button("恢复默认排版", role: .destructive) { confirmsReset = true }
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .hidesRootTabBar()
+        .confirmationDialog("恢复默认排版？", isPresented: $confirmsReset, titleVisibility: .visible) {
+            Button("恢复默认", role: .destructive) { settings.resetTypography() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("字号、行距、段距、字距、缩进、边距、加粗和标题样式回到默认值，主题和页眉页脚不变。")
+        }
+    }
+
+    private func row<Destination: View>(_ title: String, _ detail: String, icon: String,
+                                        @ViewBuilder destination: @escaping () -> Destination) -> some View {
+        NavigationLink {
+            destination().hidesRootTabBar()
+        } label: {
+            HStack(spacing: 14) {
+                MineRowIcon(systemName: icon).frame(width: 26, height: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).foregroundStyle(.primary)
+                    Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
