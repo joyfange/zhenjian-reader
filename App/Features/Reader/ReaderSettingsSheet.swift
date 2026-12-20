@@ -316,21 +316,6 @@ struct ReaderSettingsSheet: View {
             PopoverPickerRow(title: "繁简转换",
                              options: ChineseConversion.allCases.map { (value: $0, title: $0.title) },
                              selection: $settings.chineseConversion, minHeight: 32)
-            NavigationLink {
-                ReplaceRulesView(bookTitle: nil)
-            } label: {
-                HStack {
-                    Text("替换净化")
-                    Spacer()
-                    Text(replaceRules.isEnabled ? "\(replaceRules.rules.filter(\.isEnabled).count) 条启用" : "已关闭")
-                        .foregroundStyle(.secondary)
-                    Image(systemName: "chevron.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
         }
     }
 

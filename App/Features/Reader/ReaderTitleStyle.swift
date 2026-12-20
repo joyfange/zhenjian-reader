@@ -677,6 +677,21 @@ struct ReaderTitleStylePage: View {
                     }
                     .buttonStyle(.plain)
                 }
+                MinePageSection(title: "高级编辑", footer: "画布：点选元素后直接拖动、对齐、缩放；源码：整套标题样式以文字形式编辑，可整段复制、粘贴。") {
+                    NavigationLink {
+                        ReaderTitleCanvasPage(settings: settings, systemDark: systemDark, dark: editingDark)
+                    } label: {
+                        navRow("画布设计", detail: editingDark ? "深色主题" : "浅色主题")
+                    }
+                    .buttonStyle(.plain)
+                    MinePageDivider()
+                    NavigationLink {
+                        ReaderTitleSourceEditor(dark: editingDark)
+                    } label: {
+                        navRow("源码编辑", detail: editingDark ? "深色主题" : "浅色主题")
+                    }
+                    .buttonStyle(.plain)
+                }
                 shareSection
             } else {
                 simpleSection
@@ -1211,5 +1226,346 @@ private struct ReaderTitleRegexEditor: View {
             }
         }
         .onDisappear { if valid { onSave(regex) } }
+    }
+}
+
+
+// MARK: - 画布设计（参照 legado 标题样式的可视化设计：点选元素，拖动排序 / 对齐，直接调大小与间距）
+
+private struct ReaderTitleCanvasPage: View {
+    @ObservedObject var settings: ReaderSettings
+    let systemDark: Bool
+    let dark: Bool
+    @ObservedObject private var store = ReaderTitleStyleStore.shared
+    @State private var selectedID: String?
+    @State private var dragOffset: CGSize = .zero
+
+    private var template: ReaderTitleTemplate { store.config.template(dark: dark) }
+    private var selectedIndex: Int? { selectedID.flatMap { id in template.elements.firstIndex { $0.id == id } } }
+
+    private var palette: ReaderPalette {
+        if dark == settings.effectivePalette(systemDark: systemDark).isDark { return settings.effectivePalette(systemDark: systemDark) }
+        return settings.palette(for: dark ? settings.nightTheme : settings.dayTheme)
+    }
+
+    private func update(_ change: (inout ReaderTitleTemplate) -> Void) {
+        store.update { config in
+            var value = config.template(dark: dark)
+            change(&value)
+            config.setTemplate(value, dark: dark)
+            config.presetID = "custom"
+        }
+    }
+
+    /// 单个元素单独排版，画布上一块一块可以点选
+    private func render(_ element: ReaderTitleElement) -> NSAttributedString {
+        var single = element
+        single.hidden = false
+        let style = settings.layoutStyle(systemDark: systemDark)
+        let context = ReaderTitleRenderContext(
+            config: store.config, template: ReaderTitleTemplate(elements: [single], topSpacing: 0, bottomSpacing: 0),
+            fontSize: CGFloat(settings.fontSize), foreground: palette.textColor,
+            readingFont: { size, weight in style.font(size: Double(size), weight: weight) })
+        return ReaderTitleRenderer.attributedTitle("第一章 江湖夜雨", context: context)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: CGFloat(template.topSpacing))
+                    if template.elements.isEmpty {
+                        Text("还没有元素，点下方「添加」。")
+                            .foregroundStyle(Color(uiColor: palette.textColor).opacity(0.5))
+                            .frame(maxWidth: .infinity, minHeight: 80)
+                    }
+                    ForEach(Array(template.elements.enumerated()), id: \.element.id) { index, element in
+                        canvasItem(element, index: index)
+                    }
+                    Color.clear.frame(height: CGFloat(template.bottomSpacing))
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(0..<4, id: \.self) { line in
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(Color(uiColor: palette.textColor).opacity(0.14))
+                                .frame(height: 6)
+                                .padding(.trailing, line == 3 ? 90 : 0)
+                        }
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 18)
+                .background(Color(uiColor: palette.backgroundColor), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
+                .padding(16)
+                .contentShape(Rectangle())
+                .onTapGesture { withAnimation(.snappy) { selectedID = nil } }
+                Text(selectedIndex == nil ? "点选标题里的元素开始调整；上下拖动换位置，左右拖动换对齐。" : "拖动：上下换位置，左右换对齐。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 20)
+            }
+            toolbar
+        }
+        .themePage(.settings)
+        .navigationTitle("画布设计 · " + (dark ? "深色" : "浅色"))
+        .navigationBarTitleDisplayMode(.inline)
+        .hidesRootTabBar()
+    }
+
+    private func canvasItem(_ element: ReaderTitleElement, index: Int) -> some View {
+        let selected = element.id == selectedID
+        return ReaderTitlePreview(text: render(element), background: .clear)
+            .opacity(element.hidden ? 0.3 : 1)
+            .padding(.vertical, 2)
+            .overlay {
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(selected ? Color.accentColor : Color.clear, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+            }
+            .offset(selected ? dragOffset : .zero)
+            .contentShape(Rectangle())
+            .onTapGesture { withAnimation(.snappy) { selectedID = selected ? nil : element.id } }
+            .gesture(
+                DragGesture(minimumDistance: 8)
+                    .onChanged { value in
+                        if selectedID != element.id { selectedID = element.id }
+                        dragOffset = value.translation
+                    }
+                    .onEnded { value in
+                        let dx = value.translation.width
+                        let dy = value.translation.height
+                        withAnimation(.snappy) {
+                            dragOffset = .zero
+                            if abs(dy) > abs(dx) {
+                                let steps = Int((dy / 36).rounded())
+                                if steps != 0 { move(element.id, by: steps) }
+                            } else if abs(dx) > 40 {
+                                update { template in
+                                    guard let i = template.elements.firstIndex(where: { $0.id == element.id }) else { return }
+                                    template.elements[i].align = min(2, max(0, template.elements[i].align + (dx > 0 ? 1 : -1)))
+                                }
+                            }
+                        }
+                    }
+            )
+    }
+
+    private func move(_ id: String, by steps: Int) {
+        update { template in
+            guard let from = template.elements.firstIndex(where: { $0.id == id }) else { return }
+            let to = min(max(from + steps, 0), template.elements.count - 1)
+            guard to != from else { return }
+            let item = template.elements.remove(at: from)
+            template.elements.insert(item, at: to)
+        }
+    }
+
+    private func edit(_ change: @escaping (inout ReaderTitleElement) -> Void) {
+        guard let id = selectedID else { return }
+        update { template in
+            guard let i = template.elements.firstIndex(where: { $0.id == id }) else { return }
+            change(&template.elements[i])
+        }
+    }
+
+    // MARK: 底部工具条
+
+    private var toolbar: some View {
+        VStack(spacing: 10) {
+            if let index = selectedIndex {
+                let element = template.elements[index]
+                HStack {
+                    Label(element.layerTitle, systemImage: element.kind.icon)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    Spacer()
+                    NavigationLink {
+                        ReaderTitleElementEditor(elementID: element.id, dark: dark)
+                    } label: {
+                        Text("全部属性").font(.subheadline.weight(.medium))
+                    }
+                }
+                GlassSegmented(options: [(value: 0, title: "左"), (value: 1, title: "中"), (value: 2, title: "右")],
+                               selection: Binding(get: { element.align }, set: { value in edit { $0.align = value } }))
+                HStack(spacing: 8) {
+                    stepper(element.kind.isTextual ? "字号" : "宽度",
+                            value: element.kind.isTextual ? String(format: "%.2f×", element.fontScale) : "\(Int(element.width))") { delta in
+                        edit { item in
+                            if item.kind.isTextual { item.fontScale = min(3, max(0.4, item.fontScale + 0.05 * delta)) }
+                            else { item.width = min(400, max(4, item.width + 10 * delta)) }
+                        }
+                    }
+                    stepper("上边距", value: "\(Int(element.marginTop))") { delta in
+                        edit { $0.marginTop = min(80, max(0, $0.marginTop + 2 * delta)) }
+                    }
+                    stepper("下边距", value: "\(Int(element.marginBottom))") { delta in
+                        edit { $0.marginBottom = min(80, max(0, $0.marginBottom + 2 * delta)) }
+                    }
+                }
+                HStack(spacing: 0) {
+                    toolButton("上移", "arrow.up") { move(element.id, by: -1) }
+                    toolButton("下移", "arrow.down") { move(element.id, by: 1) }
+                    toolButton(element.hidden ? "显示" : "隐藏", element.hidden ? "eye" : "eye.slash") { edit { $0.hidden.toggle() } }
+                    toolButton("复制", "plus.square.on.square") {
+                        var copy = element
+                        copy.id = "qr-" + UUID().uuidString.prefix(8).lowercased()
+                        update { $0.elements.insert(copy, at: min(index + 1, $0.elements.count)) }
+                        selectedID = copy.id
+                    }
+                    toolButton("删除", "trash", destructive: true) {
+                        update { $0.elements.removeAll { $0.id == element.id } }
+                        selectedID = nil
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    stepper("标题上方", value: "\(Int(template.topSpacing))") { delta in
+                        update { $0.topSpacing = min(120, max(0, $0.topSpacing + 4 * delta)) }
+                    }
+                    stepper("与正文", value: "\(Int(template.bottomSpacing))") { delta in
+                        update { $0.bottomSpacing = min(120, max(0, $0.bottomSpacing + 4 * delta)) }
+                    }
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(ReaderTitleElementKind.allCases) { kind in
+                            Button {
+                                let item = ReaderTitleElement(kind: kind)
+                                update { $0.elements.append(item) }
+                                selectedID = item.id
+                            } label: {
+                                Label(kind.title, systemImage: kind.icon)
+                                    .font(.subheadline)
+                                    .padding(.horizontal, 12)
+                                    .frame(height: 34)
+                                    .background(Color.primary.opacity(0.07), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .glassPanel(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+        .animation(.snappy, value: selectedID)
+    }
+
+    private func stepper(_ title: String, value: String, change: @escaping (Double) -> Void) -> some View {
+        VStack(spacing: 4) {
+            Text(title).font(.caption2).foregroundStyle(.secondary)
+            HStack(spacing: 0) {
+                Button { change(-1) } label: { Image(systemName: "minus").frame(width: 30, height: 28) }
+                Text(value).font(.caption.monospacedDigit()).frame(minWidth: 36)
+                Button { change(1) } label: { Image(systemName: "plus").frame(width: 30, height: 28) }
+            }
+            .buttonStyle(.plain)
+            .background(Color.primary.opacity(0.07), in: Capsule())
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func toolButton(_ title: String, _ icon: String, destructive: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: icon).font(.system(size: 16))
+                Text(title).font(.system(size: 11))
+            }
+            .foregroundStyle(destructive ? Color.red : Color.primary)
+            .frame(maxWidth: .infinity, minHeight: 42)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - 源码编辑（参照 legado 标题样式的源码模式：整套样式以文字编辑，校验通过才应用）
+
+private struct ReaderTitleSourceEditor: View {
+    let dark: Bool
+    @ObservedObject private var store = ReaderTitleStyleStore.shared
+    @State private var source = ""
+    @State private var error: String?
+    @State private var notice: String?
+
+    private static func encode(_ template: ReaderTitleTemplate) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return (try? encoder.encode(template)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+    }
+
+    private func parse() -> ReaderTitleTemplate? {
+        guard let data = source.data(using: .utf8) else { return nil }
+        do {
+            let object = try JSONSerialization.jsonObject(with: data)
+            guard object is [String: Any] else { error = "最外层要是 { } 包起来的一段"; return nil }
+            let value = try JSONDecoder().decode(ReaderTitleTemplate.self, from: data)
+            error = nil
+            return value
+        } catch {
+            self.error = "格式有误：" + (error as NSError).localizedDescription
+            return nil
+        }
+    }
+
+    var body: some View {
+        MinePage(title: "源码编辑 · " + (dark ? "深色" : "浅色")) {
+            MinePageSection(title: nil, footer: error ?? "elements 是从上到下的元素；kind 可选 chapterNumber、chapterName、text、ornament、line、block、image；align 0 左、1 中、2 右。缺少的字段按默认值处理。") {
+                TextEditor(text: $source)
+                    .font(.system(size: 13, design: .monospaced))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 360)
+                    .padding(.vertical, 8)
+            }
+            MinePageSection(title: nil) {
+                row("应用", icon: "checkmark.circle") {
+                    guard let value = parse() else { return }
+                    store.update { config in
+                        config.setTemplate(value, dark: dark)
+                        config.presetID = "custom"
+                        config.advanced = true
+                    }
+                    source = Self.encode(value)
+                    notice = "已应用"
+                }
+                MinePageDivider()
+                row("检查格式", icon: "text.magnifyingglass") {
+                    if let value = parse() { source = Self.encode(value); notice = "格式正确，共 \(value.elements.count) 个元素" }
+                }
+                MinePageDivider()
+                row("复制源码", icon: "doc.on.doc") {
+                    UIPasteboard.general.string = source
+                    notice = "已复制"
+                }
+                MinePageDivider()
+                row("粘贴替换", icon: "doc.on.clipboard") {
+                    guard let text = UIPasteboard.general.string, !text.isEmpty else { notice = "剪贴板是空的"; return }
+                    source = text
+                    _ = parse()
+                }
+                MinePageDivider()
+                row("还原为当前样式", icon: "arrow.uturn.backward") {
+                    source = Self.encode(store.config.template(dark: dark))
+                    error = nil
+                }
+            }
+        }
+        .hidesRootTabBar()
+        .onAppear { if source.isEmpty { source = Self.encode(store.config.template(dark: dark)) } }
+        .alert(notice ?? "", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
+            Button("好", role: .cancel) {}
+        }
+    }
+
+    private func row(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }

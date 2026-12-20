@@ -8,6 +8,7 @@ struct MineView: View {
     @ObservedObject private var rules = ReplaceRuleStore.shared
     @ObservedObject private var tocRules = TXTTocRuleStore.shared
     @ObservedObject private var stats = ReadingStatsStore.shared
+    @ObservedObject private var highlight = ReaderHighlightStore.shared
     @Environment(\.appTheme) private var appTheme
     @AppStorage(WebDAVConfig.autoKey) private var autoBackup = false
     @Query private var books: [Book]
@@ -24,9 +25,8 @@ struct MineView: View {
                         .font(.themed(.largeTitle).bold())
                         .padding(.top, 12)
                         .padding(.bottom, -10)
-                    overviewCard
                     section("阅读") {
-                        linkRow("阅读设置", icon: "book", value: settings.pageTurn.name) {
+                        linkRow("阅读设置", icon: "book", value: nil) {
                             ReadingSettingsHub(settings: settings)
                         }
                         linkRow("听书设置", icon: "headphones", value: nil) {
@@ -46,6 +46,9 @@ struct MineView: View {
                                 value: rules.isEnabled ? "\(rules.rules.filter(\.isEnabled).count) 条启用" : "已关闭") {
                             ReplaceRulesView(bookTitle: nil)
                         }
+                        linkRow("正则高亮", icon: "highlighter", value: highlight.enabled ? "已开启" : "已关闭") {
+                            ReaderHighlightSettingsPage(settings: settings, systemDark: colorScheme == .dark).themePage(.settings)
+                        }
                         linkRow("TXT 目录识别", icon: "list.bullet.indent",
                                 value: "\(tocRules.enabledCount) 条启用") {
                             TOCRulesView()
@@ -58,6 +61,7 @@ struct MineView: View {
                         linkRow("备份与恢复", icon: "externaldrive.badge.icloud", value: autoBackup ? "每天自动" : nil) { BackupView() }
                         linkRow("存储空间", icon: "internaldrive",
                                 value: ByteCountFormatter.string(fromByteCount: Int64(storage), countStyle: .file)) { StorageView() }
+                        linkRow("缓存管理", icon: "trash.circle", value: nil) { CacheManagerView() }
                     }
                     section("其他") {
                         linkRow("通用设置", icon: "gearshape", value: nil) { OtherSettingsView() }
@@ -206,7 +210,7 @@ struct AppBadge: View {
             .scaledToFill()
             .frame(width: size, height: size)
             .clipShape(RoundedRectangle(cornerRadius: size * 0.225, style: .continuous))
-            .shadow(color: Color(red: 0.15, green: 0.15, blue: 0.45).opacity(0.3), radius: size * 0.12, y: size * 0.06)
+            .shadow(color: Color(red: 0.30, green: 0.22, blue: 0.62).opacity(0.3), radius: size * 0.12, y: size * 0.06)
     }
 }
 
@@ -301,7 +305,6 @@ struct ReadingSettingsHub: View {
     @ObservedObject var settings: ReaderSettings
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var titleStore = ReaderTitleStyleStore.shared
-    @ObservedObject private var highlight = ReaderHighlightStore.shared
     @State private var confirmsReset = false
 
     private var dark: Bool { colorScheme == .dark }
@@ -320,7 +323,7 @@ struct ReadingSettingsHub: View {
                 }
             }
             MinePageSection(title: "翻页与显示") {
-                row("翻页方式", settings.pageTurn.name + (settings.verticalText ? " · 竖排" : ""), icon: "book.pages") {
+                row("翻页方式", (settings.pageTurn.name == "无" ? "无动画" : settings.pageTurn.name) + (settings.verticalText ? " · 竖排" : ""), icon: "book.pages") {
                     ReaderSettingsSheet(settings: settings, isEPUB: true, systemDark: dark, focus: .pageTurn, embedded: true)
                 }
                 row("页眉页脚", "书名、章节、时间、电量、进度的位置与边距", icon: "rectangle.topthird.inset.filled") {
@@ -328,13 +331,10 @@ struct ReadingSettingsHub: View {
                 }
                 Toggle("阅读时屏幕常亮", isOn: $settings.keepScreenOn)
             }
-            MinePageSection(title: "文字处理", footer: "替换净化在「我的 › 替换净化」里管理全部规则。") {
-                row("繁简转换", settings.chineseConversion.title, icon: "character.bubble") {
-                    ReaderSettingsSheet(settings: settings, isEPUB: true, systemDark: dark, focus: .textProcessing, embedded: true)
-                }
-                row("正则高亮", highlight.enabled ? "已开启" : "已关闭", icon: "highlighter") {
-                    ReaderHighlightSettingsPage(settings: settings, systemDark: dark).themePage(.settings)
-                }
+            MinePageSection(title: "文字处理", footer: "替换净化、正则高亮在「我的 › 文字规则」里。") {
+                PopoverPickerRow(title: "繁简转换",
+                                 options: ChineseConversion.allCases.map { (value: $0, title: $0.title) },
+                                 selection: $settings.chineseConversion, minHeight: 50)
             }
             MinePageSection(title: nil) {
                 Button("恢复默认排版", role: .destructive) { confirmsReset = true }

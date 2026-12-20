@@ -915,21 +915,11 @@ struct StorageView: View {
 
     var body: some View {
         MinePage(title: "存储空间") {
-            MinePageSection(title: nil) {
+            MinePageSection(title: nil, footer: "缓存、临时文件在「我的 › 缓存管理」里清理。") {
                 HStack {
                     Text("书籍共占用")
                     Spacer()
                     Text(loaded ? format(total) : "正在统计…").foregroundStyle(.secondary)
-                }
-                .frame(minHeight: 50)
-                MinePageDivider()
-                HStack {
-                    Text("临时文件")
-                    Spacer()
-                    Text(format(temporary)).foregroundStyle(.secondary)
-                    Button("清除") { clearTemporary() }
-                        .buttonStyle(.borderless)
-                        .disabled(temporary == 0)
                 }
                 .frame(minHeight: 50)
             }
