@@ -53,7 +53,7 @@ jobs:
           APP=$(ls -d simbuild/Build/Products/Debug-iphonesimulator/*.app | head -1)
           xcrun simctl install "$DEV" "$APP"
           BID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist")
-          timeout 120 xcrun simctl launch --console-pty "$DEV" "$BID" -zjSelfTest
+          perl -e 'alarm 150; exec @ARGV' xcrun simctl launch --console "$DEV" "$BID" -zjSelfTest
           true
 
       - name: Package IPA
