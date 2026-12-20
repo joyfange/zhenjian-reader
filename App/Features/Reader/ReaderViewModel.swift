@@ -280,6 +280,7 @@ final class ReaderViewModel: ObservableObject {
                 var base: NSAttributedString = converted.text
                 anchors = converted.anchors
                 // 组合标题样式：把章首的 h1–h3 换成标题样式排出的标题（和 TXT 一样）；在替换净化之前做，位置才准
+                let style = self.style
                 if let titleStyle = style.titleStyle, let range = converted.titleRange, NSMaxRange(range) <= base.length {
                     let heading = (base.string as NSString).substring(with: range)
                         .replacingOccurrences(of: "\u{2028}", with: " ")
