@@ -15,8 +15,15 @@ enum TitleLayoutSelfTest {
             config.dark = preset.template
             cases.append((preset.id, config))
         }
-        for (name, config) in cases {
-            let style = settings.layoutStyle(systemDark: false, titleStyle: config)
+        let highlight = ReaderHighlightStore.shared.rules.filter(\.builtIn).map { rule -> ReaderHighlightRule in
+            var copy = rule; copy.enabled = true; return copy
+        }
+        let variants: [(String, Double, [ReaderHighlightRule])] = [("plain", 0, []), ("kern", 1, []), ("hl", 0, highlight)]
+        for (variant, kern, rules) in variants {
+        settings.letterSpacing = kern
+        for (name, config) in cases where variant == "plain" || name == "off" || name == "ink" || name == "diamond" {
+            let style = settings.layoutStyle(systemDark: false, titleStyle: config, highlightRules: rules)
+            print("#### variant \(variant)")
             let text = ChapterTypesetter.make(title: "第2章 分卷阅读", raw: raw, style: style)
             print("== \(name) length=\(text.length)")
             print("STR:", text.string.replacingOccurrences(of: "\n", with: "⏎").replacingOccurrences(of: "\u{3000}", with: "□"))
@@ -42,6 +49,24 @@ enum TitleLayoutSelfTest {
                 let width = CTLineGetTypographicBounds(line, nil, nil, nil)
                 print(String(format: "  y=%.1f x=%.1f w=%.1f ", origins[index].y, origins[index].x, width) + s)
             }
+            // 和阅读页一样：先分页，再按页的范围建帧
+            let pages = Paginator.paginate(framesetter, length: text.length, size: CGSize(width: 345, height: 300))
+            print("  pages:", pages.map { "\($0.location)+\($0.length)" }.joined(separator: " "))
+            if let first = pages.first {
+                let pageFrame = CTFramesetterCreateFrame(framesetter, CFRange(location: first.location, length: first.length),
+                                                         CGPath(rect: CGRect(x: 0, y: 0, width: 345, height: 300), transform: nil), nil)
+                let pageLines = CTFrameGetLines(pageFrame) as? [CTLine] ?? []
+                var pageOrigins = [CGPoint](repeating: .zero, count: pageLines.count)
+                CTFrameGetLineOrigins(pageFrame, CFRange(location: 0, length: 0), &pageOrigins)
+                for (index, line) in pageLines.enumerated() {
+                    let r = CTLineGetStringRange(line)
+                    let s = (text.string as NSString).substring(with: NSRange(location: r.location, length: r.length))
+                        .replacingOccurrences(of: "\n", with: "⏎").replacingOccurrences(of: "\u{3000}", with: "□")
+                    print(String(format: "  P y=%.1f x=%.1f w=%.1f ", pageOrigins[index].y, pageOrigins[index].x,
+                                 CTLineGetTypographicBounds(line, nil, nil, nil)) + s)
+                }
+            }
+        }
         }
         fflush(stdout)
     }
