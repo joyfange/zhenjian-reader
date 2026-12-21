@@ -549,7 +549,14 @@ struct TitleStyleEditor: View {
             Text("当前有未保存的修改，是否先保存再返回？")
         }
         .sheet(item: $colorTarget) { target in
-            TitleColorSheet(title: target.title, initial: currentColor(target), palette: palette) { value in
+            TitleColorSheet(title: target.title, initial: currentColor(target), palette: palette,
+                            alphaPresets: target == .border ? [100, 80, 60, 45] : [100, 50, 25, 12, 8],
+                            sample: { value in
+                                let sample = colorSample(target, value)
+                                return AnyView(TitleStylePreview(style: sample, layout: settings.titlePreviewLayout(systemDark: systemDark, style: sample),
+                                                                 regex: regex, title: "命中示例文本", horizontalPadding: 8)
+                                    .allowsHitTesting(false))
+                            }) { value in
                 applyColor(value, to: target)
             }
             .presentationDetents([.medium, .large])
@@ -559,11 +566,12 @@ struct TitleStyleEditor: View {
         }
         .sheet(isPresented: $fontTarget) {
             NavigationStack {
-                TitleFontPicker(selection: box.wrappedValue.font) { name in
+                TitleFontPicker(selection: fontPickerSelection) { name in
+                    let family = TitleCSS.fontFamily(name)
                     if section == 3 {
-                        if let family = TitleCSS.fontFamily(name) { insertCSS("font-family: \"\(family)\";") }
+                        if let family { insertCSS("font-family: \"\(family)\";") }
                     } else {
-                        box.wrappedValue.font = name
+                        edit { $0["font-family"] = family.map { "\"\($0)\"" } }
                     }
                 }
             }
@@ -572,7 +580,16 @@ struct TitleStyleEditor: View {
             NavigationStack {
                 TitleGallerySheet { name in
                     switch target {
-                    case .background: box.wrappedValue.backgroundImage = name
+                    case .background:
+                        edit { d in
+                            if let name {
+                                d["background-image"] = "url(\"../\(name)\")"
+                                if d["background-size"] == nil { TitleCSS.setImageFit(&d, 2) }
+                            } else {
+                                for key in ["background-image", "background-origin", "background-clip", "background-position",
+                                            "background-size", "background-repeat", "-zj-image-fit"] { d[key] = nil }
+                            }
+                        }
                     case .header:
                         if let name, !style.header.images.contains(name) {
                             style.header.images.append(name)
@@ -585,6 +602,11 @@ struct TitleStyleEditor: View {
                 }
             }
         }
+    }
+
+    private var fontPickerSelection: String {
+        let family = decls["font-family"]?.trimmingCharacters(in: CharacterSet(charactersIn: "\"' ")) ?? ""
+        return family == "STSongti-SC-Regular" ? "serif" : family
     }
 
     private var hasChanges: Bool {
@@ -603,27 +625,143 @@ struct TitleStyleEditor: View {
         original = style
     }
 
-    // MARK: 常规
+    // MARK: 常规（直接读写这一部分的 CSS）
+
+    private var decls: CSSDecls { CSSDecls(box.wrappedValue.css) }
+
+    private func edit(_ change: (inout CSSDecls) -> Void) {
+        var d = CSSDecls(box.wrappedValue.css)
+        change(&d)
+        box.wrappedValue.css = d.text
+    }
+
+    /// 默认字号（px，未写 font-size 时显示）
+    private var defaultFontPx: Double {
+        let layout = settings.layoutStyle(systemDark: systemDark)
+        let base = max(layout.fontSize, 1)
+        return part == 1 ? 13 : ((base + layout.titleSizeDelta) / base * 16).rounded()
+    }
+
+    private func numberBinding(_ name: String, fallback: Double, read: @escaping (String) -> Double?,
+                               write: @escaping (Double) -> String?) -> Binding<Double> {
+        Binding(get: { decls[name].flatMap(read) ?? fallback },
+                set: { value in edit { $0[name] = write(value) } })
+    }
+
+    private var fontSizeBinding: Binding<Double> {
+        numberBinding("font-size", fallback: defaultFontPx, read: { value in
+            let v = value.lowercased()
+            if v.hasSuffix("em"), !v.hasSuffix("rem"), let n = Double(v.dropLast(2)) { return (n * 16).rounded() }
+            return TitleCSS.pxValue(v)
+        }, write: { TitleCSS.px($0) })
+    }
+
+    private var weightBinding: Binding<Double> {
+        let fallback: Double = part == 2 && settings.titleBold ? 7 : 4
+        return numberBinding("font-weight", fallback: fallback, read: { value in
+            switch value.lowercased() {
+            case "normal": return 4
+            case "bold": return 7
+            default: return Double(value).map { ($0 / 100).rounded() }
+            }
+        }, write: { String(Int($0) * 100) })
+    }
+
+    private var boldBinding: Binding<Double> {
+        Binding(get: { (decls["font-bold"] ?? decls["reeden-font-bold"]).flatMap(Double.init) ?? 1 },
+                set: { value in edit { d in
+                    d["reeden-font-bold"] = nil
+                    d["font-bold"] = value <= 1 ? nil : String(Int(value))
+                } })
+    }
+
+    private var letterSpacingBinding: Binding<Double> {
+        numberBinding("letter-spacing", fallback: 0, read: { TitleCSS.pxValue($0) }, write: { $0 == 0 ? nil : TitleCSS.px($0) })
+    }
+
+    /// 描边：-webkit-text-stroke: 宽 颜色
+    private var stroke: (width: Double, color: String?) {
+        guard let value = decls["-webkit-text-stroke"] else {
+            return (TitleCSS.pxValue(decls["-webkit-text-stroke-width"]) ?? 0, decls["-webkit-text-stroke-color"])
+        }
+        let tokens = TitleCSS.tokens(value)
+        let width = tokens.compactMap { TitleCSS.pxValue($0) }.first ?? 0
+        let color = tokens.first { TitleCSS.titleColor($0) != nil }
+        return (width, color)
+    }
+
+    private func setStroke(width: Double, color: String?) {
+        edit { d in
+            d["-webkit-text-stroke-width"] = nil
+            d["-webkit-text-stroke-color"] = nil
+            d["-webkit-text-stroke"] = width <= 0 && color == nil ? nil : "\(TitleCSS.px(width)) \(color ?? "{textColor}")"
+        }
+    }
+
+    /// 阴影：text-shadow: 0 1px 强度px 颜色
+    private var shadow: (strength: Double, color: String?) {
+        guard let value = decls["text-shadow"], value.lowercased() != "none" else { return (0, nil) }
+        let first = TitleStyleRenderer.commaList(value).first ?? value
+        let tokens = TitleCSS.tokens(first)
+        let numbers = tokens.compactMap { TitleCSS.pxValue($0) }
+        let color = tokens.first { TitleCSS.titleColor($0) != nil }
+        return (numbers.count > 2 ? numbers[2] : 0, color)
+    }
+
+    private func setShadow(strength: Double, color: String?) {
+        edit { d in
+            d["text-shadow"] = strength <= 0 && color == nil ? nil : "0 1px \(TitleCSS.px(strength)) \(color ?? "rgba(0,0,0,0.35)")"
+        }
+    }
+
+    private var borderWidth: Double {
+        if let value = decls["border-width"] { return TitleCSS.pxValue(TitleCSS.tokens(value).first) ?? 0 }
+        if let value = decls["border"] { return TitleCSS.tokens(value).compactMap { TitleCSS.pxValue($0) }.first ?? 0 }
+        return 0
+    }
+
+    private var borderColor: String? {
+        if let value = decls["border-color"] { return value }
+        if let value = decls["border"] { return TitleCSS.tokens(value).first { TitleCSS.titleColor($0) != nil } }
+        return nil
+    }
+
+    private var imageName: String? { TitleCSS.backgroundImage(decls) }
+
+    private func imageThumbnail(_ name: String) -> UIImage? {
+        if name == "@head" {
+            guard let head = TitleStyleRenderer.headerImageName(style, chapterIndex: 0) else { return nil }
+            return ReaderTitleStyleStore.assetImage(head)
+        }
+        return ReaderTitleStyleStore.assetImage(name)
+    }
 
     @ViewBuilder private var generalSection: some View {
         let isBox = part == 0
         MinePageSection(title: nil) {
             if !isBox {
-                colorRow("文字颜色", box.wrappedValue.textColor, target: .text)
+                colorRow("文字颜色", decls["color"], target: .text)
                 MinePageDivider()
             }
-            colorRow("背景颜色", box.wrappedValue.backgroundColor, target: .background)
+            colorRow("背景颜色", decls["background-color"], target: .background)
             MinePageDivider()
             Button { galleryTarget = .background } label: {
-                HStack {
+                HStack(spacing: 6) {
                     Text("背景图片")
-                    if box.wrappedValue.backgroundImage != nil {
-                        Button { box.wrappedValue.backgroundImage = nil } label: {
+                    if imageName != nil {
+                        Button {
+                            edit { d in
+                                for key in ["background-image", "background-origin", "background-clip", "background-position",
+                                            "background-size", "background-repeat", "-zj-image-fit"] { d[key] = nil }
+                            }
+                            box.wrappedValue.imageUsage = 0
+                        } label: {
                             Image(systemName: "arrow.counterclockwise").font(.system(size: 13))
-                        }.buttonStyle(.plain).foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if let name = box.wrappedValue.backgroundImage, let image = ReaderTitleStyleStore.assetImage(name) {
+                    if let name = imageName, let image = imageThumbnail(name) {
                         Image(uiImage: image).resizable().scaledToFill().frame(width: 26, height: 26)
                             .clipShape(RoundedRectangle(cornerRadius: 5))
                     } else {
@@ -635,13 +773,14 @@ struct TitleStyleEditor: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            if box.wrappedValue.backgroundImage != nil {
+            if imageName != nil {
                 MinePageDivider()
                 PopoverPickerRow(title: "图片用法", options: [(0, "作为背景"), (1, "显示成图片（隐藏文字，原文不变）")],
                                  selection: box.imageUsage)
                 MinePageDivider()
                 PopoverPickerRow(title: "背景图片适配", options: TitleBox.imageFits.enumerated().map { ($0.offset, $0.element) },
-                                 selection: box.imageFit)
+                                 selection: Binding(get: { TitleCSS.imageFit(decls) },
+                                                    set: { value in edit { TitleCSS.setImageFit(&$0, value) } }))
                 MinePageDivider()
                 HStack {
                     Text("图片位置")
@@ -653,66 +792,82 @@ struct TitleStyleEditor: View {
             if !isBox {
                 MinePageDivider()
                 PopoverPickerRow(title: "装饰样式", options: TitleBox.decorations.enumerated().map { ($0.offset, $0.element) },
-                                 selection: box.decoration)
+                                 selection: Binding(get: {
+                                     let value = (decls["text-decoration"] ?? decls["text-decoration-line"] ?? "").lowercased()
+                                     if value.contains("line-through") { return 6 }
+                                     guard value.contains("underline") else { return 0 }
+                                     if value.contains("double") { return 2 }
+                                     if value.contains("dashed") { return 3 }
+                                     if value.contains("dotted") { return 4 }
+                                     if value.contains("wavy") { return 5 }
+                                     return 1
+                                 }, set: { value in
+                                     edit { d in
+                                         d["text-decoration-line"] = nil
+                                         d["text-decoration"] = value == 0 ? nil : TitleBox.decorationValues[value]
+                                     }
+                                 }))
                 MinePageDivider()
                 Button { fontTarget = true } label: {
                     HStack {
                         Text("字体")
                         Spacer()
-                        Text(fontName(box.wrappedValue.font)).foregroundStyle(.secondary).lineLimit(1)
+                        Text(fontName(decls["font-family"])).foregroundStyle(.secondary).lineLimit(1)
                         Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(.tertiary)
                     }
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-            }
-            MinePageDivider()
-            PopoverPickerRow(title: "对齐", options: TitleBox.aligns.enumerated().map { ($0.offset, $0.element) }, selection: box.align)
-            if !isBox {
                 MinePageDivider()
-                Toggle("斜体", isOn: box.italic)
+                PopoverPickerRow(title: "对齐", options: TitleBox.aligns.enumerated().map { ($0.offset, $0.element) },
+                                 selection: Binding(get: { TitleCSS.alignValues.firstIndex(of: decls["text-align"]?.lowercased() ?? "") ?? 0 },
+                                                    set: { value in edit { $0["text-align"] = value == 0 ? nil : TitleCSS.alignValues[value] } }))
                 MinePageDivider()
-                ValueSlider(title: "字号", value: box.fontSize, range: 0...72, step: 1, format: { $0 == 0 ? "默认" : ValueSlider.integer($0) })
+                Toggle("斜体", isOn: Binding(get: { decls["font-style"]?.lowercased() == "italic" },
+                                            set: { on in edit { $0["font-style"] = on ? "italic" : nil } }))
                 MinePageDivider()
-                ValueSlider(title: "字重", value: box.weight, range: 0...9, step: 1, format: { $0 == 0 ? "默认" : ValueSlider.integer($0) })
+                ValueSlider(title: "字号", value: fontSizeBinding, range: 8...72, step: 1, format: { ValueSlider.integer($0) })
                 MinePageDivider()
-                ValueSlider(title: "加粗", value: box.bold, range: 0...9, step: 1, format: { ValueSlider.integer($0) })
+                ValueSlider(title: "字重", value: weightBinding, range: 1...9, step: 1, format: { ValueSlider.integer($0) })
                 MinePageDivider()
-                ValueSlider(title: "字间距", value: box.letterSpacing, range: -4...20, step: 0.5, format: ValueSlider.decimals(1))
+                ValueSlider(title: "加粗", value: boldBinding, range: 1...9, step: 1, format: { ValueSlider.integer($0) })
+                MinePageDivider()
+                ValueSlider(title: "字间距", value: letterSpacingBinding, range: -4...20, step: 0.5, format: { ValueSlider.integer($0) })
             }
         }
         if !isBox {
             MinePageSection(title: "文字效果") {
-                ValueSlider(title: "描边宽度", value: box.strokeWidth, range: 0...6, step: 0.5, format: ValueSlider.decimals(1))
+                ValueSlider(title: "描边宽度", value: Binding(get: { stroke.width }, set: { setStroke(width: $0, color: stroke.color) }),
+                            range: 0...6, step: 0.5, format: { ValueSlider.integer($0) })
                 MinePageDivider()
-                colorRow("描边颜色", box.wrappedValue.strokeColor, target: .stroke)
+                colorRow("描边颜色", stroke.color, target: .stroke)
                 MinePageDivider()
-                ValueSlider(title: "阴影强度", value: box.shadowStrength, range: 0...12, step: 1, format: { ValueSlider.integer($0) })
+                ValueSlider(title: "阴影强度", value: Binding(get: { shadow.strength }, set: { setShadow(strength: $0, color: shadow.color) }),
+                            range: 0...12, step: 1, format: { ValueSlider.integer($0) })
                 MinePageDivider()
-                colorRow("阴影颜色", box.wrappedValue.shadowColor, target: .shadow)
+                colorRow("阴影颜色", shadow.color, target: .shadow)
             }
         }
     }
 
-    private func fontName(_ value: String) -> String {
-        switch value {
-        case "": return "未设置"
-        case "system": return "系统字体"
-        case "serif": return "宋体"
-        default: return FontStore.list().first { $0.postScriptName == value }?.displayName ?? value
-        }
+    private func fontName(_ value: String?) -> String {
+        guard let raw = value?.trimmingCharacters(in: CharacterSet(charactersIn: "\"' ")), !raw.isEmpty else { return "未设置" }
+        let family = raw.components(separatedBy: ",").first?.trimmingCharacters(in: CharacterSet(charactersIn: "\"' ")) ?? raw
+        if family == "STSongti-SC-Regular" { return "宋体" }
+        return FontStore.list().first { $0.postScriptName == family }?.displayName ?? family
     }
 
-    private func colorRow(_ title: String, _ value: TitleColor?, target: ColorTarget) -> some View {
-        Button { colorTarget = target } label: {
+    private func colorRow(_ title: String, _ value: String?, target: ColorTarget) -> some View {
+        let color = TitleCSS.titleColor(value)
+        return Button { colorTarget = target } label: {
             HStack {
                 Text(title)
                 Spacer()
-                if let value {
-                    Circle().fill(Color(uiColor: value.resolve(palette))).frame(width: 14, height: 14)
+                if let color {
+                    Circle().fill(Color(uiColor: color.resolve(palette))).frame(width: 12, height: 12)
                         .overlay(Circle().stroke(Color.primary.opacity(0.2), lineWidth: 0.5))
-                    Text(value.label(palette)).foregroundStyle(.secondary).font(.subheadline.monospacedDigit())
+                    Text(color.label(palette)).foregroundStyle(.secondary).font(.subheadline.monospacedDigit())
                 } else {
                     Text("未设置").foregroundStyle(.secondary)
                 }
@@ -726,36 +881,89 @@ struct TitleStyleEditor: View {
 
     private func currentColor(_ target: ColorTarget) -> TitleColor? {
         switch target {
-        case .text: return box.wrappedValue.textColor
-        case .background: return box.wrappedValue.backgroundColor
-        case .stroke: return box.wrappedValue.strokeColor
-        case .shadow: return box.wrappedValue.shadowColor
-        case .border: return box.wrappedValue.borderColor
+        case .text: return TitleCSS.titleColor(decls["color"])
+        case .background: return TitleCSS.titleColor(decls["background-color"])
+        case .stroke: return TitleCSS.titleColor(stroke.color)
+        case .shadow: return TitleCSS.titleColor(shadow.color)
+        case .border: return TitleCSS.titleColor(borderColor)
         case .cssInsert: return nil
         }
     }
 
     private func applyColor(_ value: TitleColor?, to target: ColorTarget) {
+        let css = value.flatMap(TitleCSS.cssColor)
         switch target {
-        case .text: box.wrappedValue.textColor = value
-        case .background: box.wrappedValue.backgroundColor = value
-        case .stroke: box.wrappedValue.strokeColor = value
-        case .shadow: box.wrappedValue.shadowColor = value
-        case .border: box.wrappedValue.borderColor = value
+        case .text: edit { $0["color"] = css }
+        case .background: edit { $0["background-color"] = css }
+        case .stroke: setStroke(width: max(stroke.width, css == nil ? 0 : 1), color: css)
+        case .shadow: setShadow(strength: max(shadow.strength, css == nil ? 0 : 3), color: css)
+        case .border:
+            edit { d in
+                if d["border"] != nil, d["border-color"] == nil {
+                    d["border"] = "\(TitleCSS.px(borderWidth)) solid \(css ?? "currentColor")"
+                } else {
+                    d["border-color"] = css
+                }
+            }
         case .cssInsert:
-            if let value { insertCSS("color: \(TitleCSS.hex(value.resolve(palette)));") }
+            if let css { insertCSS("color: \(css);") }
         }
+    }
+
+    /// 颜色选择里的示例：用当前样式把「命中示例文本」排出来，选的颜色马上看得到
+    private func colorSample(_ target: ColorTarget, _ value: TitleColor?) -> TitleStyleV2 {
+        var copy = style
+        copy.header.enabled = false
+        copy.type = 0
+        var b: TitleBox
+        switch part {
+        case 1: b = copy.number
+        case 2: b = copy.title
+        default: b = copy.box
+        }
+        var d = CSSDecls(b.css)
+        let css = value.flatMap(TitleCSS.cssColor)
+        switch target {
+        case .text: d["color"] = css
+        case .background: d["background-color"] = css
+        case .border:
+            d["border-color"] = css
+            if borderWidth == 0 { d["border-width"] = "1px"; d["border-style"] = "solid" }
+        case .stroke: d["-webkit-text-stroke"] = "\(TitleCSS.px(max(stroke.width, 1))) \(css ?? "transparent")"
+        case .shadow: d["text-shadow"] = "0 1px \(TitleCSS.px(max(shadow.strength, 3))) \(css ?? "transparent")"
+        case .cssInsert: d["color"] = css
+        }
+        b.css = d.text
+        switch part {
+        case 1: copy.number = b; copy.type = 1
+        case 2: copy.title = b
+        default: copy.box = b
+        }
+        return copy
     }
 
     // MARK: 边框、边距
 
     @ViewBuilder private var borderSection: some View {
         MinePageSection(title: nil) {
-            ValueSlider(title: "边框宽度", value: box.borderWidth, range: 0...10, step: 0.5, format: ValueSlider.decimals(1))
+            ValueSlider(title: "边框宽度", value: Binding(get: { borderWidth }, set: { value in
+                edit { d in
+                    if let border = d["border"] {
+                        let rest = TitleCSS.tokens(border).filter { TitleCSS.pxValue($0) == nil }
+                        d["border"] = value <= 0 ? nil : ([TitleCSS.px(value)] + (rest.isEmpty ? ["solid"] : rest)).joined(separator: " ")
+                    } else {
+                        d["border-width"] = value <= 0 ? nil : TitleCSS.px(value)
+                        if value > 0, d["border-style"] == nil { d["border-style"] = "solid" }
+                        if value <= 0 { d["border-style"] = nil }
+                    }
+                }
+            }), range: 0...10, step: 0.5, format: { ValueSlider.integer($0) })
             MinePageDivider()
-            ValueSlider(title: "圆角", value: box.borderRadius, range: 0...40, step: 1, format: { ValueSlider.integer($0) })
+            ValueSlider(title: "圆角", value: numberBinding("border-radius", fallback: 0, read: { TitleCSS.pxValue(TitleCSS.tokens($0).first) },
+                                                           write: { $0 <= 0 ? nil : TitleCSS.px($0) }),
+                        range: 0...40, step: 1, format: { ValueSlider.integer($0) })
             MinePageDivider()
-            colorRow("边框颜色", box.wrappedValue.borderColor, target: .border)
+            colorRow("边框颜色", borderColor, target: .border)
         }
     }
 
@@ -763,33 +971,37 @@ struct TitleStyleEditor: View {
         if part != 0 {
             MinePageSection(title: nil) {
                 PopoverPickerRow(title: "段落缩进", options: [(-1, "默认"), (0, "不缩进"), (1, "1 字"), (2, "2 字"), (3, "3 字"), (4, "4 字")],
-                                 selection: box.indent)
+                                 selection: Binding(get: {
+                                     guard let value = decls["text-indent"]?.lowercased() else { return -1 }
+                                     if value == "0" { return 0 }
+                                     return Int(Double(value.replacingOccurrences(of: "em", with: "")) ?? -1)
+                                 }, set: { value in edit { $0["text-indent"] = value < 0 ? nil : (value == 0 ? "0" : "\(value)em") } }))
             }
         }
         MinePageSection(title: "内边距") {
-            edgeSlider("左内边距", \.padding, 0)
+            edgeSlider("左内边距", "padding", 3)
             MinePageDivider()
-            edgeSlider("右内边距", \.padding, 1)
+            edgeSlider("右内边距", "padding", 1)
             MinePageDivider()
-            edgeSlider("上内边距", \.padding, 2)
+            edgeSlider("上内边距", "padding", 0)
             MinePageDivider()
-            edgeSlider("下内边距", \.padding, 3)
+            edgeSlider("下内边距", "padding", 2)
         }
         MinePageSection(title: "外边距") {
-            edgeSlider("左外边距", \.margin, 0)
+            edgeSlider("左外边距", "margin", 3)
             MinePageDivider()
-            edgeSlider("右外边距", \.margin, 1)
+            edgeSlider("右外边距", "margin", 1)
             MinePageDivider()
-            edgeSlider("上外边距", \.margin, 2)
+            edgeSlider("上外边距", "margin", 0)
             MinePageDivider()
-            edgeSlider("下外边距", \.margin, 3)
+            edgeSlider("下外边距", "margin", 2)
         }
     }
 
-    private func edgeSlider(_ title: String, _ path: WritableKeyPath<TitleBox, [Double]>, _ index: Int) -> some View {
-        ValueSlider(title: title, value: Binding(get: { box.wrappedValue[keyPath: path][index] },
-                                                 set: { box.wrappedValue[keyPath: path][index] = $0 }),
-                    range: 0...80, step: 1, format: { ValueSlider.integer($0) })
+    private func edgeSlider(_ title: String, _ property: String, _ index: Int) -> some View {
+        ValueSlider(title: title, value: Binding(get: { (TitleCSS.pxValue(TitleCSS.sides(decls, property)[index]) ?? 0).rounded() },
+                                                 set: { value in edit { TitleCSS.setSide(&$0, property, index, value) } }),
+                    range: 0...100, step: 1, format: { ValueSlider.integer($0) })
     }
 
     // MARK: CSS
@@ -1025,43 +1237,38 @@ struct TitleColorSheet: View {
     let title: String
     let initial: TitleColor?
     let palette: TitleColorPalette
+    var alphaPresets: [Double] = [100, 50, 25, 12, 8]
+    /// 示例：用当前样式排「命中示例文本」
+    var sample: ((TitleColor?) -> AnyView)? = nil
     let onDone: (TitleColor?) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var value: TitleColor?
     @State private var alpha = 100.0
-    @State private var custom = Color.red
+    @State private var picking = false
     @AppStorage("titleStyle.myColors") private var myColorsRaw = ""
 
-    private static let common = ["000000", "FFFFFF", "E53935", "43A047", "1E88E5", "8E24AA", "F4511E", "D81B60", "00ACC1", "6D4C41", "FDD835"]
+    private static let common = ["000000", "FFFFFF", "E53935", "2BD15E", "3B7BF0", "9B3BF0", "F06A1D", "E02D8F", "21C4A0", "7A3E1A"]
 
     private var myColors: [String] { myColorsRaw.split(separator: ",").map(String.init).filter { $0.count == 6 } }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title).font(.headline)
-                        Text(value?.label(palette) ?? "未设置").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    }
-                    Spacer()
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.headline)
+                    Text(value.map { label($0) } ?? "未设置").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
-                Text("命中示例文本")
-                    .font(.footnote.weight(.medium))
-                    .padding(.horizontal, 12).padding(.vertical, 6)
-                    .foregroundStyle(Color(uiColor: palette.text))
-                    .background(Color(uiColor: value?.resolve(palette) ?? .clear), in: Capsule())
-                    .overlay(Capsule().stroke(Color(uiColor: value?.resolve(palette) ?? palette.muted), lineWidth: 1))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(Color(uiColor: palette.background), in: RoundedRectangle(cornerRadius: 10))
+                if let sample {
+                    sample(value)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
-                        Text("主题色").font(.footnote.weight(.semibold))
+                        Text("主题色").font(.subheadline.weight(.semibold))
                         Text("跟随阅读主题变化").font(.caption).foregroundStyle(.secondary)
                     }
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 78), spacing: 8)], spacing: 8) {
+                    FlowLayout(spacing: 8) {
                         tokenButton(nil, "未设置")
                         ForEach(TitleColor.tokens, id: \.id) { token in tokenButton(token.id, token.name) }
                     }
@@ -1071,84 +1278,159 @@ struct TitleColorSheet: View {
                     if value != nil { value?.alpha = newValue / 100 }
                 }), range: 0...100, step: 1, format: { ValueSlider.integer($0) })
                 HStack(spacing: 8) {
-                    ForEach([100.0, 50, 25, 12, 8], id: \.self) { preset in
-                        Button("\(Int(preset))") {
+                    ForEach(alphaPresets, id: \.self) { preset in
+                        Button {
                             alpha = preset
                             if value != nil { value?.alpha = preset / 100 }
+                        } label: {
+                            Text("\(Int(preset))")
+                                .font(.subheadline.monospacedDigit())
+                                .padding(.horizontal, 14).padding(.vertical, 6)
+                                .foregroundStyle(alpha == preset ? Color(uiColor: .systemBackground) : Color.primary)
+                                .background(Capsule().fill(alpha == preset ? Color.primary : Color.clear))
+                                .overlay(Capsule().stroke(Color.primary.opacity(alpha == preset ? 0 : 0.15), lineWidth: 1))
                         }
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 10).padding(.vertical, 5)
-                        .background(alpha == preset ? Color.primary : Color.primary.opacity(0.08), in: Capsule())
-                        .foregroundStyle(alpha == preset ? Color(uiColor: .systemBackground) : Color.primary)
                         .buttonStyle(.plain)
                     }
                 }
-                Text("常用颜色").font(.footnote.weight(.semibold))
+                Text("常用颜色").font(.subheadline.weight(.semibold))
                 swatches(Self.common)
-                HStack {
-                    Text("我的颜色").font(.footnote.weight(.semibold))
-                    Spacer()
-                    ColorPicker("", selection: $custom, supportsOpacity: false).labelsHidden()
-                    Button("添加") {
-                        let hex = UIColor(custom).readerHex
-                        var list = myColors.filter { $0 != hex }
-                        list.insert(hex, at: 0)
-                        myColorsRaw = list.prefix(24).joined(separator: ",")
-                        value = .fixed(hex, alpha / 100)
+                Text("我的颜色").font(.subheadline.weight(.semibold))
+                HStack(spacing: 10) {
+                    if !myColors.isEmpty { swatches(myColors) }
+                    Button { picking = true } label: {
+                        Image(systemName: "plus").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                            .frame(width: 30, height: 30)
+                            .overlay(Circle().stroke(Color.primary.opacity(0.15), lineWidth: 1))
                     }
-                    .font(.footnote)
+                    .buttonStyle(.plain)
+                    Spacer(minLength: 0)
                 }
-                if !myColors.isEmpty { swatches(myColors) }
             }
             .padding(20)
         }
         .safeAreaInset(edge: .bottom) {
-            HStack {
+            HStack(spacing: 12) {
                 Spacer()
-                Button("取消") { dismiss() }.buttonStyle(.bordered)
-                Button("确定") { onDone(value); dismiss() }.buttonStyle(.borderedProminent)
+                Button { dismiss() } label: {
+                    Text("取消").font(.body.weight(.medium)).padding(.horizontal, 22).padding(.vertical, 10)
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.15), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                Button { onDone(value); dismiss() } label: {
+                    Text("确定").font(.body.weight(.semibold)).foregroundStyle(Color(uiColor: .systemBackground))
+                        .padding(.horizontal, 22).padding(.vertical, 10)
+                        .background(Color.primary, in: RoundedRectangle(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
             }
             .padding(.horizontal, 20).padding(.vertical, 10)
         }
+        .sheet(isPresented: $picking) {
+            SystemColorPicker { color in
+                let hex = color.readerHex
+                var list = myColors.filter { $0 != hex }
+                list.insert(hex, at: 0)
+                myColorsRaw = list.prefix(24).joined(separator: ",")
+                value = .fixed(hex, alpha / 100)
+            }
+        }
         .onAppear {
             value = initial
-            alpha = (initial?.alpha ?? 1) * 100
+            alpha = ((initial?.alpha ?? 1) * 100).rounded()
         }
+    }
+
+    private func label(_ color: TitleColor) -> String {
+        if color.token == nil { return color.label(palette) }
+        return color.label(palette)
     }
 
     private func tokenButton(_ token: String?, _ name: String) -> some View {
         let selected = token == nil ? value == nil : value?.token == token
         return Button {
-            if let token {
-                value = .theme(token, alpha / 100)
-            } else {
-                value = nil
-            }
+            if let token { value = .theme(token, alpha / 100) } else { value = nil }
         } label: {
-            HStack(spacing: 5) {
-                if let token {
-                    Circle().fill(Color(uiColor: TitleColor.theme(token).resolve(palette))).frame(width: 10, height: 10)
-                        .overlay(Circle().stroke(Color.primary.opacity(0.25), lineWidth: 0.5))
+            HStack(spacing: 6) {
+                if let token, token != "transparent" {
+                    Circle().fill(Color(uiColor: TitleColor.theme(token).resolve(palette))).frame(width: 14, height: 14)
+                        .overlay(Circle().stroke(Color.primary.opacity(0.15), lineWidth: 0.5))
                 }
-                Text(name).font(.caption)
+                Text(name).font(.subheadline)
             }
-            .frame(maxWidth: .infinity, minHeight: 30)
-            .background(RoundedRectangle(cornerRadius: 8).stroke(selected ? Color.primary : Color.primary.opacity(0.15),
-                                                                 lineWidth: selected ? 1.5 : 1))
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .background(RoundedRectangle(cornerRadius: 8).fill(selected ? Color.primary.opacity(0.06) : Color.clear))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(selected ? Color.primary : Color.primary.opacity(0.15),
+                                                             lineWidth: selected ? 1.5 : 1))
         }
         .buttonStyle(.plain)
     }
 
     private func swatches(_ list: [String]) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 28), spacing: 10)], spacing: 10) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 30), spacing: 8)], alignment: .leading, spacing: 8) {
             ForEach(list, id: \.self) { hex in
+                let chosen = value?.token == nil && value?.hex.uppercased() == hex.uppercased()
                 Button { value = .fixed(hex, alpha / 100) } label: {
-                    Circle().fill(Color(uiColor: UIColor(readerHex: hex) ?? .black)).frame(width: 26, height: 26)
-                        .overlay(Circle().stroke(value?.token == nil && value?.hex == hex ? Color.primary : Color.primary.opacity(0.15),
-                                                 lineWidth: value?.token == nil && value?.hex == hex ? 2 : 0.5))
+                    Circle().fill(Color(uiColor: UIColor(readerHex: hex) ?? .black)).frame(width: 30, height: 30)
+                        .overlay(Circle().stroke(chosen ? Color.primary : Color.primary.opacity(0.15), lineWidth: chosen ? 2 : 0.5))
                 }
                 .buttonStyle(.plain)
             }
+        }
+    }
+}
+
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 320
+        var x: CGFloat = 0, y: CGFloat = 0, row: CGFloat = 0
+        for view in subviews {
+            let size = view.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > width { x = 0; y += row + spacing; row = 0 }
+            x += size.width + spacing
+            row = max(row, size.height)
+        }
+        return CGSize(width: width, height: y + row)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX, y = bounds.minY, row: CGFloat = 0
+        for view in subviews {
+            let size = view.sizeThatFits(.unspecified)
+            if x > bounds.minX, x + size.width > bounds.maxX { x = bounds.minX; y += row + spacing; row = 0 }
+            view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            row = max(row, size.height)
+        }
+    }
+}
+
+/// 系统取色器（「我的颜色」的 ＋）
+struct SystemColorPicker: UIViewControllerRepresentable {
+    let onPick: (UIColor) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIViewController(context: Context) -> UIColorPickerViewController {
+        let controller = UIColorPickerViewController()
+        controller.supportsAlpha = false
+        controller.delegate = context.coordinator
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIColorPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIColorPickerViewControllerDelegate {
+        let parent: SystemColorPicker
+        init(_ parent: SystemColorPicker) { self.parent = parent }
+
+        func colorPickerViewControllerDidFinish(_ controller: UIColorPickerViewController) {
+            parent.onPick(controller.selectedColor)
+            parent.dismiss()
         }
     }
 }

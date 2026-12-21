@@ -40,6 +40,15 @@ final class BlockDecoration: NSObject {
     /// 背景图（标题样式用）：文件路径与适配方式（0 自定义 / 2 居中裁切 · 1 拉伸 · 3 完整显示 · 4 九宫格拉伸）
     var backgroundImage: String?
     var imageFit = 0
+    /// 多层背景（标题样式）：从上到下，最后一层在最底下
+    var layers: [BackgroundLayer] = []
+    /// 盒子阴影（标题样式）
+    var boxShadow: NSShadow?
+    /// 左右内边距（多层背景定位用）
+    var paddingLeft: CGFloat = 0
+    var paddingRight: CGFloat = 0
+    /// 行高换成的上下内边距（内容框仍算整行高度）
+    var leading: CGFloat = 0
     /// 上、右、下、左
     let edges: [BorderEdge]
     let radius: CGFloat
@@ -64,6 +73,34 @@ final class BlockDecoration: NSObject {
         self.right = right
         self.paddingTop = paddingTop
         self.paddingBottom = paddingBottom
+    }
+}
+
+/// 一层背景：纯色或图片，带定位框、裁剪框、位置和尺寸（长度已换算成点；百分比另记）
+struct BackgroundLayer {
+    enum Box: Int { case border, padding, content }
+    enum Size { case auto, cover, contain, value(CSSLength, CSSLength?) }
+    var color: UIColor?
+    var imagePath: String?
+    var origin = Box.padding
+    var clip = Box.border
+    var x = CSSLength.points(0)
+    var y = CSSLength.points(0)
+    var size = Size.auto
+}
+
+/// 长度：点或百分比
+enum CSSLength {
+    case points(CGFloat)
+    case percent(CGFloat)
+    case auto
+
+    func resolve(_ reference: CGFloat, free: CGFloat? = nil) -> CGFloat {
+        switch self {
+        case .points(let value): return value
+        case .percent(let value): return (free ?? reference) * value / 100
+        case .auto: return reference
+        }
     }
 }
 
@@ -162,6 +199,8 @@ private struct ComputedStyle {
     var shadow: NSShadow?
     var strokeWidth: CGFloat = 0
     var strokeColor: UIColor?
+    /// 行高已经换算成盒子上下内边距（标题样式的卡片）：文字行不再单独设行高
+    var lineHeightAbsorbed = false
     // 不继承
     var display: String?
     var marginTop: CGFloat?
@@ -180,8 +219,11 @@ private struct ComputedStyle {
     /// 块的背景图（只在标题样式里用）与适配方式
     var blockImage: String?
     var blockImageFit = 0
+    var layers: [BackgroundLayer] = []
+    var boxShadow: NSShadow?
+    var absorbedLeading: CGFloat = 0
 
-    var hasBox: Bool { backgroundColor != nil || blockImage != nil || edges.contains { $0.isVisible } }
+    var hasBox: Bool { backgroundColor != nil || blockImage != nil || !layers.isEmpty || edges.contains { $0.isVisible } }
 
     func inherited() -> ComputedStyle {
         var child = self
@@ -200,6 +242,9 @@ private struct ComputedStyle {
         child.widthPercent = nil
         child.backgroundImage = nil
         child.blockImage = nil
+        child.layers = []
+        child.boxShadow = nil
+        child.absorbedLeading = 0
         return child
     }
 }
@@ -364,6 +409,11 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
                 left: left, right: right, paddingTop: computed.paddingTop, paddingBottom: computed.paddingBottom)
             frame.decoration?.backgroundImage = computed.blockImage
             frame.decoration?.imageFit = computed.blockImageFit
+            frame.decoration?.layers = computed.layers
+            frame.decoration?.boxShadow = computed.boxShadow
+            frame.decoration?.paddingLeft = computed.paddingLeft
+            frame.decoration?.paddingRight = computed.paddingRight
+            frame.decoration?.leading = computed.absorbedLeading
         }
         frames.append(frame)
         if hidden { hiddenDepth += 1 }
@@ -568,11 +618,11 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         let width = maxImageSize.width
         if let value = declarations["margin-left"], let left = length(value, fontSize: result.fontSize, reference: width),
            left >= (titleMode ? 0.5 : baseSize * 0.5) {
-            result.marginLeft = min(left, width * 0.3)
+            result.marginLeft = min(left, width * (titleMode ? 0.49 : 0.3))
         }
         if let value = declarations["margin-right"], let right = length(value, fontSize: result.fontSize, reference: width),
            right >= (titleMode ? 0.5 : baseSize * 0.5) {
-            result.marginRight = min(right, width * 0.3)
+            result.marginRight = min(right, width * (titleMode ? 0.49 : 0.3))
         }
         if let value = declarations["background-color"], let color = Self.parseColor(value), color.cgColor.alpha > 0.01 {
             result.backgroundColor = color
@@ -586,7 +636,23 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
             let color = declarations["border-\(side)-color"].flatMap { Self.parseColor($0) }
             result.edges[index] = BorderEdge(width: min(max(borderWidth, 0), baseSize), style: style, color: color)
         }
-        if titleMode, tag != "body", let value = declarations["background-image"], value.hasPrefix("/"),
+        if titleMode, tag != "body", let value = declarations["-zj-bg-images"] {
+            result.layers = backgroundLayers(value, declarations: declarations, fontSize: result.fontSize)
+        }
+        if titleMode, tag != "body", let value = declarations["box-shadow"], value.lowercased() != "none" {
+            var numbers: [CGFloat] = []
+            var color: UIColor?
+            for token in Self.cssTokens(value.split(separator: ",").first.map(String.init) ?? value) {
+                if let c = Self.parseColor(token) { color = c }
+                else if let n = length(token, fontSize: result.fontSize, reference: nil) { numbers.append(n) }
+            }
+            let shadow = NSShadow()
+            shadow.shadowOffset = CGSize(width: numbers.first ?? 0, height: numbers.count > 1 ? numbers[1] : 0)
+            shadow.shadowBlurRadius = numbers.count > 2 ? numbers[2] : 0
+            shadow.shadowColor = color ?? UIColor.black.withAlphaComponent(0.3)
+            result.boxShadow = shadow
+        }
+        if titleMode, tag != "body", declarations["-zj-bg-images"] == nil, let value = declarations["background-image"], value.hasPrefix("/"),
            FileManager.default.fileExists(atPath: value) {
             result.blockImage = value
             switch declarations["background-size"]?.lowercased() ?? "" {
@@ -605,15 +671,31 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
             if let value = declarations["margin-bottom"] {
                 result.marginBottom = max(0, length(value, fontSize: resolvedSize, reference: nil) ?? 0)
             }
+            let paddingCap = titleMode ? width * 0.45 : width * 0.2
             func padding(_ key: String) -> CGFloat {
-                declarations[key].flatMap { length($0, fontSize: resolvedSize, reference: width) }.map { min(max($0, 0), width * 0.2) } ?? 0
+                declarations[key].flatMap { length($0, fontSize: resolvedSize, reference: width) }.map { min(max($0, 0), paddingCap) } ?? 0
             }
             result.paddingLeft = padding("padding-left")
             result.paddingRight = padding("padding-right")
             result.paddingTop = padding("padding-top")
             result.paddingBottom = padding("padding-bottom")
             if let value = declarations["border-radius"], let radius = length(value, fontSize: result.fontSize, reference: nil) {
-                result.borderRadius = min(max(radius, 0), baseSize)
+                result.borderRadius = min(max(radius, 0), titleMode ? baseSize * 4 : baseSize)
+            }
+            // 标题卡片：盒子上的行高换成上下内边距（文字在行里上下居中，和网页一样）
+            if titleMode, let value = declarations["line-height"]?.lowercased(), value != "normal" {
+                let lineHeight: CGFloat?
+                if let number = Double(value) { lineHeight = CGFloat(number) * resolvedSize }
+                else { lineHeight = length(value, fontSize: resolvedSize, reference: nil) }
+                if let lineHeight {
+                    let natural = style.font(size: Double(resolvedSize), weight: .regular).lineHeight
+                    let extra = max(0, (lineHeight - natural) / 2)
+                    result.paddingTop += extra
+                    result.paddingBottom += extra
+                    result.absorbedLeading = extra
+                    result.lineHeightAbsorbed = true
+                    result.lineHeight = nil
+                }
             }
         } else if !Self.blockTags.contains(tag) {
             // 行内元素没有背景时，左右内边距也不影响排版
@@ -702,6 +784,88 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         if let value = declarations["-zj-font-bold"] ?? declarations["font-bold"], let n = Double(value.trimmingCharacters(in: .whitespaces)) {
             result.fakeBold = CGFloat(min(max(n, 0), 9))
         }
+    }
+
+    /// 按逗号拆（括号里的逗号不拆）
+    private static func commaList(_ value: String) -> [String] {
+        var items: [String] = []
+        var current = ""
+        var depth = 0
+        for character in value {
+            if character == "(" { depth += 1 }
+            if character == ")" { depth -= 1 }
+            if character == "," && depth == 0 {
+                items.append(current.trimmingCharacters(in: .whitespaces))
+                current = ""
+            } else {
+                current.append(character)
+            }
+        }
+        let last = current.trimmingCharacters(in: .whitespaces)
+        if !last.isEmpty { items.append(last) }
+        return items
+    }
+
+    /// 标题样式的多层背景：-zj-bg-images 由渲染器生成（c:颜色 / i:路径，用 | 分隔），其余按 CSS 的逗号列表
+    private func backgroundLayers(_ raw: String, declarations: [String: String], fontSize: CGFloat) -> [BackgroundLayer] {
+        let images = raw.split(separator: "|").map { String($0) }
+        func list(_ key: String) -> [String] { declarations[key].map(Self.commaList) ?? [] }
+        let origins = list("background-origin"), clips = list("background-clip")
+        let positions = list("background-position"), sizes = list("background-size")
+        func box(_ text: String?, _ fallback: BackgroundLayer.Box) -> BackgroundLayer.Box {
+            switch text?.lowercased() {
+            case "border-box": return .border
+            case "padding-box": return .padding
+            case "content-box": return .content
+            default: return fallback
+            }
+        }
+        func len(_ token: String) -> CSSLength {
+            let lower = token.lowercased()
+            switch lower {
+            case "left", "top": return .percent(0)
+            case "center": return .percent(50)
+            case "right", "bottom": return .percent(100)
+            case "auto": return .auto
+            default: break
+            }
+            if lower.hasSuffix("%"), let number = Double(lower.dropLast()) { return .percent(CGFloat(number)) }
+            return .points(length(token, fontSize: fontSize, reference: nil) ?? 0)
+        }
+        var layers: [BackgroundLayer] = []
+        for (index, item) in images.enumerated() {
+            var layer = BackgroundLayer()
+            if item.hasPrefix("c:") {
+                layer.color = Self.parseColor(String(item.dropFirst(2)))
+            } else if item.hasPrefix("i:") {
+                let path = String(item.dropFirst(2))
+                guard FileManager.default.fileExists(atPath: path) else { continue }
+                layer.imagePath = path
+            } else {
+                continue
+            }
+            layer.origin = box(origins.isEmpty ? nil : origins[index % origins.count], .padding)
+            layer.clip = box(clips.isEmpty ? nil : clips[index % clips.count], .border)
+            if !positions.isEmpty {
+                let tokens = Self.cssTokens(positions[index % positions.count])
+                if let first = tokens.first { layer.x = len(first) }
+                layer.y = tokens.count > 1 ? len(tokens[1]) : (tokens.first.map { ["top", "bottom"].contains($0) } == true ? .percent(50) : .percent(50))
+                if tokens.count == 1, ["top", "bottom"].contains(tokens[0].lowercased()) { layer.x = .percent(50); layer.y = len(tokens[0]) }
+                if tokens.count == 1, !["top", "bottom", "left", "right", "center"].contains(tokens[0].lowercased()) { layer.y = .percent(50) }
+            }
+            if !sizes.isEmpty {
+                let text = sizes[index % sizes.count].lowercased()
+                if text == "cover" { layer.size = .cover }
+                else if text == "contain" { layer.size = .contain }
+                else if text == "auto" || text == "auto auto" { layer.size = .auto }
+                else {
+                    let tokens = Self.cssTokens(text)
+                    layer.size = .value(len(tokens.first ?? "auto"), tokens.count > 1 ? len(tokens[1]) : nil)
+                }
+            }
+            layers.append(layer)
+        }
+        return layers
     }
 
     /// 按空格拆 CSS 值（括号里的空格不拆，rgba(…) 保持完整）
@@ -933,7 +1097,7 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
                 attrs[.strokeWidth] = -computed.fakeBold * 0.6
                 attrs[NSAttributedString.Key(kCTStrokeColorAttributeName as String)] = ink.cgColor
             }
-            if let lineHeight = computed.lineHeight, let paragraph = (attrs[.paragraphStyle] as? NSParagraphStyle)?.mutableCopy()
+            if !computed.lineHeightAbsorbed, let lineHeight = computed.lineHeight, let paragraph = (attrs[.paragraphStyle] as? NSParagraphStyle)?.mutableCopy()
                 as? NSMutableParagraphStyle {
                 let height = lineHeight < 6 ? lineHeight * computed.fontSize : lineHeight
                 paragraph.minimumLineHeight = height

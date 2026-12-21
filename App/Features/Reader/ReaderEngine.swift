@@ -604,10 +604,88 @@ enum PageDecorationPainter {
         }
     }
 
+    /// 多层背景：按 CSS 的定位框、裁剪框、位置、尺寸画（最后一层在最底下）。CoreText 坐标 y 向上
+    private static func drawLayers(_ decoration: BlockDecoration, in rect: CGRect, rounded: Bool, context: CGContext) {
+        let e = decoration.edges
+        func w(_ edge: BorderEdge) -> CGFloat { edge.isVisible ? edge.width : 0 }
+        let padding = CGRect(x: rect.minX + w(e[3]), y: rect.minY + w(e[2]),
+                             width: max(rect.width - w(e[1]) - w(e[3]), 0), height: max(rect.height - w(e[0]) - w(e[2]), 0))
+        let padTop = max(decoration.paddingTop - decoration.leading, 0)
+        let padBottom = max(decoration.paddingBottom - decoration.leading, 0)
+        let content = CGRect(x: padding.minX + decoration.paddingLeft, y: padding.minY + padBottom,
+                             width: max(padding.width - decoration.paddingLeft - decoration.paddingRight, 0),
+                             height: max(padding.height - padTop - padBottom, 0))
+        func box(_ kind: BackgroundLayer.Box) -> CGRect {
+            switch kind {
+            case .border: return rect
+            case .padding: return padding
+            case .content: return content
+            }
+        }
+        for layer in decoration.layers.reversed() {
+            let origin = box(layer.origin)
+            let clip = box(layer.clip)
+            context.saveGState()
+            let radius = rounded ? max(decoration.radius - (layer.clip == .border ? 0 : w(e[0])), 0) : 0
+            context.addPath(radius > 0 && layer.clip != .content ? UIBezierPath(roundedRect: clip, cornerRadius: radius).cgPath
+                                                                 : CGPath(rect: clip, transform: nil))
+            context.clip()
+            if let color = layer.color {
+                // 纯色层：尺寸默认铺满定位框
+                var size = origin.size
+                if case .value(let width, let height) = layer.size {
+                    size = CGSize(width: width.resolve(origin.width), height: (height ?? .auto).resolve(origin.height))
+                }
+                let x = origin.minX + layer.x.resolve(origin.width, free: origin.width - size.width)
+                let top = origin.maxY - layer.y.resolve(origin.height, free: origin.height - size.height)
+                context.setFillColor(color.cgColor)
+                context.fill(CGRect(x: x, y: top - size.height, width: size.width, height: size.height))
+            } else if let path = layer.imagePath, let image = ReaderImageCache.image(at: path), let cg = image.cgImage {
+                let natural = image.size
+                var size = natural
+                switch layer.size {
+                case .cover:
+                    let scale = max(origin.width / max(natural.width, 1), origin.height / max(natural.height, 1))
+                    size = CGSize(width: natural.width * scale, height: natural.height * scale)
+                case .contain:
+                    let scale = min(origin.width / max(natural.width, 1), origin.height / max(natural.height, 1))
+                    size = CGSize(width: natural.width * scale, height: natural.height * scale)
+                case .value(let width, let height):
+                    let wv: CGFloat? = { if case .auto = width { return nil }; return width.resolve(origin.width) }()
+                    let hv: CGFloat? = { guard let height else { return nil }; if case .auto = height { return nil }; return height.resolve(origin.height) }()
+                    switch (wv, hv) {
+                    case let (a?, b?): size = CGSize(width: a, height: b)
+                    case let (a?, nil): size = CGSize(width: a, height: a * natural.height / max(natural.width, 1))
+                    case let (nil, b?): size = CGSize(width: b * natural.width / max(natural.height, 1), height: b)
+                    default: break
+                    }
+                case .auto:
+                    break
+                }
+                let x = origin.minX + layer.x.resolve(origin.width, free: origin.width - size.width)
+                let top = origin.maxY - layer.y.resolve(origin.height, free: origin.height - size.height)
+                context.draw(cg, in: CGRect(x: x, y: top - size.height, width: size.width, height: size.height))
+            }
+            context.restoreGState()
+        }
+    }
+
     private static func draw(_ decoration: BlockDecoration, in rect: CGRect, openTop: Bool, openBottom: Bool, context: CGContext) {
         context.saveGState()
         defer { context.restoreGState() }
         let rounded = decoration.radius > 0 && !openTop && !openBottom
+        let outline = rounded ? UIBezierPath(roundedRect: rect, cornerRadius: decoration.radius).cgPath : CGPath(rect: rect, transform: nil)
+        // 盒子阴影：用背景色（没有就用第一层纯色）填一遍带阴影的形状
+        if let shadow = decoration.boxShadow,
+           let fill = decoration.background ?? decoration.layers.first(where: { $0.color != nil })?.color {
+            context.saveGState()
+            context.setShadow(offset: CGSize(width: shadow.shadowOffset.width, height: -shadow.shadowOffset.height),
+                              blur: shadow.shadowBlurRadius, color: (shadow.shadowColor as? UIColor)?.cgColor)
+            context.setFillColor(fill.cgColor)
+            context.addPath(outline)
+            context.fillPath()
+            context.restoreGState()
+        }
         if let background = decoration.background {
             context.setFillColor(background.cgColor)
             if rounded {
@@ -638,6 +716,9 @@ enum PageDecorationPainter {
             }
             context.draw(image, in: target)
             context.restoreGState()
+        }
+        if !decoration.layers.isEmpty {
+            drawLayers(decoration, in: rect, rounded: rounded, context: context)
         }
         // 四边一样的边框 + 圆角：画成圆角框
         let first = decoration.edges[0]

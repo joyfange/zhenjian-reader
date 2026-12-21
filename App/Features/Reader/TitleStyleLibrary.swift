@@ -3,7 +3,7 @@ import UIKit
 
 // MARK: - 预置样式
 
-struct TitleStylePreset: Identifiable {
+struct TitlePresetItem: Identifiable {
     let id: String
     let name: String
     let summary: String
@@ -11,132 +11,120 @@ struct TitleStylePreset: Identifiable {
 }
 
 enum TitleStylePresets {
-    private static func style(_ name: String, type: Int = 1, _ build: (inout TitleStyleV2) -> Void) -> TitleStyleV2 {
+    private static func style(_ name: String, type: Int = 1, box: String = "", number: String = "", title: String = "") -> TitleStyleV2 {
         var style = TitleStyleV2()
         style.name = name
         style.type = type
-        build(&style)
+        style.box = TitleBox(css: box)
+        style.number = TitleBox(css: number)
+        style.title = TitleBox(css: title)
         return style
     }
 
-    private static func headerCard(_ name: String, image: String) -> TitleStyleV2 {
-        style(name, type: 0) { s in
-            s.header.enabled = true
-            s.header.images = [image]
-            s.header.ratio = 3
-            s.header.crop = 2
-            s.header.titlePosition = 1
-            s.header.overlap = 22
-            s.header.maxHeight = 50
-            s.header.mask = 0
-            s.avatar = true
-            s.title.fontSize = 14
-            s.title.weight = 6
-            s.title.textColor = .theme("text")
-            s.title.backgroundColor = .theme("background")
-            s.title.borderWidth = 1
-            s.title.borderColor = .theme("text", 0.75)
-            s.title.borderRadius = 8
-            s.title.padding = [10, 12, 6, 6]
-            s.title.css = "width: fit-content;"
-        }
+    /// 头图卡片：章首一张图，深色小卡片压在图上，卡片左边露出头图里的角色（在「头图」里换图，卡片上的头像跟着换）
+    static func headerCardCSS(fallback: String) -> String {
+        """
+        display: block;
+        width: fit-content;
+        max-width: calc(86% - 3.5em);
+        margin: 0 auto;
+        padding: 0 0.8em 0 2.7em;
+        line-height: 2.1em;
+        text-align: left;
+        text-indent: 0;
+        font-size: 0.92em;
+        font-weight: 500;
+        border-radius: 0.5em;
+        color: rgba(243,231,201,1);
+        border-left: 1px solid #26304A;
+        background-color: rgba(38,48,74,1);
+        background-image: linear-gradient(#26304A, #26304A), linear-gradient(#26304A, #26304A), var(--head-image, url("../\(fallback)"));
+        background-origin: content-box, border-box, padding-box;
+        background-clip: content-box, border-box, padding-box;
+        background-position: 0 0, 0 2.1em, -1.9em -0.25em;
+        background-size: auto, 100% 100%, 6em 4em;
+        background-repeat: no-repeat, no-repeat, no-repeat;
+        box-shadow: 2px 2px 1.5px #E8B44C;
+        """
     }
 
-    static let all: [TitleStylePreset] = [
-        TitleStylePreset(id: "quiet", name: "静页余白", summary: "极简居中标题，以细线收束留白") {
-            style("静页余白") { s in
-                s.number.fontSize = 13; s.number.letterSpacing = 3; s.number.textColor = .theme("muted")
-                s.title.fontSize = 23; s.title.weight = 4; s.title.letterSpacing = 2
-                s.box.margin = [0, 0, 28, 0]
-                s.box.padding = [0, 0, 0, 22]
-                s.box.css = "border-bottom: 0.6px solid {textColor|a:0.3};"
-            }
+    private static func headerCard(_ name: String, image: String) -> TitleStyleV2 {
+        var s = style(name, type: 0, box: headerCardCSS(fallback: image), title: "font-size: inherit;\nfont-weight: inherit;")
+        s.header.enabled = true
+        s.header.images = [image]
+        s.header.ratio = 3
+        s.header.crop = 2
+        s.header.titlePosition = 1
+        s.header.overlap = 22
+        s.header.maxHeight = 50
+        s.header.mask = 0
+        return s
+    }
+
+    static let all: [TitlePresetItem] = [
+        TitlePresetItem(id: "quiet", name: "静页余白", summary: "极简居中标题，以细线收束留白") {
+            style("静页余白",
+                  box: "margin: 8px 0 0 0;\npadding: 0 0 22px 0;\nborder-bottom: 0.6px solid {textColor|a:0.3};",
+                  number: "font-size: 13px;\nletter-spacing: 3px;\ncolor: {mutedColor};",
+                  title: "font-size: 23px;\nfont-weight: 400;\nletter-spacing: 2px;")
         },
-        TitleStylePreset(id: "double", name: "墨痕双界", summary: "上下细线分隔，适合正文密集的作品") {
-            style("墨痕双界") { s in
-                s.number.fontSize = 13; s.number.textColor = .theme("muted")
-                s.title.fontSize = 22; s.title.weight = 5
-                s.box.padding = [0, 0, 18, 18]
-                s.box.css = "border-top: 0.6px solid {textColor|a:0.3}; border-bottom: 0.6px solid {textColor|a:0.3};"
-            }
+        TitlePresetItem(id: "double", name: "墨痕双界", summary: "上下细线分隔，适合正文密集的作品") {
+            style("墨痕双界",
+                  box: "padding: 18px 0;\nborder-top: 0.6px solid {textColor|a:0.3};\nborder-bottom: 0.6px solid {textColor|a:0.3};",
+                  number: "font-size: 13px;\ncolor: {mutedColor};",
+                  title: "font-size: 22px;\nfont-weight: 500;")
         },
-        TitleStylePreset(id: "tag", name: "左锋题签", summary: "左对齐标题，以主题色竖线强调") {
-            style("左锋题签") { s in
-                s.box.align = 1
-                s.box.padding = [12, 0, 2, 2]
-                s.box.css = "border-left: 3px solid {primaryColor};"
-                s.number.fontSize = 12; s.number.textColor = .theme("muted")
-                s.title.fontSize = 22; s.title.weight = 6
-            }
+        TitlePresetItem(id: "tag", name: "左锋题签", summary: "左对齐标题，以主题色竖线强调") {
+            style("左锋题签",
+                  box: "text-align: left;\npadding: 2px 0 2px 12px;\nborder-left: 3px solid {primaryColor};",
+                  number: "font-size: 12px;\ncolor: {mutedColor};",
+                  title: "font-size: 22px;\nfont-weight: 600;")
         },
-        TitleStylePreset(id: "dark", name: "暗幕章牌", summary: "深色标题卡片，适合悬疑或暗色题材") {
-            style("暗幕章牌") { s in
-                s.box.align = 1
-                s.box.backgroundColor = .fixed("1E2433")
-                s.box.borderRadius = 6
-                s.box.padding = [18, 18, 18, 18]
-                s.number.fontSize = 12; s.number.textColor = .fixed("FFFFFF", 0.5)
-                s.title.fontSize = 22; s.title.weight = 6; s.title.textColor = .fixed("FFFFFF")
-            }
+        TitlePresetItem(id: "dark", name: "暗幕章牌", summary: "深色标题卡片，适合悬疑或暗色题材") {
+            style("暗幕章牌",
+                  box: "text-align: left;\nbackground-color: #1E2433;\nborder-radius: 6px;\npadding: 18px;",
+                  number: "font-size: 12px;\ncolor: rgba(255,255,255,0.5);",
+                  title: "font-size: 22px;\nfont-weight: 600;\ncolor: #FFFFFF;")
         },
-        TitleStylePreset(id: "purple", name: "缃紫章序", summary: "暗紫章节序号搭配朱红章名，形成上下分色") {
-            style("缃紫章序") { s in
-                s.number.fontSize = 14; s.number.weight = 6; s.number.letterSpacing = 2; s.number.textColor = .fixed("5B4A7A")
-                s.title.fontSize = 24; s.title.weight = 6; s.title.textColor = .fixed("C0392B")
-            }
+        TitlePresetItem(id: "purple", name: "缃紫章序", summary: "暗紫章节序号搭配朱红章名，形成上下分色") {
+            style("缃紫章序",
+                  number: "font-size: 14px;\nfont-weight: 600;\nletter-spacing: 2px;\ncolor: #5B4A7A;",
+                  title: "font-size: 24px;\nfont-weight: 600;\ncolor: #C0392B;")
         },
-        TitleStylePreset(id: "emblem", name: "中央章徽", summary: "胶囊式章节序号居中悬于章名上方") {
-            style("中央章徽") { s in
-                s.number.fontSize = 11; s.number.weight = 6; s.number.textColor = .theme("background")
-                s.number.backgroundColor = .theme("text"); s.number.borderRadius = 9
-                s.number.padding = [9, 9, 2, 2]
-                s.number.css = "width: fit-content;"
-                s.title.fontSize = 22; s.title.weight = 6
-            }
+        TitlePresetItem(id: "emblem", name: "中央章徽", summary: "胶囊式章节序号居中悬于章名上方") {
+            style("中央章徽",
+                  number: "width: fit-content;\nmargin: 0 auto 8px auto;\npadding: 2px 9px;\nfont-size: 11px;\nfont-weight: 600;\ncolor: {backgroundColor};\nbackground-color: {textColor};\nborder-radius: 999px;",
+                  title: "font-size: 22px;\nfont-weight: 600;")
         },
-        TitleStylePreset(id: "frame", name: "边框索引", summary: "完整细框搭配主题色粗边，结构清晰醒目") {
-            style("边框索引") { s in
-                s.box.align = 1
-                s.box.borderWidth = 1; s.box.borderColor = .theme("text", 0.35)
-                s.box.padding = [16, 16, 14, 14]
-                s.box.css = "border-left: 4px solid {primaryColor};"
-                s.number.fontSize = 12; s.number.textColor = .theme("muted")
-                s.title.fontSize = 21; s.title.weight = 6
-            }
+        TitlePresetItem(id: "frame", name: "边框索引", summary: "完整细框搭配主题色粗边，结构清晰醒目") {
+            style("边框索引",
+                  box: "text-align: left;\npadding: 14px 16px;\nborder: 1px solid {textColor|a:0.35};\nborder-left: 4px solid {primaryColor};",
+                  number: "font-size: 12px;\ncolor: {mutedColor};",
+                  title: "font-size: 21px;\nfont-weight: 600;")
         },
-        TitleStylePreset(id: "ticket", name: "旧票章页", summary: "暖纸色票卡搭配胶囊式章节序号") {
-            style("旧票章页") { s in
-                s.box.backgroundColor = .fixed("F3E9DA")
-                s.box.borderRadius = 4
-                s.box.padding = [16, 16, 20, 20]
-                s.box.css = "border: 1px dashed #C9B79A;"
-                s.number.fontSize = 11; s.number.weight = 6; s.number.textColor = .fixed("FFFFFF")
-                s.number.backgroundColor = .fixed("B5523B"); s.number.borderRadius = 8
-                s.number.padding = [8, 8, 2, 2]; s.number.css = "width: fit-content;"
-                s.title.fontSize = 22; s.title.weight = 6; s.title.textColor = .fixed("4A3B2A")
-            }
+        TitlePresetItem(id: "ticket", name: "旧票章页", summary: "暖纸色票卡搭配胶囊式章节序号") {
+            style("旧票章页",
+                  box: "background-color: #F3E9DA;\nborder: 1px dashed #C9B79A;\nborder-radius: 4px;\npadding: 20px 16px;",
+                  number: "width: fit-content;\nmargin: 0 auto 8px auto;\npadding: 2px 8px;\nfont-size: 11px;\nfont-weight: 600;\ncolor: #FFFFFF;\nbackground-color: #B5523B;\nborder-radius: 999px;",
+                  title: "font-size: 22px;\nfont-weight: 600;\ncolor: #4A3B2A;")
         },
-        TitleStylePreset(id: "half", name: "半染标线", summary: "半高色带标记序号，以底线收束左对齐章名") {
-            style("半染标线") { s in
-                s.box.align = 1
-                s.box.padding = [0, 0, 0, 12]
-                s.box.css = "border-bottom: 1px solid {textColor|a:0.25};"
-                s.number.fontSize = 13; s.number.weight = 6; s.number.decoration = 6
-                s.title.fontSize = 22; s.title.weight = 6
-            }
+        TitlePresetItem(id: "half", name: "半染标线", summary: "半高色带标记序号，以底线收束左对齐章名") {
+            style("半染标线",
+                  box: "text-align: left;\npadding: 0 0 12px 0;\nborder-bottom: 1px solid {textColor|a:0.25};",
+                  number: "width: fit-content;\nmargin: 0 0 6px 0;\npadding: 0 4px;\nfont-size: 13px;\nfont-weight: 600;\nbackground-color: {primaryColor|a:0.22};",
+                  title: "font-size: 22px;\nfont-weight: 600;")
         },
-        TitleStylePreset(id: "giant", name: "巨幅序标", summary: "放大章节序号，以字号层级压章名") {
-            style("巨幅序标") { s in
-                s.number.fontSize = 44; s.number.weight = 7; s.number.textColor = .theme("accent", 0.85)
-                s.title.fontSize = 18; s.title.weight = 5
-            }
+        TitlePresetItem(id: "giant", name: "巨幅序标", summary: "放大章节序号，以字号层级压章名") {
+            style("巨幅序标",
+                  number: "font-size: 44px;\nfont-weight: 700;\ncolor: {primaryColor|a:0.85};",
+                  title: "font-size: 18px;\nfont-weight: 500;")
         },
-        TitleStylePreset(id: "fox", name: "头图卡片 · 提灯小狐",
-                         summary: "章首配一张图，标题卡片压在图上；在「头图」里换图，卡片上的头像跟着换") {
+        TitlePresetItem(id: "fox", name: "头图卡片 · 提灯小狐",
+                        summary: "章首配一张图，标题卡片压在图上；在「头图」里换图，卡片上的头像跟着换") {
             headerCard("头图卡片 · 提灯小狐", image: TitleStyleLibrary.builtInImage("head_fox"))
         },
-        TitleStylePreset(id: "owl", name: "头图卡片 · 书堆猫头鹰",
-                         summary: "章首配一张图，标题卡片压在图上；在「头图」里换图，卡片上的头像跟着换") {
+        TitlePresetItem(id: "owl", name: "头图卡片 · 书堆猫头鹰",
+                        summary: "章首配一张图，标题卡片压在图上；在「头图」里换图，卡片上的头像跟着换") {
             headerCard("头图卡片 · 书堆猫头鹰", image: TitleStyleLibrary.builtInImage("head_owl"))
         },
     ]
@@ -180,7 +168,18 @@ final class TitleStyleLibrary: ObservableObject {
 
     private init() {
         if let raw = UserDefaults.standard.data(forKey: Self.key),
-           let value = try? JSONDecoder().decode(TitleStyleLibraryData.self, from: raw) {
+           var value = try? JSONDecoder().decode(TitleStyleLibraryData.self, from: raw) {
+            // v0.49.0 的头图卡片换成新版（卡片头像改由整体背景显示）
+            for index in value.styles.indices where !value.styles[index].box.css.contains("head-image") {
+                let name = value.styles[index].name
+                if let preset = TitleStylePresets.all.first(where: { $0.name == name && ["fox", "owl"].contains($0.id) }) {
+                    var fresh = preset.make()
+                    fresh.id = value.styles[index].id
+                    fresh.group = value.styles[index].group
+                    fresh.header.images = value.styles[index].header.images.isEmpty ? fresh.header.images : value.styles[index].header.images
+                    value.styles[index] = fresh
+                }
+            }
             data = value
         } else {
             // 第一次用新版：旧的标题样式不再使用；放两套头图卡片作为示例
@@ -293,7 +292,8 @@ final class TitleStyleLibrary: ObservableObject {
         guard !chosen.isEmpty else { return nil }
         var assets: [String: String] = [:]
         for style in chosen {
-            let names = style.header.images + [style.box.backgroundImage, style.number.backgroundImage, style.title.backgroundImage].compactMap { $0 }
+            let names = style.header.images + [style.box, style.number, style.title]
+                .compactMap { TitleCSS.backgroundImage(CSSDecls($0.css)) }.filter { $0 != "@head" }
             for name in names where assets[name] == nil {
                 if let raw = try? Data(contentsOf: ReaderTitleStyleStore.assetDirectory.appendingPathComponent(name)) {
                     assets[name] = raw.base64EncodedString()
