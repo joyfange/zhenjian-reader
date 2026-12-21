@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import PhotosUI
 
 // 标题样式（新版）：参照 Reeden 的思路，「选一张样式卡片 → 少量参数微调」。
 // 一套样式只有几个直观的参数（布局、对齐、装饰、字号字重、间距），由它生成元素组合交给原来的排版代码，
@@ -68,6 +69,40 @@ struct TitleDesign: Codable, Hashable, Identifiable {
     var topSpacing = 20.0
     var gap = 6.0
     var bottomSpacing = 26.0
+    /// 章节头图：图片资源名、取图方式（0 固定第一张 · 1 每章随机一张，同一章不变）、高度（pt）
+    var headerEnabled = false
+    var headerImages: [String] = []
+    var headerMode = 0
+    var headerHeight = 150.0
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, layout, align, decoration, nameScale, nameWeight, nameSpacing, numberScale, numberOpacity,
+             topSpacing, gap, bottomSpacing, headerEnabled, headerImages, headerMode, headerHeight
+    }
+
+    init(id: String = "custom", name: String = "自定义", layout: Layout = .numberAbove, align: Int = 1,
+         decoration: Decoration = .shortLine, nameScale: Double = 1.35, nameWeight: Int = 600, nameSpacing: Double = 0,
+         numberScale: Double = 0.72, numberOpacity: Double = 0.5, topSpacing: Double = 20, gap: Double = 6,
+         bottomSpacing: Double = 26) {
+        self.id = id; self.name = name; self.layout = layout; self.align = align; self.decoration = decoration
+        self.nameScale = nameScale; self.nameWeight = nameWeight; self.nameSpacing = nameSpacing
+        self.numberScale = numberScale; self.numberOpacity = numberOpacity
+        self.topSpacing = topSpacing; self.gap = gap; self.bottomSpacing = bottomSpacing
+    }
+
+    /// 缺字段取默认值（老版本存的样式也能读）
+    init(from decoder: Decoder) throws {
+        self.init()
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func v<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T { (try? c.decodeIfPresent(T.self, forKey: key)) ?? fallback }
+        id = v(.id, id); name = v(.name, name); layout = v(.layout, layout); align = v(.align, align)
+        decoration = v(.decoration, decoration); nameScale = v(.nameScale, nameScale); nameWeight = v(.nameWeight, nameWeight)
+        nameSpacing = v(.nameSpacing, nameSpacing); numberScale = v(.numberScale, numberScale)
+        numberOpacity = v(.numberOpacity, numberOpacity); topSpacing = v(.topSpacing, topSpacing); gap = v(.gap, gap)
+        bottomSpacing = v(.bottomSpacing, bottomSpacing); headerEnabled = v(.headerEnabled, headerEnabled)
+        headerImages = v(.headerImages, headerImages); headerMode = v(.headerMode, headerMode)
+        headerHeight = v(.headerHeight, headerHeight)
+    }
 
     /// 生成排版用的元素组合
     var template: ReaderTitleTemplate {
@@ -132,6 +167,19 @@ struct TitleDesign: Codable, Hashable, Identifiable {
             block.width = 28; block.height = 4; block.cornerRadius = 2; block.opacity = 0.6; block.marginBottom = 12
             elements = [block] + texts
         }
+        if headerEnabled, !headerImages.isEmpty {
+            var header = ReaderTitleElement(kind: .image)
+            header.id = "td-header"
+            header.imageName = headerImages.joined(separator: "|")
+            header.text = headerMode == 1 ? "random" : "fixed"
+            header.width = 1000
+            header.height = headerHeight
+            header.cornerRadius = 10
+            header.align = 1
+            header.marginTop = 0
+            header.marginBottom = 18
+            elements.insert(header, at: 0)
+        }
         return ReaderTitleTemplate(elements: elements, topSpacing: topSpacing, bottomSpacing: bottomSpacing)
     }
 
@@ -185,6 +233,7 @@ struct ReaderTitleStylePage: View {
     @State private var fonts: [ImportedFont] = []
     @State private var naming = false
     @State private var newName = ""
+    @State private var headerPicks: [PhotosPickerItem] = []
 
     private var config: ReaderTitleStyleConfig { store.config }
     private var previewTitle: String {
@@ -230,11 +279,12 @@ struct ReaderTitleStylePage: View {
 
     // MARK: 预览
 
-    private func rendered(_ title: String, template: ReaderTitleTemplate, fontSize: CGFloat) -> NSAttributedString {
+    private func rendered(_ title: String, template: ReaderTitleTemplate, fontSize: CGFloat,
+                          maxWidth: CGFloat = 300) -> NSAttributedString {
         let style = settings.layoutStyle(systemDark: systemDark)
         let context = ReaderTitleRenderContext(
             config: config, template: template, fontSize: fontSize, foreground: palette.textColor,
-            readingFont: { size, weight in style.font(size: Double(size), weight: weight) })
+            readingFont: { size, weight in style.font(size: Double(size), weight: weight) }, maxWidth: maxWidth)
         return ReaderTitleRenderer.attributedTitle(title, context: context)
     }
 
@@ -264,7 +314,7 @@ struct ReaderTitleStylePage: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
-        .frame(height: 210, alignment: .top)
+        .frame(height: design.headerEnabled && config.advanced ? 300 : 210, alignment: .top)
         .clipped()
         .background(Color(uiColor: palette.backgroundColor), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
@@ -318,7 +368,7 @@ struct ReaderTitleStylePage: View {
         } label: {
             cardShell(selected: selected) {
                 VStack(spacing: 6) {
-                    ReaderTitlePreview(text: rendered("第一章 江湖夜雨", template: mini, fontSize: 12),
+                    ReaderTitlePreview(text: rendered("第一章 江湖夜雨", template: mini, fontSize: 12, maxWidth: 140),
                                        background: palette.backgroundColor)
                         .frame(height: 58)
                         .allowsHitTesting(false)
@@ -430,6 +480,63 @@ struct ReaderTitleStylePage: View {
             MinePageDivider()
             ValueSlider(title: "与正文", value: binding(\.bottomSpacing), range: 0...120, step: 2,
                         format: { "\(Int($0))" }, unit: "pt")
+        }
+        MinePageSection(title: "章节头图", footer: "每章开头放一张图，不改动书的内容。选多张时可以每章随机一张（同一章总是同一张）。") {
+            Toggle("显示头图", isOn: binding(\.headerEnabled)).frame(minHeight: 50)
+            if design.headerEnabled {
+                MinePageDivider()
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(design.headerImages, id: \.self) { name in
+                            ZStack(alignment: .topTrailing) {
+                                if let image = ReaderTitleStyleStore.assetImage(name) {
+                                    Image(uiImage: image).resizable().scaledToFill()
+                                        .frame(width: 84, height: 56)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                }
+                                Button {
+                                    change { $0.headerImages.removeAll { $0 == name } }
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill").font(.system(size: 18))
+                                        .symbolRenderingMode(.palette).foregroundStyle(.white, .black.opacity(0.55))
+                                }
+                                .buttonStyle(.plain)
+                                .padding(3)
+                            }
+                        }
+                        PhotosPicker(selection: $headerPicks, maxSelectionCount: 9, matching: .images) {
+                            VStack(spacing: 4) {
+                                Image(systemName: "plus").font(.system(size: 18, weight: .medium))
+                                Text("添加").font(.caption2)
+                            }
+                            .frame(width: 84, height: 56)
+                            .foregroundStyle(.tint)
+                            .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                    }
+                    .padding(.vertical, 8)
+                }
+                if design.headerImages.count > 1 {
+                    MinePageDivider()
+                    GlassSegmented(options: [(value: 0, title: "固定第一张"), (value: 1, title: "每章随机")], selection: binding(\.headerMode))
+                        .padding(.vertical, 6)
+                }
+                MinePageDivider()
+                ValueSlider(title: "头图高度", value: binding(\.headerHeight), range: 60...300, step: 10,
+                            format: { "\(Int($0))" }, unit: "pt")
+            }
+        }
+        .onChange(of: headerPicks) { _, items in
+            guard !items.isEmpty else { return }
+            Task { @MainActor in
+                var names: [String] = []
+                for item in items {
+                    if let data = try? await item.loadTransferable(type: Data.self),
+                       let name = ReaderTitleStyleStore.saveAsset(data) { names.append(name) }
+                }
+                headerPicks = []
+                if !names.isEmpty { change { $0.headerImages = Array(($0.headerImages + names).prefix(9)) } }
+            }
         }
         MinePageSection(title: "更多") {
             PopoverPickerRow(title: "章名字体", options: fontOptions,

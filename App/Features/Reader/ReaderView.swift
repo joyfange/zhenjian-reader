@@ -1286,6 +1286,7 @@ struct TOCView: View {
 struct SelectionBar: View {
     @ObservedObject var vm: ReaderViewModel
     @State private var lookup: DictionaryLookup?
+    @State private var excerpt: ExcerptCardRequest?
 
     var body: some View {
         if let selection = vm.selection {
@@ -1314,6 +1315,12 @@ struct SelectionBar: View {
                         let term = selection.text.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !term.isEmpty { lookup = DictionaryLookup(term: String(term.prefix(40))) }
                     }
+                    barButton("卡片", icon: "photo.artframe") {
+                        let text = selection.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !text.isEmpty else { return }
+                        excerpt = ExcerptCardRequest(text: String(text.prefix(600)), bookTitle: vm.book.title,
+                                                     author: vm.book.author, chapter: vm.currentChapterTitle)
+                    }
                     barButton("净化", icon: "wand.and.stars") { vm.replaceSelection() }
                     if selection.annotationID != nil {
                         barButton("删除", icon: "trash") { vm.deleteSelectionAnnotation() }
@@ -1326,6 +1333,9 @@ struct SelectionBar: View {
             .padding(.bottom, 10)
             .sheet(item: $lookup) { item in
                 DictionaryView(term: item.term).ignoresSafeArea()
+            }
+            .sheet(item: $excerpt) { item in
+                ExcerptCardSheet(request: item)
             }
         }
     }

@@ -281,7 +281,8 @@ final class ReaderViewModel: ObservableObject {
                 anchors = converted.anchors
                 // 组合标题样式：把章首的 h1–h3 换成标题样式排出的标题（和 TXT 一样）；在替换净化之前做，位置才准
                 if let range = converted.titleRange,
-                   let result = ReaderTitleRenderer.replaceHeading(in: base, range: range, chapterTitle: chapter.title, style: style) {
+                   let result = ReaderTitleRenderer.replaceHeading(in: base, range: range, chapterTitle: chapter.title, style: style,
+                                                                     maxWidth: geometry.textFrame.width) {
                     base = result.text
                     anchors = anchors.mapValues { $0 >= NSMaxRange(range) ? $0 + result.delta : min($0, range.location) }
                 }
@@ -314,7 +315,7 @@ final class ReaderViewModel: ObservableObject {
             if !processor.isIdentity {
                 raw = processor.content(Self.dropLeadingTitle(raw, title: rawChapters[index].title))
             }
-            text = ChapterTypesetter.make(title: chapter.title, raw: raw, style: style)
+            text = ChapterTypesetter.make(title: chapter.title, raw: raw, style: style, width: geometry.textFrame.width)
         }
         let framesetter = CTFramesetterCreateWithAttributedString(text as CFAttributedString)
         let pages = Paginator.paginate(framesetter, length: text.length, size: geometry.textFrame.size, vertical: style.vertical)

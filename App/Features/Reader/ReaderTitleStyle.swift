@@ -396,6 +396,8 @@ struct ReaderTitleRenderContext {
     /// true：给阅读页 CoreText 用（图片换成占位 + 绘制属性）；false：给预览的 UILabel 用（NSTextAttachment）
     var forEngine = false
     var vertical = false
+    /// 正文宽度（头图等图片不超过它；0 = 不限）
+    var maxWidth: CGFloat = 0
 }
 
 enum ReaderTitleRenderer {
@@ -543,6 +545,20 @@ enum ReaderTitleRenderer {
                 path.close()
                 path.fill()
             }
+        case .image where element.id == "td-header":
+            // 章节头图：按设定的宽高裁切铺满（居中裁切），圆角
+            guard let image = ReaderTitleStyleStore.assetImage(element.imageName) else { return nil }
+            let height = CGFloat(min(max(element.height, 20), 600))
+            let size = CGSize(width: width, height: height)
+            let scale = max(width / max(image.size.width, 1), height / max(image.size.height, 1))
+            let drawn = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+            return UIGraphicsImageRenderer(size: size).image { _ in
+                UIBezierPath(roundedRect: CGRect(origin: .zero, size: size),
+                             cornerRadius: CGFloat(min(element.cornerRadius, Double(height) / 2))).addClip()
+                image.draw(in: CGRect(x: (width - drawn.width) / 2, y: (height - drawn.height) / 2,
+                                      width: drawn.width, height: drawn.height),
+                           blendMode: .normal, alpha: CGFloat(min(max(element.opacity, 0), 1)))
+            }
         case .image:
             guard let image = ReaderTitleStyleStore.assetImage(element.imageName) else { return nil }
             let height = CGFloat(min(max(element.height, 1), 400))
@@ -609,7 +625,7 @@ enum ReaderTitleRenderer {
         let output = NSMutableAttributedString()
         // 先去掉隐藏的和没有内容的（标题里没有「第几章」时的章节数、空文本、没有图的图片），
         // 「标题上方」「与正文间距」加在真正画出来的第一个、最后一个元素上
-        let visible = context.template.elements.filter { element in
+        let visible = context.template.elements.map { prepared($0, title: title, maxWidth: context.maxWidth) }.filter { element in
             guard !element.hidden else { return false }
             switch element.kind {
             case .chapterNumber: return !parts.number.isEmpty
@@ -694,6 +710,26 @@ enum ReaderTitleRenderer {
         return output
     }
 
+    /// 头图：从几张图里按章节挑一张（固定用第一张；随机按章节名定，每章固定不变）；图片宽度不超过正文宽度
+    private static func prepared(_ element: ReaderTitleElement, title: String, maxWidth: CGFloat) -> ReaderTitleElement {
+        guard element.kind == .image else { return element }
+        var copy = element
+        let names = element.imageName.split(separator: "|").map(String.init).filter { !$0.isEmpty }
+        if names.count > 1 {
+            if element.text == "random" {
+                var hash: UInt64 = 5381
+                for byte in title.utf8 { hash = (hash &* 33) &+ UInt64(byte) }
+                copy.imageName = names[Int(hash % UInt64(names.count))]
+            } else {
+                copy.imageName = names[0]
+            }
+        } else {
+            copy.imageName = names.first ?? ""
+        }
+        if maxWidth > 0 { copy.width = min(copy.width, Double(maxWidth)) }
+        return copy
+    }
+
     /// 横向渐隐的细线
     private static func fadeLine(in cg: CGContext, rect: CGRect, ink: UIColor, mode: String) {
         guard rect.width > 0 else { return }
@@ -727,7 +763,7 @@ enum ReaderTitleRenderer {
 extension ReaderTitleRenderer {
     /// EPUB 等富文本：把章首标题（range）换成组合标题样式排出的标题。返回新文本和长度变化
     static func replaceHeading(in base: NSAttributedString, range: NSRange, chapterTitle: String,
-                               style: LayoutStyle) -> (text: NSAttributedString, delta: Int)? {
+                               style: LayoutStyle, maxWidth: CGFloat = 0) -> (text: NSAttributedString, delta: Int)? {
         guard let titleStyle = style.titleStyle, NSMaxRange(range) <= base.length else { return nil }
         let heading = (base.string as NSString).substring(with: range)
             .replacingOccurrences(of: "\u{2028}", with: " ")
@@ -738,7 +774,7 @@ extension ReaderTitleRenderer {
             config: titleStyle, template: titleStyle.template(dark: style.palette.isDark),
             fontSize: CGFloat(style.fontSize), foreground: style.palette.textColor,
             readingFont: { size, weight in style.font(size: Double(size), weight: weight) },
-            forEngine: true, vertical: style.vertical)
+            forEngine: true, vertical: style.vertical, maxWidth: maxWidth)
         let block = ReaderTitleRenderer.attributedTitle(titleText, context: context)
         guard block.length > 0 else { return nil }
         let replaced = NSMutableAttributedString(attributedString: base)
