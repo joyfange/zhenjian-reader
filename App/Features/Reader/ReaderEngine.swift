@@ -60,7 +60,8 @@ struct PageGeometry: Equatable {
 enum ChapterTypesetter {
     static let trimSet = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{3000}\u{00A0}"))
 
-    static func make(title: String, raw: String, style: LayoutStyle, width: CGFloat = 0, chapterIndex: Int = 0) -> NSAttributedString {
+    static func make(title: String, raw: String, style: LayoutStyle, width: CGFloat = 0, chapterIndex: Int = 0,
+                     geometry: PageGeometry? = nil) -> NSAttributedString {
         var lines = raw.components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: trimSet) }
             .filter { !$0.isEmpty }
@@ -70,31 +71,26 @@ enum ChapterTypesetter {
         let result = NSMutableAttributedString()
         let textColor = style.palette.textColor
 
-        if !cleanTitle.isEmpty, let titleStyle = style.titleStyle, let v2 = titleStyle.v2 {
-            // 新版标题样式
-            let block = NSMutableAttributedString(attributedString: TitleStyleRenderer.block(
-                title: cleanTitle, style: v2, layout: style, width: width, regex: titleStyle.numberRegex,
-                chapterIndex: chapterIndex, includeHeader: true))
-            if !lines.isEmpty, block.length > 0 {
-                var attributes = block.attributes(at: block.length - 1, effectiveRange: nil)
-                attributes.removeValue(forKey: .readerImagePath)
-                attributes.removeValue(forKey: .readerImageFitSize)
-                attributes.removeValue(forKey: NSAttributedString.Key(kCTRunDelegateAttributeName as String))
-                block.append(NSAttributedString(string: "\n", attributes: attributes))
+        let titleEnv = style.chapterTitle.map { _ in
+            TitleEnvironment(layout: style, width: width, geometry: geometry, chapterIndex: chapterIndex)
+        }
+        if !cleanTitle.isEmpty, let titleStyle = style.chapterTitle, let titleEnv, !style.vertical {
+            // 章节标题样式：排成卡片图（文字、装饰、头图），正文首行题记可并入副标题
+            var subtitle: String?
+            if titleStyle.cleanup.subtitle == .firstLine || titleStyle.cleanup.subtitle == .both,
+               let first = lines.first, ChapterTitleTypesetter.subtitleCandidate(first) {
+                subtitle = first
+                lines.removeFirst()
             }
-            result.append(block)
-        } else if !cleanTitle.isEmpty, let titleStyle = style.titleStyle {
-            // 组合标题样式（预设 / 元素）
-            let context = ReaderTitleRenderContext(
-                config: titleStyle, template: titleStyle.template(dark: style.palette.isDark),
-                fontSize: CGFloat(style.fontSize), foreground: textColor,
-                readingFont: { size, weight in style.font(size: Double(size), weight: weight) },
-                forEngine: true, vertical: style.vertical, maxWidth: width, chapterIndex: chapterIndex)
-            let block = NSMutableAttributedString(attributedString: ReaderTitleRenderer.attributedTitle(cleanTitle, context: context))
-            if lines.isEmpty, block.length > 0, block.string.hasSuffix("\n") {
-                block.deleteCharacters(in: NSRange(location: block.length - 1, length: 1))
-            }
-            result.append(block)
+            result.append(ChapterTitleTypesetter.block(title: cleanTitle, subtitle: subtitle, style: titleStyle, layout: style,
+                                                       env: titleEnv, includeHeader: true))
+            if !lines.isEmpty { result.append(ChapterTitleTypesetter.lineBreak()) }
+        } else if !cleanTitle.isEmpty, let titleStyle = style.chapterTitle, let titleEnv {
+            // 竖排：只按章名的字体、字号、颜色排一行
+            let simple = NSMutableAttributedString(attributedString: ChapterTitleTypesetter.simple(
+                title: cleanTitle, style: titleStyle, layout: style, env: titleEnv))
+            if !lines.isEmpty { simple.append(NSAttributedString(string: "\n", attributes: simple.attributes(at: max(simple.length - 1, 0), effectiveRange: nil))) }
+            result.append(simple)
         } else if !cleanTitle.isEmpty {
             let titleParagraph = NSMutableParagraphStyle()
             titleParagraph.lineSpacing = CGFloat(style.lineSpacing * 0.6)
@@ -128,6 +124,9 @@ enum ChapterTypesetter {
         if style.vertical {
             VerticalText.prepare(result, bodyStart: bodyStart, indent: prefix.utf16.count,
                                  advance: CGFloat(style.fontSize) + style.kern)
+        } else if let titleStyle = style.chapterTitle, titleStyle.dropCap.enabled, !cleanTitle.isEmpty, let titleEnv {
+            // 首字下沉
+            TitleDropCapper.apply(to: result, from: bodyStart, width: titleEnv.width, style: titleStyle, env: titleEnv)
         }
         return result
     }
@@ -347,7 +346,8 @@ final class CoreTextPageView: UIView {
             guard let runs = CTLineGetGlyphRuns(line) as? [CTRun] else { continue }
             for run in runs {
                 let attributes = CTRunGetAttributes(run) as NSDictionary
-                guard let imagePath = attributes[imageKey] as? String else { continue }
+                guard let imagePath = attributes[imageKey] as? String,
+                      attributes[NSAttributedString.Key.readerTitleCard.rawValue] == nil else { continue }
                 let rect = runRect(run, line: line, origin: origins[index])
                 // 小图标、装饰花纹不放大
                 guard rect.width >= 40, rect.height >= 40 else { continue }
@@ -700,25 +700,21 @@ enum PageDecorationPainter {
             context.addPath(rounded ? UIBezierPath(roundedRect: rect, cornerRadius: decoration.radius).cgPath
                                     : CGPath(rect: rect, transform: nil))
             context.clip()
-            if decoration.imageFit == 4, let slice = decoration.slice {
-                NineSliceDrawer.draw(image, spec: slice, in: rect, context: context)
-            } else {
-                let size = CGSize(width: image.width, height: image.height)
-                var target = rect
-                switch decoration.imageFit {
-                case 1, 4:
-                    break
-                case 3:
-                    let scale = min(rect.width / max(size.width, 1), rect.height / max(size.height, 1))
-                    target = CGRect(x: rect.midX - size.width * scale / 2, y: rect.midY - size.height * scale / 2,
-                                    width: size.width * scale, height: size.height * scale)
-                default:
-                    let scale = max(rect.width / max(size.width, 1), rect.height / max(size.height, 1))
-                    target = CGRect(x: rect.midX - size.width * scale / 2, y: rect.midY - size.height * scale / 2,
-                                    width: size.width * scale, height: size.height * scale)
-                }
-                context.draw(image, in: target)
+            let size = CGSize(width: image.width, height: image.height)
+            var target = rect
+            switch decoration.imageFit {
+            case 1:
+                break
+            case 3:
+                let scale = min(rect.width / max(size.width, 1), rect.height / max(size.height, 1))
+                target = CGRect(x: rect.midX - size.width * scale / 2, y: rect.midY - size.height * scale / 2,
+                                width: size.width * scale, height: size.height * scale)
+            default:
+                let scale = max(rect.width / max(size.width, 1), rect.height / max(size.height, 1))
+                target = CGRect(x: rect.midX - size.width * scale / 2, y: rect.midY - size.height * scale / 2,
+                                width: size.width * scale, height: size.height * scale)
             }
+            context.draw(image, in: target)
             context.restoreGState()
         }
         if !decoration.layers.isEmpty {

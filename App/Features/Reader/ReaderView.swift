@@ -7,11 +7,9 @@ struct ReaderView: View {
     @ObservedObject var settings: ReaderSettings
     @StateObject private var vm: ReaderViewModel
     @ObservedObject private var replaceRules = ReplaceRuleStore.shared
-    @ObservedObject private var titleStyles = ReaderTitleStyleStore.shared
-    @ObservedObject private var titleLibrary = TitleStyleLibrary.shared
+    @ObservedObject private var titleLibrary = ChapterTitleLibrary.shared
+    @ObservedObject private var titleFonts = TitleFontDownloader.shared
     @AppStorage(ReaderOrientation.key) private var orientationRaw = 0
-    /// 标题样式拖滑块时不每一下都重排整章：停 0.2 秒再排
-    @State private var appliedTitleConfig: ReaderTitleStyleConfig? = ReaderTitleStyleStore.shared.layoutConfig
     @ObservedObject private var highlightRules = ReaderHighlightStore.shared
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.modelContext) private var modelContext
@@ -58,8 +56,7 @@ struct ReaderView: View {
                 showFooter: settings.showFooter,
                 tips: settings.tipConfig)
             let style = settings.layoutStyle(systemDark: systemDark, replaceRevision: replaceRules.revision,
-                                             titleStyle: titleLibrary.readerConfig(base: appliedTitleConfig, bookID: vm.book.id.uuidString,
-                                                                                   themeID: settings.theme.id, format: vm.book.format),
+                                             chapterTitle: titleLibrary.effectiveStyle(bookID: vm.book.id.uuidString, format: vm.book.format),
                                              highlightRules: highlightRules.activeRules)
             ZStack {
                 Color(uiColor: palette.backgroundColor).ignoresSafeArea()
@@ -163,10 +160,6 @@ struct ReaderView: View {
                 ReadingStatsStore.shared.endReading()
             }
         }
-        .onReceive(titleStyles.$config.map { $0.advanced ? $0.forLayout : nil }.removeDuplicates()
-            .debounce(for: .milliseconds(200), scheduler: RunLoop.main)) { value in
-            if value != appliedTitleConfig { appliedTitleConfig = value }
-        }
         .onReceive(NotificationCenter.default.publisher(for: BookCloser.willClose)) { _ in
             // 合书动画一开始就把亮度慢慢调回系统值，免得回到书架后才突然变亮
             // 和合书动画同步把亮度调回去：书合上、书架露出来时正好是原来的亮度
@@ -214,7 +207,8 @@ struct ReaderView: View {
         }
         .sheet(isPresented: $vm.showSettings) {
             ReaderSettingsSheet(settings: settings, isEPUB: ["epub", "mobi"].contains(vm.book.format), systemDark: systemDark,
-                                focus: vm.settingsFocus, sampleTitle: vm.currentChapterTitle, bookID: vm.book.id.uuidString)
+                                focus: vm.settingsFocus, sampleTitle: vm.currentChapterTitle, bookID: vm.book.id.uuidString,
+                                sampleBody: vm.currentChapterSample)
                 .readerHalfSheet()
         }
     }

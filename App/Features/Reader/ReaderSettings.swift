@@ -117,8 +117,8 @@ struct LayoutStyle: Hashable {
     var replaceRevision = 0
     /// 竖排（从右往左成列）；只用于 TXT，滚动翻页时不生效
     var vertical = false
-    /// 组合标题样式（关闭时为 nil，用上面的简单样式）
-    var titleStyle: ReaderTitleStyleConfig? = nil
+    /// 章节标题样式（不使用时为 nil，用上面的简单标题）
+    var chapterTitle: ChapterTitleStyle? = nil
     /// 正则高亮（总开关关闭时为空）
     var highlightRules: [ReaderHighlightRule] = []
 
@@ -335,7 +335,7 @@ final class ReaderSettings: ObservableObject {
         return palette(for: effectiveTheme(systemDark: systemDark))
     }
 
-    func layoutStyle(systemDark: Bool, replaceRevision: Int = 0, titleStyle: ReaderTitleStyleConfig? = nil,
+    func layoutStyle(systemDark: Bool, replaceRevision: Int = 0, chapterTitle: ChapterTitleStyle? = nil,
                      highlightRules: [ReaderHighlightRule] = []) -> LayoutStyle {
         LayoutStyle(fontSize: fontSize, lineSpacing: lineSpacing, paragraphSpacing: paragraphSpacing,
                     letterSpacing: letterSpacing, indent: indent, justified: justified, boldText: boldText,
@@ -344,7 +344,7 @@ final class ReaderSettings: ObservableObject {
                     palette: effectivePalette(systemDark: systemDark),
                     conversion: chineseConversion, replaceRevision: replaceRevision,
                     vertical: verticalText && pageTurn != .scroll,
-                    titleStyle: titleStyle, highlightRules: highlightRules)
+                    chapterTitle: chapterTitle, highlightRules: highlightRules)
     }
 
     /// 选择主题：同时记住它是日间还是夜间主题

@@ -1,0 +1,1260 @@
+import SwiftUI
+import UIKit
+import PhotosUI
+
+// MARK: - 标题样式编辑器：顶部实时预览，下面分页签调参数，可撤销 / 重做 / 还原
+
+struct ChapterTitleEditorPage: View {
+    let original: ChapterTitleStyle
+    let isNew: Bool
+    @ObservedObject var settings: ReaderSettings
+    let systemDark: Bool
+    var sampleTitle: String? = nil
+    var sampleBody: String? = nil
+    /// 保存后只应用到这本书（nil = 应用到全局）
+    var applyBookID: String? = nil
+
+    enum Tab: String, CaseIterable, Identifiable {
+        case structure, text, box, decor, header, layout, cleanup
+        var id: String { rawValue }
+        var name: String {
+            switch self {
+            case .structure: return "结构"
+            case .text: return "文字"
+            case .box: return "卡片"
+            case .decor: return "装饰"
+            case .header: return "头图"
+            case .layout: return "版式"
+            case .cleanup: return "清洗"
+            }
+        }
+        var icon: String {
+            switch self {
+            case .structure: return "square.split.1x2"
+            case .text: return "textformat"
+            case .box: return "rectangle.roundedtop"
+            case .decor: return "sparkles"
+            case .header: return "photo"
+            case .layout: return "arrow.up.and.down.text.horizontal"
+            case .cleanup: return "wand.and.stars"
+            }
+        }
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var library = ChapterTitleLibrary.shared
+    @State private var draft = ChapterTitleStyle()
+    @State private var loaded = false
+    @State private var history: [ChapterTitleStyle] = []
+    @State private var future: [ChapterTitleStyle] = []
+    /// 撤销 / 还原造成的修改不记入历史
+    @State private var ignoreValue: ChapterTitleStyle?
+    @State private var lastPush = Date.distantPast
+    @State private var tab: Tab = .structure
+    @State private var night = false
+    @State private var sampleIndex = -1
+    @State private var tallPreview = false
+    @State private var message: String?
+    @State private var confirmsDiscard = false
+
+    private var palette: ReaderPalette {
+        settings.palette(for: night ? settings.nightTheme : settings.dayTheme)
+    }
+
+    private var layout: LayoutStyle {
+        var value = settings.layoutStyle(systemDark: systemDark)
+        value.palette = palette
+        return value
+    }
+
+    private var theme: TitleThemeColors { TitleThemeColors(palette: palette) }
+
+    private var previewTitle: String {
+        if sampleIndex >= 0, sampleIndex < TitleSamples.titles.count { return TitleSamples.titles[sampleIndex].0 }
+        let title = sampleTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return title.isEmpty ? TitleSamples.titles[0].0 : title
+    }
+
+    private var previewBody: String {
+        let body = sampleBody?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return sampleIndex < 0 && !body.isEmpty ? body : TitleSamples.body
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            preview
+            tabs
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    tabContent
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 80)
+                .frame(maxWidth: 720)
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .themePage(.settings)
+        .navigationTitle(draft.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(true)
+        .hidesRootTabBar()
+        .toolbar { toolbar }
+        .onAppear {
+            guard !loaded else { return }
+            ignoreValue = original
+            draft = original
+            loaded = true
+            night = isNight(systemDark)
+        }
+        .onChange(of: draft) { old, new in
+            if let ignored = ignoreValue, ignored == new {
+                ignoreValue = nil
+                return
+            }
+            guard loaded else { return }
+            let now = Date()
+            // 拖滑块时连续的修改合成一步
+            if history.last != old, now.timeIntervalSince(lastPush) > 0.7 || history.isEmpty {
+                history.append(old)
+                if history.count > 80 { history.removeFirst() }
+            }
+            lastPush = now
+            future.removeAll()
+        }
+        .confirmationDialog("放弃未保存的修改？", isPresented: $confirmsDiscard, titleVisibility: .visible) {
+            Button("放弃修改", role: .destructive) { dismiss() }
+            Button("保存") { save() }
+        }
+        .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: { Text(message ?? "") }
+    }
+
+    private func isNight(_ dark: Bool) -> Bool {
+        settings.effectivePalette(systemDark: dark).isDark
+    }
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button {
+                if draft != original || isNew { confirmsDiscard = true } else { dismiss() }
+            } label: { Image(systemName: "chevron.left") }
+        }
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            Button { undo() } label: { Image(systemName: "arrow.uturn.backward") }
+                .disabled(history.isEmpty)
+            Button { redo() } label: { Image(systemName: "arrow.uturn.forward") }
+                .disabled(future.isEmpty)
+            Menu {
+                Button { restore(original) } label: { Label("还原到打开时", systemImage: "arrow.counterclockwise") }
+                Menu("套用内置样式的参数") {
+                    ForEach(TitlePresets.all) { preset in
+                        Button(preset.name) {
+                            var value = preset
+                            value.id = draft.id
+                            value.name = draft.name
+                            value.group = draft.group
+                            draft = value
+                        }
+                    }
+                }
+                Button {
+                    var copy = draft
+                    copy.id = UUID().uuidString
+                    copy.name = library.uniqueName(draft.name + " 副本")
+                    library.save(copy)
+                    message = "已另存为「\(copy.name)」"
+                } label: { Label("另存为新样式", systemImage: "plus.square.on.square") }
+                Button {
+                    if let code = library.shareCode(for: [draft]) {
+                        UIPasteboard.general.string = code
+                        message = "分享码已复制"
+                    }
+                } label: { Label("复制分享码", systemImage: "doc.on.doc") }
+            } label: { Image(systemName: "ellipsis.circle") }
+            Button("保存") { save() }.fontWeight(.semibold)
+        }
+    }
+
+    private func undo() {
+        guard let last = history.popLast() else { return }
+        future.append(draft)
+        restore(last, record: false)
+    }
+
+    private func redo() {
+        guard let next = future.popLast() else { return }
+        history.append(draft)
+        restore(next, record: false)
+    }
+
+    private func restore(_ value: ChapterTitleStyle, record: Bool = true) {
+        if record {
+            history.append(draft)
+            future.removeAll()
+        }
+        ignoreValue = value
+        draft = value
+    }
+
+    private func save() {
+        let saved = library.save(draft)
+        if let applyBookID {
+            library.selectForBook(applyBookID, saved.id)
+        } else if isNew || library.data.globalID == original.id || library.data.globalID == nil {
+            library.selectGlobal(saved.id)
+        }
+        dismiss()
+    }
+
+    // MARK: 预览
+
+    private var preview: some View {
+        VStack(spacing: 6) {
+            TitlePagePreview(style: draft, layout: layout, title: previewTitle, body: previewBody, margin: CGFloat(settings.margin))
+                .frame(height: tallPreview ? 420 : 228)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.primary.opacity(0.08)))
+            HStack(spacing: 10) {
+                Menu {
+                    Button { sampleIndex = -1 } label: {
+                        Label("当前章节" + (sampleTitle.map { "（\($0)）" } ?? ""), systemImage: sampleIndex < 0 ? "checkmark" : "book")
+                    }
+                    ForEach(TitleSamples.titles.indices, id: \.self) { index in
+                        Button { sampleIndex = index } label: {
+                            Label("\(TitleSamples.titles[index].1)：\(TitleSamples.titles[index].0)",
+                                  systemImage: sampleIndex == index ? "checkmark" : "text.alignleft")
+                        }
+                    }
+                } label: {
+                    Label("示例标题", systemImage: "text.badge.checkmark").font(.footnote)
+                }
+                Spacer()
+                Button { night.toggle() } label: {
+                    Label(night ? "夜间" : "日间", systemImage: night ? "moon.fill" : "sun.max").font(.footnote)
+                }
+                Button { withAnimation { tallPreview.toggle() } } label: {
+                    Image(systemName: tallPreview ? "rectangle.compress.vertical" : "rectangle.expand.vertical").font(.footnote)
+                }
+            }
+            .padding(.horizontal, 4)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+    }
+
+    private var tabs: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(Tab.allCases) { item in
+                    Button {
+                        withAnimation(.easeOut(duration: 0.2)) { tab = item }
+                    } label: {
+                        Label(item.name, systemImage: item.icon)
+                            .font(.subheadline.weight(tab == item ? .semibold : .regular))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .foregroundStyle(tab == item ? Color.white : Color.primary)
+                            .background(tab == item ? Color.accentColor : Color.primary.opacity(0.07), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+    }
+
+    @ViewBuilder
+    private var tabContent: some View {
+        switch tab {
+        case .structure: TitleStructureTab(style: $draft, library: library)
+        case .text: TitleTextTab(style: $draft, theme: theme)
+        case .box: TitleBoxTab(style: $draft, theme: theme)
+        case .decor: TitleDecorTab(style: $draft, theme: theme)
+        case .header: TitleHeaderTab(style: $draft, theme: theme)
+        case .layout: TitleLayoutTab(style: $draft, theme: theme)
+        case .cleanup: TitleCleanupTab(style: $draft, conversion: settings.chineseConversion)
+        }
+    }
+}
+
+// MARK: - 通用控件
+
+/// 菜单式选择
+struct TitleMenuPicker<Value: Hashable>: View {
+    let title: String
+    @Binding var selection: Value
+    let options: [(Value, String)]
+
+    var body: some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Menu {
+                ForEach(options.indices, id: \.self) { index in
+                    Button {
+                        selection = options[index].0
+                    } label: {
+                        if options[index].0 == selection {
+                            Label(options[index].1, systemImage: "checkmark")
+                        } else {
+                            Text(options[index].1)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(options.first { $0.0 == selection }?.1 ?? "").lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                }
+                .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// 一个 Double 参数的滑块（单行，带加减和数字输入）
+struct TitleSlider: View {
+    let title: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    var step: Double = 1
+    var digits = 0
+    var unit: String? = nil
+
+    var body: some View {
+        ValueSlider(title: title, value: $value, range: range, step: step,
+                    format: ValueSlider.decimals(digits), unit: unit, compact: true)
+    }
+}
+
+/// 颜色行：色块 + 名称，点进去改
+struct TitleColorRow: View {
+    let title: String
+    @Binding var color: TitleColor
+    let theme: TitleThemeColors
+    var role: TitleColorRole = .ink
+
+    var body: some View {
+        NavigationLink {
+            TitleColorEditor(title: title, color: $color, theme: theme, role: role)
+        } label: {
+            HStack {
+                Text(title).foregroundStyle(.primary)
+                Spacer()
+                Text(color.source == .custom ? color.color.hexString : color.source.name)
+                    .font(.footnote).foregroundStyle(.secondary)
+                TitleSwatch(color: color.resolve(theme, role: role))
+            }
+        }
+    }
+}
+
+struct TitleSwatch: View {
+    let color: UIColor
+    var size: CGFloat = 24
+
+    var body: some View {
+        ZStack {
+            // 棋盘格衬底：看得出透明度
+            Canvas { context, canvasSize in
+                let cell = canvasSize.width / 4
+                for row in 0..<4 {
+                    for column in 0..<4 where (row + column) % 2 == 0 {
+                        context.fill(Path(CGRect(x: CGFloat(column) * cell, y: CGFloat(row) * cell, width: cell, height: cell)),
+                                     with: .color(Color.gray.opacity(0.25)))
+                    }
+                }
+            }
+            Color(uiColor: color)
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+        .overlay(Circle().stroke(Color.primary.opacity(0.15)))
+    }
+}
+
+/// 颜色编辑：跟随主题 / 自定义（系统取色器、十六进制、常用色、最近用过）、透明度、夜间单独设色
+struct TitleColorEditor: View {
+    let title: String
+    @Binding var color: TitleColor
+    let theme: TitleThemeColors
+    var role: TitleColorRole = .ink
+    @ObservedObject private var library = ChapterTitleLibrary.shared
+    @State private var hex = ""
+
+    private let swatches = ["#1F1F1F", "#4A4A4A", "#8C8C8C", "#FFFFFF", "#C0392B", "#B5523B", "#E8B44C", "#C9A227",
+                            "#2E7D5B", "#3B6EA8", "#5B4A7A", "#26304A", "#F3E9DA", "#FF5E9C", "#4FA8FF", "#7A5C2E"]
+    private let grid = Array(repeating: GridItem(.flexible(), spacing: 8), count: 8)
+
+    var body: some View {
+        MinePage(title: title) {
+            HStack(spacing: 16) {
+                VStack(spacing: 4) {
+                    TitleSwatch(color: color.resolve(TitleThemeColors(palette: dayPalette), role: role), size: 44)
+                    Text("日间").font(.caption2).foregroundStyle(.secondary)
+                }
+                VStack(spacing: 4) {
+                    TitleSwatch(color: color.resolve(TitleThemeColors(palette: nightPalette), role: role), size: 44)
+                    Text("夜间").font(.caption2).foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 6)
+            SettingsCard(title: "颜色来源") {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
+                    ForEach(TitleColor.Source.allCases) { source in
+                        Button { color.source = source } label: {
+                            Text(source.name)
+                                .font(.subheadline)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7)
+                                .foregroundStyle(color.source == source ? Color.white : Color.primary)
+                                .background(color.source == source ? Color.accentColor : Color.primary.opacity(0.07), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                Text("跟随主题的颜色会随阅读主题、日夜间自动变化").font(.caption).foregroundStyle(.secondary).cardFootnote()
+            }
+            if color.source == .custom { customSection }
+            SettingsCard(title: "透明度") {
+                TitleSlider(title: "不透明度", value: Binding(get: { color.opacity * 100 }, set: { color.opacity = $0 / 100 }),
+                            range: 0...100, step: 1, unit: "%")
+            }
+        }
+        .onAppear { hex = color.color.hexString }
+        .onDisappear { if color.source == .custom { library.rememberColor(color.color) } }
+    }
+
+    private var dayPalette: ReaderPalette {
+        ReaderPalette(background: RGBAColor(theme.isDark ? UIColor(white: 0.96, alpha: 1) : theme.background),
+                      text: RGBAColor(theme.isDark ? UIColor(white: 0.15, alpha: 1) : theme.text))
+    }
+
+    private var nightPalette: ReaderPalette {
+        ReaderPalette(background: RGBAColor(theme.isDark ? theme.background : UIColor(white: 0.1, alpha: 1)),
+                      text: RGBAColor(theme.isDark ? theme.text : UIColor(white: 0.82, alpha: 1)))
+    }
+
+    private var customSection: some View {
+        SettingsCard(title: "自定义颜色") {
+            ColorPicker("取色器", selection: Binding(get: { color.color.color }, set: {
+                color.color = RGBAColor(UIColor($0))
+                color.color.alpha = 1
+                hex = color.color.hexString
+            }), supportsOpacity: false)
+            HStack {
+                Text("十六进制")
+                Spacer()
+                TextField("#RRGGBB", text: $hex)
+                    .multilineTextAlignment(.trailing)
+                    .textInputAutocapitalization(.characters)
+                    .autocorrectionDisabled()
+                    .onSubmit {
+                        let cleaned = hex.trimmingCharacters(in: .whitespaces)
+                        if cleaned.replacingOccurrences(of: "#", with: "").count == 6 { color.color = RGBAColor.hex(cleaned) }
+                    }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("常用").font(.caption).foregroundStyle(.secondary)
+                LazyVGrid(columns: grid, spacing: 8) {
+                    ForEach(swatches, id: \.self) { value in
+                        Button {
+                            color.color = RGBAColor.hex(value)
+                            hex = value
+                        } label: { TitleSwatch(color: RGBAColor.hex(value).uiColor, size: 30) }
+                        .buttonStyle(.plain)
+                    }
+                }
+                if !library.data.recentColors.isEmpty {
+                    Text("最近使用").font(.caption).foregroundStyle(.secondary)
+                    LazyVGrid(columns: grid, spacing: 8) {
+                        ForEach(library.data.recentColors, id: \.self) { value in
+                            Button {
+                                color.color = value
+                                hex = value.hexString
+                            } label: { TitleSwatch(color: value.uiColor, size: 30) }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            Toggle("夜间单独设色", isOn: Binding(get: { color.nightColor != nil }, set: { on in
+                color.nightColor = on ? (color.nightColor ?? RGBAColor(TitleColor.adaptForDark(color.color.uiColor, role: role,
+                                                                                               background: UIColor(white: 0.1, alpha: 1)))) : nil
+            }))
+            if let night = color.nightColor {
+                ColorPicker("夜间颜色", selection: Binding(get: { night.color }, set: {
+                    color.nightColor = RGBAColor(UIColor($0))
+                }), supportsOpacity: false)
+            } else {
+                Text("不单独设色时，深色主题下会按「卡片 / 版式」里的自动适配调整明暗").font(.caption).foregroundStyle(.secondary).cardFootnote()
+            }
+        }
+    }
+}
+
+/// 填充：无 / 纯色 / 线性渐变 / 径向渐变
+struct TitleFillEditor: View {
+    let title: String
+    @Binding var fill: TitleFill
+    let theme: TitleThemeColors
+    var allowNone = true
+    var role: TitleColorRole = .ink
+
+    var body: some View {
+        TitleMenuPicker(title: title, selection: $fill.kind,
+                        options: TitleFill.Kind.allCases.filter { allowNone || $0 != .none }.map { ($0, $0.name) })
+        if fill.kind != .none {
+            TitleColorRow(title: fill.kind == .solid ? "颜色" : "起始色", color: $fill.color, theme: theme, role: role)
+        }
+        if fill.kind == .linear || fill.kind == .radial {
+            TitleColorRow(title: "结束色", color: $fill.color2, theme: theme, role: role)
+        }
+        if fill.kind == .linear {
+            TitleSlider(title: "渐变角度", value: $fill.angle, range: 0...360, step: 15, unit: "°")
+        }
+    }
+}
+
+/// 字体行
+struct TitleFontRow: View {
+    let title: String
+    @Binding var font: String
+    var allowFollowName = false
+    @ObservedObject private var downloader = TitleFontDownloader.shared
+
+    var body: some View {
+        NavigationLink {
+            TitleFontPickerPage(selection: $font, allowFollowName: allowFollowName)
+        } label: {
+            HStack {
+                Text(title).foregroundStyle(.primary)
+                Spacer()
+                Text(TitleFonts.displayName(font)).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+    }
+}
+
+// MARK: - 字体选择
+
+struct TitleFontPickerPage: View {
+    @Binding var selection: String
+    var allowFollowName = false
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var downloader = TitleFontDownloader.shared
+    @State private var imported: [ImportedFont] = []
+    @State private var importing = false
+    private let sample = "第十二章 灯塔来信"
+
+    var body: some View {
+        List {
+            Section("基础") {
+                if allowFollowName { row(TitleFonts.followName, "跟随章名") }
+                ForEach(TitleFonts.basics) { entry in row(entry.id, entry.name) }
+            }
+            Section("系统内置") {
+                ForEach(TitleFonts.builtIn) { entry in row(entry.id, entry.name) }
+            }
+            Section {
+                ForEach(TitleFonts.downloadable) { entry in downloadRow(entry) }
+            } header: { Text("苹果中文字体（首次使用需下载）") }
+            Section {
+                ForEach(imported) { font in row(font.postScriptName, font.displayName) }
+                Button { importing = true } label: { Label("导入字体文件（ttf / otf / ttc）", systemImage: "plus") }
+            } header: { Text("我导入的字体") }
+        }
+        .scrollContentBackground(.hidden)
+        .themePage(.settings)
+        .navigationTitle("标题字体")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { imported = FontStore.list() }
+        .fileImporter(isPresented: $importing, allowedContentTypes: FontStore.fontTypes) { result in
+            guard case .success(let url) = result else { return }
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            if let font = try? FontStore.importFont(from: url) { selection = font.postScriptName }
+            imported = FontStore.list()
+        }
+    }
+
+    private func previewFont(_ key: String) -> Font {
+        let ui = TitleFonts.font(key == TitleFonts.followName ? TitleFonts.reading : key, size: 17, weight: 400) { size, weight in
+            UIFont.systemFont(ofSize: size, weight: weight)
+        }
+        return Font(ui as CTFont)
+    }
+
+    private func row(_ key: String, _ name: String) -> some View {
+        Button {
+            selection = key
+            dismiss()
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name).font(.footnote).foregroundStyle(.secondary)
+                    Text(sample).font(previewFont(key)).foregroundStyle(.primary)
+                }
+                Spacer()
+                if selection == key { Image(systemName: "checkmark").foregroundStyle(.tint) }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func downloadRow(_ entry: TitleFonts.Entry) -> some View {
+        let _ = downloader.revision
+        if TitleFonts.isAvailable(entry.id) {
+            row(entry.id, entry.name)
+        } else {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.name)
+                    if downloader.failed.contains(entry.id) {
+                        Text("下载失败，请检查网络后重试").font(.caption).foregroundStyle(.red)
+                    }
+                }
+                Spacer()
+                if let progress = downloader.progress[entry.id] {
+                    ProgressView(value: progress).frame(width: 80)
+                } else {
+                    Button("下载") { downloader.download(entry.id) }.buttonStyle(.bordered)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 图片选择与设置
+
+struct TitleImageLibraryPage: View {
+    @Binding var selection: [String]
+    @State private var assets: [String] = []
+    @State private var item: PhotosPickerItem?
+    @State private var importing = false
+    private let grid = [GridItem(.adaptive(minimum: 96), spacing: 10)]
+
+    var body: some View {
+        MinePage(title: "选择图片") {
+            Text("可多选：多张图按「轮换方式」每章换一张。").font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 6)
+            SettingsCard(title: "内置插画") {
+                LazyVGrid(columns: grid, spacing: 10) {
+                    ForEach(0..<TitleAssets.builtIns.count, id: \.self) { index in tile(TitleAssets.builtIns[index].id) }
+                }
+            }
+            SettingsCard(title: "我的图片") {
+                PhotosPicker(selection: $item, matching: .images) {
+                    Label(importing ? "正在导入…" : "从相册导入", systemImage: "photo.badge.plus")
+                }
+                if !assets.isEmpty {
+                    LazyVGrid(columns: grid, spacing: 10) {
+                        ForEach(assets, id: \.self) { name in
+                            tile(name)
+                                .contextMenu {
+                                    Button(role: .destructive) {
+                                        TitleAssets.delete(name)
+                                        selection.removeAll { $0 == name }
+                                        assets = TitleAssets.userAssets()
+                                    } label: { Label("删除图片", systemImage: "trash") }
+                                }
+                        }
+                    }
+                }
+                Text("长按图片可删除。导入的图片会随分享码一起分享。").font(.caption).foregroundStyle(.secondary).cardFootnote()
+            }
+        }
+        .onAppear { assets = TitleAssets.userAssets() }
+        .onChange(of: item) { _, newItem in
+            guard let newItem else { return }
+            importing = true
+            Task {
+                if let data = try? await newItem.loadTransferable(type: Data.self), let name = TitleAssets.save(data) {
+                    assets = TitleAssets.userAssets()
+                    if !selection.contains(name) { selection.append(name) }
+                }
+                importing = false
+                item = nil
+            }
+        }
+    }
+
+    private func tile(_ source: String) -> some View {
+        let index = selection.firstIndex(of: source)
+        return Button {
+            if let index { selection.remove(at: index) } else { selection.append(source) }
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                if let image = TitleAssets.image(source) {
+                    Image(uiImage: image).resizable().scaledToFill()
+                        .frame(height: 80)
+                        .frame(maxWidth: .infinity)
+                        .clipped()
+                } else {
+                    Color.gray.opacity(0.2).frame(height: 80)
+                }
+                if let index {
+                    Text("\(index + 1)")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 22, height: 22)
+                        .background(Color.accentColor, in: Circle())
+                        .padding(4)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(index != nil ? Color.accentColor : Color.clear, lineWidth: 2))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// 图片参数：选图、轮换、适配方式（含九宫格）、透明度、模糊、亮度、着色、夜间压暗
+struct TitleImageEditor: View {
+    @Binding var image: TitleImage
+    let theme: TitleThemeColors
+
+    var body: some View {
+        NavigationLink {
+            TitleImageLibraryPage(selection: $image.sources)
+        } label: {
+            HStack {
+                Text("图片").foregroundStyle(.primary)
+                Spacer()
+                if image.sources.isEmpty {
+                    Text("未选择").foregroundStyle(.secondary)
+                } else {
+                    HStack(spacing: 4) {
+                        ForEach(image.sources.prefix(4), id: \.self) { source in
+                            if let ui = TitleAssets.image(source) {
+                                Image(uiImage: ui).resizable().scaledToFill().frame(width: 34, height: 24).clipShape(RoundedRectangle(cornerRadius: 4))
+                            }
+                        }
+                        if image.sources.count > 4 { Text("+\(image.sources.count - 4)").font(.caption).foregroundStyle(.secondary) }
+                    }
+                }
+            }
+        }
+        if image.sources.count > 1 {
+            TitleMenuPicker(title: "多张图", selection: $image.rotation, options: TitleImage.Rotation.allCases.map { ($0, $0.name) })
+        }
+        TitleMenuPicker(title: "显示方式", selection: $image.fit, options: TitleImage.Fit.allCases.map { ($0, $0.name) })
+        if image.fit == .fill || image.fit == .fit || image.fit == .original {
+            TitleMenuPicker(title: "对齐", selection: $image.anchor, options: TitleImage.Anchor.allCases.map { ($0, $0.name) })
+        }
+        if image.fit == .nineSlice || image.fit == .nineSliceTile {
+            NineSliceGuide(image: image)
+            TitleSlider(title: "上边", value: percent($image.sliceTop), range: 0...49, step: 1, unit: "%")
+            TitleSlider(title: "下边", value: percent($image.sliceBottom), range: 0...49, step: 1, unit: "%")
+            TitleSlider(title: "左边", value: percent($image.sliceLeft), range: 0...49, step: 1, unit: "%")
+            TitleSlider(title: "右边", value: percent($image.sliceRight), range: 0...49, step: 1, unit: "%")
+        }
+        if image.fit == .nineSlice || image.fit == .nineSliceTile || image.fit == .tile || image.fit == .original {
+            TitleSlider(title: "缩放", value: $image.scale, range: 0.1...4, step: 0.05, digits: 2, unit: "×")
+        }
+        TitleSlider(title: "不透明度", value: percent($image.opacity), range: 0...100, step: 1, unit: "%")
+        TitleSlider(title: "模糊", value: $image.blur, range: 0...30, step: 0.5, digits: 1, unit: "pt")
+        TitleSlider(title: "亮度", value: percent($image.brightness), range: 30...150, step: 1, unit: "%")
+        TitleColorRow(title: "着色", color: $image.tint, theme: theme, role: .fill)
+        TitleSlider(title: "着色强度", value: percent($image.tintStrength), range: 0...100, step: 1, unit: "%")
+        TitleSlider(title: "夜间压暗", value: percent($image.nightDim), range: 0...80, step: 1, unit: "%")
+    }
+
+    private func percent(_ binding: Binding<Double>) -> Binding<Double> {
+        Binding(get: { (binding.wrappedValue * 100).rounded() }, set: { binding.wrappedValue = $0 / 100 })
+    }
+}
+
+/// 九宫格示意：原图上画出四条分割线，边角不拉伸、中间拉伸
+struct NineSliceGuide: View {
+    let image: TitleImage
+
+    var body: some View {
+        if let source = image.sources.first, let ui = TitleAssets.image(source) {
+            VStack(alignment: .leading, spacing: 6) {
+                Image(uiImage: ui)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxHeight: 140)
+                    .overlay {
+                        GeometryReader { proxy in
+                            let w = proxy.size.width, h = proxy.size.height
+                            Path { path in
+                                for x in [w * image.sliceLeft, w * (1 - image.sliceRight)] {
+                                    path.move(to: CGPoint(x: x, y: 0))
+                                    path.addLine(to: CGPoint(x: x, y: h))
+                                }
+                                for y in [h * image.sliceTop, h * (1 - image.sliceBottom)] {
+                                    path.move(to: CGPoint(x: 0, y: y))
+                                    path.addLine(to: CGPoint(x: w, y: y))
+                                }
+                            }
+                            .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
+                        }
+                    }
+                Text("虚线外的四角保持原样，四边单向拉伸（或平铺），中间区域铺满。").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// 一段文字的样式
+struct TitleTextStyleEditor: View {
+    let title: String
+    @Binding var style: TitleTextStyle
+    let theme: TitleThemeColors
+
+    var body: some View {
+        SettingsCard(title: "\(title) · 字体") {
+            TitleFontRow(title: "字体", font: $style.font)
+            Toggle("跟随正文字号（按倍数）", isOn: Binding(get: { style.relativeSize }, set: { relative in
+                guard relative != style.relativeSize else { return }
+                // 换算：按 19pt 正文估算，切换时大小基本不变
+                style.size = relative ? max(style.size / 19, 0.3) : (style.size * 19).rounded()
+                style.relativeSize = relative
+            }))
+            if style.relativeSize {
+                TitleSlider(title: "字号", value: $style.size, range: 0.4...4, step: 0.05, digits: 2, unit: "×")
+            } else {
+                TitleSlider(title: "字号", value: $style.size, range: 8...80, step: 1, unit: "pt")
+            }
+            TitleSlider(title: "字重", value: Binding(get: { Double(style.weight) }, set: { style.weight = Int($0) }),
+                        range: 100...900, step: 100)
+            Toggle("斜体", isOn: $style.italic)
+            Toggle("英文大写", isOn: $style.uppercase)
+            TitleSlider(title: "字距", value: $style.letterSpacing, range: -0.1...1, step: 0.01, digits: 2, unit: "em")
+            TitleSlider(title: "行高", value: $style.lineHeight, range: 0.7...2.5, step: 0.05, digits: 2, unit: "×")
+        }
+        SettingsCard(title: "\(title) · 颜色") {
+            TitleFillEditor(title: "填充", fill: $style.fill, theme: theme)
+            TitleSlider(title: "描边", value: $style.stroke.width, range: 0...4, step: 0.1, digits: 1, unit: "pt")
+            if style.stroke.width > 0.01 {
+                TitleColorRow(title: "描边颜色", color: $style.stroke.color, theme: theme)
+            }
+        }
+        SettingsCard(title: "\(title) · 阴影与发光") {
+            Toggle("文字阴影", isOn: $style.shadow.enabled)
+            if style.shadow.enabled {
+                TitleColorRow(title: "阴影颜色", color: $style.shadow.color, theme: theme)
+                TitleSlider(title: "横向", value: $style.shadow.x, range: -10...10, step: 0.5, digits: 1, unit: "pt")
+                TitleSlider(title: "纵向", value: $style.shadow.y, range: -10...10, step: 0.5, digits: 1, unit: "pt")
+                TitleSlider(title: "模糊", value: $style.shadow.blur, range: 0...20, step: 0.5, digits: 1, unit: "pt")
+                Text("横纵都为 0、模糊调大就是发光效果").font(.caption).foregroundStyle(.secondary).cardFootnote()
+            }
+        }
+        SettingsCard(title: "\(title) · 底纹标记") {
+            TitleMenuPicker(title: "标记", selection: $style.marker.kind, options: TitleMarker.Kind.allCases.map { ($0, $0.name) })
+            if style.marker.kind != .none {
+                TitleColorRow(title: "标记颜色", color: $style.marker.color, theme: theme, role: .fill)
+                TitleSlider(title: "左右留白", value: $style.marker.paddingX, range: 0...30, step: 1, unit: "pt")
+                TitleSlider(title: "上下留白", value: $style.marker.paddingY, range: -4...20, step: 1, unit: "pt")
+                if style.marker.kind == .box || style.marker.kind == .highlight {
+                    TitleSlider(title: "圆角", value: $style.marker.radius, range: 0...20, step: 1, unit: "pt")
+                }
+                if [.underline, .doubleUnderline, .wavy].contains(style.marker.kind) {
+                    TitleSlider(title: "线粗", value: $style.marker.thickness, range: 0.5...6, step: 0.5, digits: 1, unit: "pt")
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 页签：结构
+
+struct TitleStructureTab: View {
+    @Binding var style: ChapterTitleStyle
+    @ObservedObject var library: ChapterTitleLibrary
+
+    private let templates = ["第{n}{u}", "{n}", "第{n}章", "Chapter {n}", "CHAPTER {n}", "No.{n}", "— {n} —", "{n}.", "卷{n}", "第{n}回"]
+
+    var body: some View {
+        SettingsCard(title: "名称") {
+            HStack {
+                Text("样式名")
+                TextField("样式名", text: $style.name).multilineTextAlignment(.trailing)
+            }
+            TitleMenuPicker(title: "分组", selection: $style.group, options: [("", "不分组")] + library.groups.map { ($0, $0) })
+            HStack {
+                Text("说明")
+                TextField("一句话介绍（可选）", text: $style.summary).multilineTextAlignment(.trailing)
+            }
+        }
+        SettingsCard(title: "排列") {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
+                ForEach(TitleArrangement.allCases) { item in
+                    Button { style.layout.arrangement = item } label: {
+                        Text(item.name)
+                            .font(.subheadline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .foregroundStyle(style.layout.arrangement == item ? Color.white : Color.primary)
+                            .background(style.layout.arrangement == item ? Color.accentColor : Color.primary.opacity(0.07),
+                                        in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            GlassSegmented(options: TitleAlign.allCases.map { (value: $0, title: $0.name + "对齐") }, selection: $style.layout.align)
+            if style.layout.arrangement == .inline {
+                HStack {
+                    Text("序号与章名之间")
+                    TextField("分隔", text: $style.layout.separator).multilineTextAlignment(.trailing)
+                }
+            }
+            TitleSlider(title: "行间距", value: $style.layout.gap, range: 0...40, step: 1, unit: "pt")
+        }
+        SettingsCard(title: "章节序号") {
+            TitleMenuPicker(title: "数字写法", selection: $style.numbering.numeral, options: TitleNumeral.allCases.map { ($0, $0.name) })
+            if style.numbering.numeral != .original {
+                HStack {
+                    Text("格式")
+                    TextField("第{n}{u}", text: $style.numbering.template)
+                        .multilineTextAlignment(.trailing).autocorrectionDisabled().textInputAutocapitalization(.never)
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(templates, id: \.self) { template in
+                            Button(template) { style.numbering.template = template }
+                                .font(.caption)
+                                .padding(.horizontal, 10).padding(.vertical, 5)
+                                .background(Color.primary.opacity(0.07), in: Capsule())
+                                .buttonStyle(.plain)
+                        }
+                    }
+                }
+                Text("{n} 是数字，{u} 是原来的单位（章、回、节…）。例：第{n}{u} → 第十二章，Chapter {n} → Chapter 12")
+                    .font(.caption).foregroundStyle(.secondary).cardFootnote()
+                if style.numbering.numeral == .arabic {
+                    TitleSlider(title: "补零到几位", value: Binding(get: { Double(style.numbering.padDigits) }, set: { style.numbering.padDigits = Int($0) }),
+                                range: 0...4, step: 1)
+                }
+            }
+            Toggle("序章、楔子、番外当作序号显示", isOn: $style.numbering.specialAsNumber)
+        }
+        SettingsCard(title: "卷名（第一卷 风起 第三章 …）") {
+            TitleMenuPicker(title: "卷名显示", selection: $style.volume.mode, options: TitleVolume.Mode.allCases.map { ($0, $0.name) })
+            if style.volume.mode != .hide {
+                TitleMenuPicker(title: "卷序号写法", selection: $style.volume.numeral, options: TitleNumeral.allCases.map { ($0, $0.name) })
+                if style.volume.numeral != .original {
+                    HStack {
+                        Text("卷序号格式")
+                        TextField("第{n}{u}", text: $style.volume.template)
+                            .multilineTextAlignment(.trailing).autocorrectionDisabled().textInputAutocapitalization(.never)
+                    }
+                }
+            }
+            Toggle("只有卷名的标题独占一页（卷首页）", isOn: $style.volume.fullPage)
+        }
+        SettingsCard(title: "副标题") {
+            TitleMenuPicker(title: "副标题来源", selection: $style.cleanup.subtitle, options: TitleSubtitleMode.allCases.map { ($0, $0.name) })
+            Text("拆分章名：「章名——副题」「章名：副题」拆成两行；正文首行题记：TXT 正文第一行是以破折号或引号开头的短句时，移到标题里当副标题。")
+                .font(.caption).foregroundStyle(.secondary).cardFootnote()
+        }
+    }
+}
+
+// MARK: - 页签：文字
+
+struct TitleTextTab: View {
+    @Binding var style: ChapterTitleStyle
+    let theme: TitleThemeColors
+    @State private var target = 0
+
+    var body: some View {
+        GlassSegmented(options: [(value: 0, title: "章名"), (value: 1, title: "序号"), (value: 2, title: "卷名"), (value: 3, title: "副标题")],
+                       selection: $target)
+        switch target {
+        case 1: TitleTextStyleEditor(title: "序号", style: $style.numberText, theme: theme)
+        case 2: TitleTextStyleEditor(title: "卷名", style: $style.volume.text, theme: theme)
+        case 3: TitleTextStyleEditor(title: "副标题", style: $style.subtitleText, theme: theme)
+        default: TitleTextStyleEditor(title: "章名", style: $style.nameText, theme: theme)
+        }
+    }
+}
+
+// MARK: - 页签：卡片
+
+struct TitleBoxTab: View {
+    @Binding var style: ChapterTitleStyle
+    let theme: TitleThemeColors
+
+    var body: some View {
+        SettingsCard(title: "卡片") {
+            Toggle("标题卡片（底色、边框、内边距）", isOn: $style.box.enabled)
+            if style.box.enabled {
+                TitleMenuPicker(title: "宽度", selection: $style.box.width, options: TitleBox.Width.allCases.map { ($0, $0.name) })
+                if style.box.width == .percent {
+                    TitleSlider(title: "宽度比例", value: Binding(get: { style.box.widthPercent * 100 }, set: { style.box.widthPercent = $0 / 100 }),
+                                range: 20...100, step: 1, unit: "%")
+                }
+                TitleSlider(title: "圆角", value: $style.box.radius, range: 0...40, step: 1, unit: "pt")
+                Toggle("左侧圆形头像（取头图主体）", isOn: $style.box.avatar)
+            }
+        }
+        if style.box.enabled {
+            SettingsCard(title: "底色") {
+                TitleFillEditor(title: "填充", fill: $style.box.fill, theme: theme, role: .fill)
+            }
+            SettingsCard(title: "内边距") {
+                TitleSlider(title: "上", value: $style.box.paddingTop, range: 0...80, step: 1, unit: "pt")
+                TitleSlider(title: "下", value: $style.box.paddingBottom, range: 0...80, step: 1, unit: "pt")
+                TitleSlider(title: "左", value: $style.box.paddingLeft, range: 0...80, step: 1, unit: "pt")
+                TitleSlider(title: "右", value: $style.box.paddingRight, range: 0...80, step: 1, unit: "pt")
+            }
+            SettingsCard(title: "边框") {
+                TitleSlider(title: "四边", value: Binding(get: { max(style.box.borderTop, style.box.borderRight, style.box.borderBottom, style.box.borderLeft) },
+                                                       set: { value in
+                                                           style.box.borderTop = value; style.box.borderRight = value
+                                                           style.box.borderBottom = value; style.box.borderLeft = value
+                                                       }), range: 0...8, step: 0.5, digits: 1, unit: "pt")
+                TitleSlider(title: "上边", value: $style.box.borderTop, range: 0...12, step: 0.5, digits: 1, unit: "pt")
+                TitleSlider(title: "右边", value: $style.box.borderRight, range: 0...12, step: 0.5, digits: 1, unit: "pt")
+                TitleSlider(title: "下边", value: $style.box.borderBottom, range: 0...12, step: 0.5, digits: 1, unit: "pt")
+                TitleSlider(title: "左边", value: $style.box.borderLeft, range: 0...12, step: 0.5, digits: 1, unit: "pt")
+                TitleMenuPicker(title: "线型", selection: $style.box.borderStyle, options: TitleBox.BorderStyle.allCases.map { ($0, $0.name) })
+                TitleColorRow(title: "边框颜色", color: $style.box.borderColor, theme: theme)
+            }
+            SettingsCard(title: "卡片阴影") {
+                Toggle("阴影", isOn: $style.box.shadow.enabled)
+                if style.box.shadow.enabled {
+                    TitleColorRow(title: "阴影颜色", color: $style.box.shadow.color, theme: theme)
+                    TitleSlider(title: "横向", value: $style.box.shadow.x, range: -12...12, step: 0.5, digits: 1, unit: "pt")
+                    TitleSlider(title: "纵向", value: $style.box.shadow.y, range: -12...12, step: 0.5, digits: 1, unit: "pt")
+                    TitleSlider(title: "模糊", value: $style.box.shadow.blur, range: 0...30, step: 0.5, digits: 1, unit: "pt")
+                    Text("模糊为 0 就是硬朗的错位投影").font(.caption).foregroundStyle(.secondary).cardFootnote()
+                }
+            }
+            SettingsCard(title: "纹理图（支持九宫格）") {
+                Toggle("卡片纹理图", isOn: $style.box.texture.enabled)
+                if style.box.texture.enabled {
+                    TitleImageEditor(image: $style.box.texture, theme: theme)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 页签：装饰
+
+struct TitleDecorTab: View {
+    @Binding var style: ChapterTitleStyle
+    let theme: TitleThemeColors
+
+    var body: some View {
+        SettingsCard(title: "分隔花饰") {
+            TitleMenuPicker(title: "样式", selection: $style.ornament.kind, options: TitleOrnament.Kind.allCases.map { ($0, $0.name) })
+            if style.ornament.kind != .none {
+                TitleMenuPicker(title: "位置", selection: $style.ornament.position, options: TitleOrnament.Position.allCases.map { ($0, $0.name) })
+                if style.ornament.kind == .custom {
+                    HStack {
+                        Text("符号")
+                        TextField("❖", text: $style.ornament.customText).multilineTextAlignment(.trailing)
+                    }
+                }
+                TitleSlider(title: "长度", value: Binding(get: { style.ornament.width * 100 }, set: { style.ornament.width = $0 / 100 }),
+                            range: 5...100, step: 1, unit: "%")
+                TitleSlider(title: "线粗", value: $style.ornament.thickness, range: 0.3...6, step: 0.1, digits: 1, unit: "pt")
+                TitleSlider(title: "符号大小", value: $style.ornament.size, range: 6...40, step: 1, unit: "pt")
+                TitleSlider(title: "与文字距离", value: $style.ornament.spacing, range: 0...40, step: 1, unit: "pt")
+                TitleColorRow(title: "颜色", color: $style.ornament.color, theme: theme)
+            }
+        }
+        SettingsCard(title: "角花") {
+            TitleMenuPicker(title: "样式", selection: $style.corners.kind, options: TitleCorners.Kind.allCases.map { ($0, $0.name) })
+            if style.corners.kind != .none {
+                TitleSlider(title: "大小", value: $style.corners.size, range: 4...40, step: 1, unit: "pt")
+                TitleSlider(title: "线粗", value: $style.corners.thickness, range: 0.3...5, step: 0.1, digits: 1, unit: "pt")
+                TitleSlider(title: "内缩", value: $style.corners.inset, range: -6...30, step: 1, unit: "pt")
+                TitleColorRow(title: "颜色", color: $style.corners.color, theme: theme)
+                Text("有卡片时画在卡片四角，没有卡片时画在文字四周").font(.caption).foregroundStyle(.secondary).cardFootnote()
+            }
+        }
+        SettingsCard(title: "水印大字") {
+            Toggle("在标题后面衬一个淡色大字", isOn: $style.watermark.enabled)
+            if style.watermark.enabled {
+                TitleMenuPicker(title: "内容", selection: $style.watermark.source, options: TitleWatermark.Source.allCases.map { ($0, $0.name) })
+                if style.watermark.source == .custom {
+                    HStack {
+                        Text("文字")
+                        TextField("章", text: $style.watermark.customText).multilineTextAlignment(.trailing)
+                    }
+                }
+                TitleFontRow(title: "字体", font: $style.watermark.font)
+                TitleSlider(title: "大小", value: $style.watermark.size, range: 1...12, step: 0.1, digits: 1, unit: "×")
+                TitleColorRow(title: "颜色", color: $style.watermark.color, theme: theme)
+                GlassSegmented(options: TitleAlign.allCases.map { (value: $0, title: $0.name) }, selection: $style.watermark.align)
+                TitleSlider(title: "横向偏移", value: $style.watermark.offsetX, range: -120...120, step: 1, unit: "pt")
+                TitleSlider(title: "纵向偏移", value: $style.watermark.offsetY, range: -80...80, step: 1, unit: "pt")
+                Toggle("斜体", isOn: $style.watermark.italic)
+            }
+        }
+    }
+}
+
+// MARK: - 页签：头图
+
+struct TitleHeaderTab: View {
+    @Binding var style: ChapterTitleStyle
+    let theme: TitleThemeColors
+
+    var body: some View {
+        SettingsCard(title: "头图") {
+            Toggle("章首头图", isOn: $style.header.image.enabled)
+            if style.header.image.enabled {
+                TitleImageEditor(image: $style.header.image, theme: theme)
+            }
+        }
+        if style.header.image.enabled {
+            SettingsCard(title: "大小与位置") {
+                TitleSlider(title: "宽高比", value: $style.header.aspect, range: 0.8...5, step: 0.05, digits: 2, unit: ": 1")
+                TitleSlider(title: "最高占页面", value: Binding(get: { style.header.maxHeight * 100 }, set: { style.header.maxHeight = $0 / 100 }),
+                            range: 10...80, step: 1, unit: "%")
+                Toggle("出血（铺满屏幕宽，顶到屏幕上边）", isOn: $style.header.bleed)
+                if !style.header.bleed {
+                    TitleSlider(title: "宽度", value: Binding(get: { style.header.widthPercent * 100 }, set: { style.header.widthPercent = $0 / 100 }),
+                                range: 20...100, step: 1, unit: "%")
+                    TitleSlider(title: "圆角", value: $style.header.radius, range: 0...40, step: 1, unit: "pt")
+                }
+                TitleMenuPicker(title: "边缘", selection: $style.header.fade, options: TitleHeader.Fade.allCases.map { ($0, $0.name) })
+                TitleMenuPicker(title: "与标题的关系", selection: $style.header.placement, options: TitleHeader.Placement.allCases.map { ($0, $0.name) })
+                if style.header.placement == .overlap {
+                    TitleSlider(title: "压图深度", value: $style.header.overlap, range: 0...120, step: 1, unit: "pt")
+                }
+                if style.header.placement == .above {
+                    TitleSlider(title: "与标题间距", value: $style.header.gap, range: 0...60, step: 1, unit: "pt")
+                }
+                Toggle("EPUB 章首已有插图时不加头图", isOn: $style.header.skipWhenChapterHasImage)
+            }
+        }
+    }
+}
+
+// MARK: - 页签：版式
+
+struct TitleLayoutTab: View {
+    @Binding var style: ChapterTitleStyle
+    let theme: TitleThemeColors
+
+    var body: some View {
+        SettingsCard(title: "位置与留白") {
+            TitleSlider(title: "上方留白", value: $style.layout.topMargin, range: 0...200, step: 2, unit: "pt")
+            TitleSlider(title: "与正文距离", value: $style.layout.bottomSpacing, range: 0...120, step: 2, unit: "pt")
+            TitleSlider(title: "标题区高度", value: $style.layout.minHeight, range: 0...500, step: 5, unit: "pt")
+            if style.layout.minHeight > 0 {
+                GlassSegmented(options: TitleVAlign.allCases.map { (value: $0, title: $0.name) }, selection: $style.layout.verticalAlign)
+            }
+            TitleSlider(title: "左右缩进", value: $style.layout.sideInset, range: 0...80, step: 1, unit: "pt")
+            Toggle("每章标题独占一页（扉页）", isOn: $style.layout.fullPage)
+            Text("标题区高度为 0 时按内容自动；独占一页时标题在整页上下居中，正文从下一页开始。每章本来就从新的一页开始。")
+                .font(.caption).foregroundStyle(.secondary).cardFootnote()
+        }
+        SettingsCard(title: "首字下沉") {
+            Toggle("正文第一段首字下沉", isOn: $style.dropCap.enabled)
+            if style.dropCap.enabled {
+                TitleSlider(title: "下沉行数", value: Binding(get: { Double(style.dropCap.lines) }, set: { style.dropCap.lines = Int($0) }),
+                            range: 2...4, step: 1)
+                TitleFontRow(title: "字体", font: $style.dropCap.font, allowFollowName: true)
+                TitleSlider(title: "字重", value: Binding(get: { Double(style.dropCap.weight) }, set: { style.dropCap.weight = Int($0) }),
+                            range: 100...900, step: 100)
+                TitleMenuPicker(title: "样式", selection: $style.dropCap.style, options: TitleDropCap.Style.allCases.map { ($0, $0.name) })
+                TitleColorRow(title: "颜色", color: $style.dropCap.color, theme: theme)
+                if style.dropCap.style == .filled {
+                    TitleColorRow(title: "色块颜色", color: $style.dropCap.boxColor, theme: theme, role: .fill)
+                }
+                Text("横排时生效（TXT 和 EPUB 都支持）；段首是引号时连同后面一个字一起下沉。").font(.caption).foregroundStyle(.secondary).cardFootnote()
+            }
+        }
+        SettingsCard(title: "深色适配") {
+            Toggle("深色主题下自动调整自定义颜色", isOn: $style.autoDark)
+            Text("开启后：没有单独设夜间色的自定义颜色，在深色主题里文字和背景太接近时自动翻转明暗，浅色卡片自动压暗；头图按「夜间压暗」变暗。跟随主题的颜色总是自动适配。")
+                .font(.caption).foregroundStyle(.secondary).cardFootnote()
+        }
+    }
+}
+
+// MARK: - 页签：清洗
+
+struct TitleCleanupTab: View {
+    @Binding var style: ChapterTitleStyle
+    let conversion: ChineseConversion
+    @State private var test = "第一卷 风起 第105章 长风破浪——直挂云帆【求月票】"
+
+    private var parsed: TitleDisplayParts {
+        TitleDisplayParts.make(title: test, subtitle: nil, style: style, readerConversion: conversion)
+    }
+
+    private func regexValid(_ pattern: String) -> Bool {
+        pattern.isEmpty || (try? NSRegularExpression(pattern: pattern)) != nil
+    }
+
+    var body: some View {
+        SettingsCard(title: "试一试") {
+            TextField("输入一个章节标题", text: $test)
+            resultRow("类型", kindName(parsed.kind))
+            resultRow("卷名", parsed.volume ?? "—")
+            resultRow("序号", parsed.number ?? "—")
+            resultRow("章名", parsed.name.isEmpty ? "—" : parsed.name)
+            resultRow("副标题", parsed.subtitle ?? "—")
+        }
+        SettingsCard(title: "去掉杂字") {
+            Toggle("去掉末尾括号里的求票、加更说明", isOn: $style.cleanup.removeNotes)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("要删掉的词（空格分隔）")
+                TextField("求月票 加更", text: $style.cleanup.junkWords, axis: .vertical)
+                    .font(.footnote).lineLimit(2...4)
+            }
+            Toggle("合并多余空格", isOn: $style.cleanup.collapseSpaces)
+            Toggle("去掉末尾的逗号、句号、顿号", isOn: $style.cleanup.trimPunctuation)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("自定义删除（正则）")
+                TextField("例：\\(\\d+/\\d+\\)", text: $style.cleanup.removeRegex)
+                    .font(.system(.footnote, design: .monospaced)).autocorrectionDisabled().textInputAutocapitalization(.never)
+                if !regexValid(style.cleanup.removeRegex) { Text("正则写法有误，暂不生效").font(.caption).foregroundStyle(.red) }
+            }
+        }
+        SettingsCard(title: "识别与改写") {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("自定义拆分（正则，留空用内置识别）")
+                TextField("^(第.+?章)\\s*(.*)$", text: $style.cleanup.splitRegex)
+                    .font(.system(.footnote, design: .monospaced)).autocorrectionDisabled().textInputAutocapitalization(.never)
+                if !regexValid(style.cleanup.splitRegex) { Text("正则写法有误，暂不生效").font(.caption).foregroundStyle(.red) }
+                Text("第一个括号是序号，第二个是章名").font(.caption).foregroundStyle(.secondary)
+            }
+            GlassSegmented(options: [(value: 0, title: "繁简跟随阅读"), (value: 1, title: "转简体"), (value: 2, title: "转繁体")],
+                           selection: $style.cleanup.conversion)
+            HStack {
+                Text("章名前缀")
+                TextField("如「", text: $style.cleanup.namePrefix).multilineTextAlignment(.trailing)
+            }
+            HStack {
+                Text("章名后缀")
+                TextField("如」", text: $style.cleanup.nameSuffix).multilineTextAlignment(.trailing)
+            }
+        }
+    }
+
+    private func kindName(_ kind: ParsedTitle.Kind) -> String {
+        switch kind {
+        case .chapter: return "章节"
+        case .volume: return "卷首"
+        case .special: return "特殊章节"
+        case .plain: return "无序号"
+        }
+    }
+
+    private func resultRow(_ title: String, _ value: String) -> some View {
+        HStack(alignment: .top) {
+            Text(title).foregroundStyle(.secondary)
+            Spacer()
+            Text(value).multilineTextAlignment(.trailing)
+        }
+        .font(.subheadline)
+    }
+}

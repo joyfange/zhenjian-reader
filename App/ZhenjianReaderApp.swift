@@ -9,8 +9,8 @@ struct ZhenjianReaderApp: App {
     init() {
         FontStore.registerAll()
         AppLock.shared.start()
-        // 标题样式库：启动时载入并应用到阅读排版
-        _ = TitleStyleLibrary.shared
+        // 标题样式库：启动时载入（第一次会从旧版标题样式迁移），并重新激活下载过的标题字体
+        _ = ChapterTitleLibrary.shared
     }
 
     var body: some Scene {

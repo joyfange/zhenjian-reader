@@ -235,6 +235,17 @@ final class ReaderViewModel: ObservableObject {
 
     var currentChapterTitle: String { chapters[position.chapter].title }
 
+    /// 当前章开头几段正文（标题样式预览用真实内容）
+    var currentChapterSample: String {
+        guard isConfigured, chapters.indices.contains(position.chapter) else { return "" }
+        let title = chapters[position.chapter].title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let paragraphs = layout(for: position.chapter).text.string
+            .components(separatedBy: CharacterSet(charactersIn: "\n\u{2029}"))
+            .map { $0.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{3000}\u{FFFC}"))) }
+            .filter { !$0.isEmpty && $0 != title && !title.contains($0) }
+        return paragraphs.prefix(4).map { String($0.prefix(220)) }.joined(separator: "\n")
+    }
+
     /// 尺寸或排版参数变化时重新分页，并保持当前阅读位置
     func configure(geometry newGeometry: PageGeometry, style requestedStyle: LayoutStyle) {
         guard newGeometry.size.width > 0, newGeometry.size.height > 0 else { return }
@@ -280,10 +291,10 @@ final class ReaderViewModel: ObservableObject {
                                                                 bleedWidth: geometry.size.width)
                 var base: NSAttributedString = converted.text
                 anchors = converted.anchors
-                // 组合标题样式：把章首的 h1–h3 换成标题样式排出的标题（和 TXT 一样）；在替换净化之前做，位置才准
+                // 章节标题样式：把章首的 h1–h3 换成标题样式排出的标题（和 TXT 一样）；在替换净化之前做，位置才准
                 if let range = converted.titleRange,
-                   let result = ReaderTitleRenderer.replaceHeading(in: base, range: range, chapterTitle: chapter.title, style: style,
-                                                                     maxWidth: geometry.textFrame.width, chapterIndex: index) {
+                   let result = ChapterTitleTypesetter.replaceHeading(in: base, range: range, chapterTitle: chapter.title,
+                                                                      layout: style, geometry: geometry, chapterIndex: index) {
                     base = result.text
                     anchors = anchors.mapValues { $0 >= NSMaxRange(range) ? $0 + result.delta : min($0, range.location) }
                 }
@@ -317,7 +328,7 @@ final class ReaderViewModel: ObservableObject {
                 raw = processor.content(Self.dropLeadingTitle(raw, title: rawChapters[index].title))
             }
             text = ChapterTypesetter.make(title: chapter.title, raw: raw, style: style, width: geometry.textFrame.width,
-                                          chapterIndex: index)
+                                          chapterIndex: index, geometry: geometry)
         }
         let framesetter = CTFramesetterCreateWithAttributedString(text as CFAttributedString)
         let pages = Paginator.paginate(framesetter, length: text.length, size: geometry.textFrame.size, vertical: style.vertical)

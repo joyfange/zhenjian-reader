@@ -275,7 +275,7 @@ struct AcknowledgementsView: View {
 struct ReadingSettingsHub: View {
     @ObservedObject var settings: ReaderSettings
     @Environment(\.colorScheme) private var colorScheme
-    @ObservedObject private var titleStore = TitleStyleLibrary.shared
+    @ObservedObject private var titleStore = ChapterTitleLibrary.shared
     @ObservedObject private var tapZones = TapZoneStore.shared
     @AppStorage(ReaderOrientation.key) private var orientationRaw = 0
     @State private var confirmsReset = false
@@ -291,8 +291,8 @@ struct ReadingSettingsHub: View {
                 row("字体管理", "导入、删除自己的字体", icon: "character.textbox") {
                     FontManagerView(settings: settings)
                 }
-                row("标题样式", TitleStyleLibrary.shared.selected?.displayName ?? "不使用", icon: "textformat") {
-                    TitleStyleListPage(settings: settings, systemDark: dark)
+                row("标题样式", titleStore.summary(), icon: "textformat") {
+                    ChapterTitleHomePage(settings: settings, systemDark: dark)
                 }
                 row("背景与配色", "阅读背景、文字颜色、浅色和深色主题", icon: "circle.lefthalf.filled") {
                     ReaderSettingsSheet(settings: settings, isEPUB: true, systemDark: dark, focus: .readerTheme, embedded: true)

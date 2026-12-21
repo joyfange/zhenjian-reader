@@ -1,0 +1,595 @@
+import SwiftUI
+import UIKit
+import CoreText
+import UniformTypeIdentifiers
+
+// MARK: - 实时预览：用阅读页同一套排版（ChapterTypesetter + CoreTextPageView）画出一页的开头
+
+struct TitlePagePreview: UIViewRepresentable {
+    let style: ChapterTitleStyle?
+    let layout: LayoutStyle
+    let title: String
+    let body: String
+    var margin: CGFloat = 24
+
+    func makeUIView(context: Context) -> TitlePreviewCanvas { TitlePreviewCanvas() }
+
+    func updateUIView(_ view: TitlePreviewCanvas, context: Context) {
+        view.update(style: style, layout: layout, title: title, body: body, margin: margin)
+    }
+}
+
+final class TitlePreviewCanvas: UIView {
+    private let backgroundView = UIImageView()
+    private let pageView = CoreTextPageView(frame: .zero)
+    private var bleedViews: [UIImageView] = []
+    private var style: ChapterTitleStyle?
+    private var layoutStyle = LayoutStyle.default
+    private var title = ""
+    private var bodyText = ""
+    private var margin: CGFloat = 24
+    private var rendered: (ChapterTitleStyle?, LayoutStyle, String, String, CGFloat, CGSize)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+        backgroundView.contentMode = .scaleAspectFill
+        backgroundView.clipsToBounds = true
+        addSubview(backgroundView)
+        addSubview(pageView)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func update(style: ChapterTitleStyle?, layout: LayoutStyle, title: String, body: String, margin: CGFloat) {
+        self.style = style
+        layoutStyle = layout
+        self.title = title
+        bodyText = body
+        self.margin = margin
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.width > 40, bounds.height > 40 else { return }
+        if let rendered, rendered.0 == style, rendered.1 == layoutStyle, rendered.2 == title, rendered.3 == bodyText,
+           rendered.4 == margin, rendered.5 == bounds.size { return }
+        rendered = (style, layoutStyle, title, bodyText, margin, bounds.size)
+        render()
+    }
+
+    private func render() {
+        var layout = layoutStyle
+        layout.chapterTitle = style
+        layout.vertical = false
+        backgroundColor = layout.palette.backgroundColor
+        backgroundView.frame = bounds
+        if let path = layout.palette.backgroundImagePath, let image = ReaderImageCache.image(at: path) {
+            backgroundView.image = image
+            backgroundView.isHidden = false
+        } else {
+            backgroundView.image = nil
+            backgroundView.isHidden = true
+        }
+        let geometry = PageGeometry(size: bounds.size, insets: .zero, margin: margin, verticalMargin: 8,
+                                    showHeader: false, showFooter: false)
+        let frame = geometry.textFrame
+        let text = ChapterTypesetter.make(title: title, raw: bodyText, style: layout, width: frame.width, chapterIndex: 11,
+                                          geometry: geometry)
+        let framesetter = CTFramesetterCreateWithAttributedString(text as CFAttributedString)
+        let pages = Paginator.paginate(framesetter, length: text.length, size: frame.size)
+        pageView.frame = frame
+        pageView.framesetter = framesetter
+        pageView.range = pages.first ?? NSRange(location: 0, length: 0)
+        pageView.highlights = []
+        pageView.vertical = false
+        pageView.setNeedsDisplay()
+        bleedViews.forEach { $0.removeFromSuperview() }
+        bleedViews = []
+        for item in pageView.bleedImages() {
+            guard let image = ReaderImageCache.image(at: item.path) else { continue }
+            let atTop = item.rect.minY < 2
+            let top = atTop ? 0 : frame.minY + item.rect.minY
+            let bottom = frame.minY + item.rect.maxY
+            let imageView = UIImageView(image: image)
+            imageView.contentMode = .scaleAspectFill
+            imageView.clipsToBounds = true
+            imageView.frame = CGRect(x: 0, y: top, width: bounds.width, height: max(bottom - top, 1))
+            insertSubview(imageView, belowSubview: pageView)
+            bleedViews.append(imageView)
+        }
+    }
+}
+
+// MARK: - 样式缩略图
+
+enum TitleThumbnailCache {
+    static let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 80
+        return cache
+    }()
+}
+
+struct TitleThumbnail: View {
+    let style: ChapterTitleStyle
+    let layout: LayoutStyle
+    var title = "第十二章 灯塔来信"
+    @State private var image: UIImage?
+
+    private var key: String {
+        let data = (try? JSONEncoder().encode(style)) ?? Data()
+        return "\(data.hashValue)|\(layout.palette.hashValue)|\(layout.fontSize)|\(title)"
+    }
+
+    var body: some View {
+        ZStack {
+            Color(uiColor: layout.palette.backgroundColor)
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+            } else {
+                ProgressView()
+            }
+        }
+        .task(id: key) {
+            if let cached = TitleThumbnailCache.cache.object(forKey: key as NSString) {
+                image = cached
+                return
+            }
+            var copy = layout
+            copy.fontSize = 17
+            let made = ChapterTitleRenderer.previewImage(style: style, title: title, layout: copy, width: 300)
+            if let made { TitleThumbnailCache.cache.setObject(made, forKey: key as NSString) }
+            image = made
+        }
+    }
+}
+
+// MARK: - 标题样式首页：预览、当前选择、样式库
+
+/// 打开编辑器的请求
+struct TitleEditRequest: Identifiable, Hashable {
+    let id = UUID()
+    var style: ChapterTitleStyle
+    var isNew: Bool
+}
+
+struct ChapterTitleHomePage: View {
+    @ObservedObject var settings: ReaderSettings
+    let systemDark: Bool
+    var sampleTitle: String? = nil
+    var sampleBody: String? = nil
+    /// 从阅读页进来时是当前书
+    var bookID: String? = nil
+    var isRichBook = true
+
+    @ObservedObject private var library = ChapterTitleLibrary.shared
+    @State private var applyToBook = false
+    @State private var editing: TitleEditRequest?
+    @State private var renaming: ChapterTitleStyle?
+    @State private var renameText = ""
+    @State private var grouping: ChapterTitleStyle?
+    @State private var showsImportCode = false
+    @State private var importingFile = false
+    @State private var showsManage = false
+    @State private var message: String?
+    @State private var deleting: ChapterTitleStyle?
+
+    private var layout: LayoutStyle { settings.layoutStyle(systemDark: systemDark) }
+    private let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+
+    /// 现在这本书（或全局）实际用的样式
+    private var current: ChapterTitleStyle? {
+        if let bookID { return library.effectiveStyle(bookID: bookID, format: isRichBook ? "epub" : "txt") }
+        return library.globalStyle
+    }
+
+    private var currentID: String? {
+        if applyToBook, let bookID { return library.data.bookStyles[bookID] }
+        return library.data.globalID
+    }
+
+    private var previewTitle: String {
+        let title = sampleTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return title.isEmpty ? "第十二章 灯塔来信" : title
+    }
+
+    private var previewBody: String {
+        let body = sampleBody?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return body.isEmpty ? TitleSamples.body : body
+    }
+
+    var body: some View {
+        MinePage(title: "标题样式") {
+            previewCard
+            if bookID != nil { bookSection }
+            globalSection
+            if !library.styles.isEmpty { myStylesSection }
+            presetsSection
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button { editing = TitleEditRequest(style: blankStyle(), isNew: true) } label: {
+                        Label("新建空白样式", systemImage: "plus")
+                    }
+                    if let current {
+                        Button { editing = TitleEditRequest(style: copyOf(current), isNew: true) } label: {
+                            Label("从当前样式新建", systemImage: "plus.square.on.square")
+                        }
+                    }
+                    Divider()
+                    Button { showsImportCode = true } label: { Label("粘贴分享码导入", systemImage: "doc.on.clipboard") }
+                    Button { importingFile = true } label: { Label("从文件导入", systemImage: "square.and.arrow.down") }
+                    Divider()
+                    Button { showsManage = true } label: { Label("管理样式与分组", systemImage: "list.bullet.indent") }
+                } label: { Image(systemName: "plus") }
+            }
+        }
+        .navigationDestination(item: $editing) { request in
+            ChapterTitleEditorPage(original: request.style, isNew: request.isNew, settings: settings, systemDark: systemDark,
+                                   sampleTitle: sampleTitle, sampleBody: sampleBody,
+                                   applyBookID: applyToBook ? bookID : nil)
+        }
+        .navigationDestination(isPresented: $showsManage) { ChapterTitleManagePage() }
+        .sheet(isPresented: $showsImportCode) {
+            TitleImportCodeSheet { count in message = count > 0 ? "已导入 \(count) 个标题样式" : "没有识别到标题样式" }
+        }
+        .fileImporter(isPresented: $importingFile, allowedContentTypes: [.data, .json, .plainText]) { result in
+            guard case .success(let url) = result else { return }
+            let count = library.importFile(url).count
+            message = count > 0 ? "已导入 \(count) 个标题样式" : "这个文件里没有标题样式"
+        }
+        .alert("重命名", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("样式名称", text: $renameText)
+            Button("确定") { if let renaming { library.rename(renaming.id, to: renameText) } }
+            Button("取消", role: .cancel) {}
+        }
+        .confirmationDialog("移动到分组", isPresented: Binding(get: { grouping != nil }, set: { if !$0 { grouping = nil } }),
+                            titleVisibility: .visible) {
+            Button("不分组") { if let grouping { library.setGroup([grouping.id], group: "") } }
+            ForEach(library.groups, id: \.self) { group in
+                Button(group) { if let grouping { library.setGroup([grouping.id], group: group) } }
+            }
+        }
+        .confirmationDialog("删除这个标题样式？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                            titleVisibility: .visible) {
+            Button("删除", role: .destructive) { if let deleting { library.delete([deleting.id]) } }
+        }
+        .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: { Text(message ?? "") }
+        .onAppear {
+            if let bookID, library.data.bookStyles[bookID] != nil { applyToBook = true }
+        }
+    }
+
+    // MARK: 预览
+
+    private var previewCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TitlePagePreview(style: current, layout: layout, title: previewTitle, body: previewBody,
+                             margin: CGFloat(settings.margin))
+                .frame(height: 250)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.primary.opacity(0.08)))
+            HStack {
+                Text(current.map { "正在使用：\($0.name)" } ?? "未使用标题样式（按阅读设置里的简单标题显示）")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if let current {
+                    Button("编辑") { editing = TitleEditRequest(style: current.isPreset ? copyOf(current) : current, isNew: current.isPreset) }
+                        .font(.footnote.weight(.semibold))
+                }
+            }
+            .padding(.horizontal, 6)
+        }
+    }
+
+    // MARK: 本书 / 全局
+
+    private var bookSection: some View {
+        SettingsCard(title: "本书") {
+            GlassSegmented(options: [(value: false, title: "应用到全局"), (value: true, title: "仅本书")], selection: $applyToBook)
+            if let bookID {
+                HStack {
+                    Text("本书")
+                    Spacer()
+                    Text(bookStatus(bookID)).foregroundStyle(.secondary)
+                }
+                if library.data.bookStyles[bookID] != nil {
+                    Button("本书跟随全局设置") {
+                        library.selectForBook(bookID, nil)
+                        applyToBook = false
+                    }
+                }
+                Text(applyToBook ? "现在点选样式只改本书" : "现在点选样式改全局（所有没有单独设置的书）")
+                    .font(.caption).foregroundStyle(.secondary).cardFootnote()
+            }
+        }
+    }
+
+    private func bookStatus(_ bookID: String) -> String {
+        guard let id = library.data.bookStyles[bookID] else { return "跟随全局" }
+        return id.isEmpty ? "不使用" : (library.style(id)?.name ?? "不使用")
+    }
+
+    private var globalSection: some View {
+        SettingsCard(title: "全局") {
+            Button {
+                apply(nil)
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("不使用标题样式")
+                        Text("按阅读设置里的字号、加粗、居中显示章名").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    RadioMark(selected: (applyToBook ? currentID == "" : currentID == nil))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("全局样式用于")
+                GlassSegmented(options: [(value: 0, title: "全部书"), (value: 1, title: "EPUB 等精排"), (value: 2, title: "TXT 等纯文本")],
+                               selection: Binding(get: { library.data.scope }, set: { library.setScope($0) }))
+            }
+            Text("精排书保留书里自带的标题时，选「TXT 等纯文本」。单独设置过的书不受影响。")
+                .font(.caption).foregroundStyle(.secondary).cardFootnote()
+        }
+    }
+
+    // MARK: 样式库
+
+    private var groupNames: [String] {
+        var names = [""]
+        names += library.groups
+        for style in library.styles where !style.group.isEmpty && !names.contains(style.group) { names.append(style.group) }
+        return names
+    }
+
+    private var myStylesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(groupNames, id: \.self) { group in
+                let items = library.styles.filter { $0.group == group }
+                if !items.isEmpty {
+                    Text(group.isEmpty ? "我的样式" : group)
+                        .font(.footnote.weight(.semibold)).foregroundStyle(.secondary).padding(.leading, 6)
+                    LazyVGrid(columns: columns, spacing: 10) {
+                        ForEach(items) { style in card(style, mine: true) }
+                    }
+                }
+            }
+        }
+    }
+
+    private var presetsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("内置样式").font(.footnote.weight(.semibold)).foregroundStyle(.secondary).padding(.leading, 6)
+            LazyVGrid(columns: columns, spacing: 10) {
+                ForEach(library.presets) { style in card(style, mine: false) }
+            }
+            Text("长按样式可以复制、编辑、分享。内置样式编辑时会自动存成「我的样式」。")
+                .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 6)
+        }
+    }
+
+    private func card(_ style: ChapterTitleStyle, mine: Bool) -> some View {
+        let selected = currentID == style.id
+        return Button {
+            apply(style.id)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                TitleThumbnail(style: style, layout: layout)
+                    .frame(height: 104)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                HStack(spacing: 4) {
+                    Text(style.name).font(.subheadline.weight(.medium)).lineLimit(1)
+                    Spacer(minLength: 2)
+                    if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(.tint) }
+                }
+                if !style.summary.isEmpty {
+                    Text(style.summary).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .glassPanel(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 2))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button { apply(style.id) } label: { Label(applyToBook ? "仅本书使用" : "设为全局样式", systemImage: "checkmark") }
+            if mine {
+                Button { editing = TitleEditRequest(style: style, isNew: false) } label: { Label("编辑", systemImage: "slider.horizontal.3") }
+                Button { library.duplicate(style.id) } label: { Label("复制一份", systemImage: "plus.square.on.square") }
+                Button {
+                    renameText = style.name
+                    renaming = style
+                } label: { Label("重命名", systemImage: "pencil") }
+                Button { grouping = style } label: { Label("移动到分组", systemImage: "folder") }
+            } else {
+                Button { editing = TitleEditRequest(style: copyOf(style), isNew: true) } label: {
+                    Label("以此新建并编辑", systemImage: "slider.horizontal.3")
+                }
+                Button { library.duplicate(style.id) } label: { Label("复制为我的样式", systemImage: "plus.square.on.square") }
+            }
+            Button {
+                if let code = library.shareCode([style.id]) {
+                    UIPasteboard.general.string = code
+                    message = "分享码已复制。对方在「标题样式 › ＋ › 粘贴分享码导入」即可使用"
+                }
+            } label: { Label("复制分享码", systemImage: "doc.on.doc") }
+            Button {
+                if let url = library.exportFile([style.id]) { ShareSheet.present(url) }
+            } label: { Label("导出文件", systemImage: "square.and.arrow.up") }
+            if mine {
+                Divider()
+                Button(role: .destructive) { deleting = style } label: { Label("删除", systemImage: "trash") }
+            }
+        }
+    }
+
+    private func apply(_ id: String?) {
+        if applyToBook, let bookID {
+            library.selectForBook(bookID, id ?? "")
+        } else {
+            library.selectGlobal(id)
+        }
+    }
+
+    private func copyOf(_ style: ChapterTitleStyle) -> ChapterTitleStyle {
+        var copy = style
+        copy.id = UUID().uuidString
+        copy.name = library.uniqueName(style.isPreset ? style.name : style.name + " 副本")
+        return copy
+    }
+
+    private func blankStyle() -> ChapterTitleStyle {
+        var style = ChapterTitleStyle()
+        style.name = library.uniqueName("我的标题样式")
+        return style
+    }
+}
+
+// MARK: - 示例文字
+
+enum TitleSamples {
+    static let body = """
+    　　海风从码头那头吹过来，带着一点铁锈和盐的味道。她把信封按在膝上，第三次读那一行字：「灯还亮着，等你回来。」
+    　　灯塔在岬角最远的地方，白天看不出什么，一到黄昏便一圈一圈地扫过海面，像一个不肯睡去的人，执意要把夜色擦亮。
+    　　她想起小时候，父亲总说，灯塔不是给岸上的人看的，是给还在海上的人看的。
+    """
+
+    static let titles: [(String, String)] = [
+        ("第十二章 灯塔来信", "普通章节"),
+        ("第一卷 风起青萍", "卷首（只有卷名）"),
+        ("第一卷 风起 第三章 夜航", "卷名 + 章名"),
+        ("楔子 旧梦", "特殊章节"),
+        ("Chapter 7 The Lighthouse", "英文"),
+        ("第105章 长风破浪会有时——直挂云帆济沧海【求月票】", "长标题 + 杂字"),
+        ("灯塔来信", "没有序号"),
+    ]
+}
+
+// MARK: - 粘贴分享码导入
+
+struct TitleImportCodeSheet: View {
+    let onDone: (Int) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("粘贴别人分享的标题样式分享码（以 ZJTITLE: 开头），也可以粘贴导出的 JSON。")
+                    .font(.footnote).foregroundStyle(.secondary)
+                TextEditor(text: $text)
+                    .font(.system(.footnote, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .padding(8)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+                Button {
+                    text = UIPasteboard.general.string ?? ""
+                } label: { Label("从剪贴板粘贴", systemImage: "doc.on.clipboard") }
+            }
+            .padding(16)
+            .navigationTitle("导入分享码")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("导入") {
+                        let count = ChapterTitleLibrary.shared.importCode(text).count
+                        dismiss()
+                        onDone(count)
+                    }
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+// MARK: - 管理：排序、删除、分组
+
+struct ChapterTitleManagePage: View {
+    @ObservedObject private var library = ChapterTitleLibrary.shared
+    @State private var newGroup = ""
+    @State private var addingGroup = false
+    @State private var renamingGroup: String?
+    @State private var groupText = ""
+
+    var body: some View {
+        List {
+            Section {
+                if library.styles.isEmpty {
+                    Text("还没有自己的样式。长按内置样式选「复制为我的样式」，或点 ＋ 新建。").foregroundStyle(.secondary)
+                }
+                ForEach(library.styles) { style in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(style.name)
+                            if !style.group.isEmpty { Text(style.group).font(.caption).foregroundStyle(.secondary) }
+                        }
+                        Spacer()
+                        Menu {
+                            Button("不分组") { library.setGroup([style.id], group: "") }
+                            ForEach(library.groups, id: \.self) { group in
+                                Button(group) { library.setGroup([style.id], group: group) }
+                            }
+                        } label: { Image(systemName: "folder") }
+                    }
+                }
+                .onMove { library.move(from: $0, to: $1) }
+                .onDelete { offsets in library.delete(Set(offsets.map { library.styles[$0].id })) }
+            } header: { Text("我的样式（拖动排序，左滑删除）") }
+            Section {
+                ForEach(library.groups, id: \.self) { group in
+                    Button {
+                        groupText = group
+                        renamingGroup = group
+                    } label: {
+                        HStack {
+                            Text(group).foregroundStyle(.primary)
+                            Spacer()
+                            Text("\(library.styles.filter { $0.group == group }.count) 个").foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .onMove { library.moveGroups(from: $0, to: $1) }
+                .onDelete { offsets in offsets.map { library.groups[$0] }.forEach { library.deleteGroup($0) } }
+                Button { addingGroup = true } label: { Label("新建分组", systemImage: "folder.badge.plus") }
+            } header: { Text("分组（点按重命名）") }
+        }
+        .scrollContentBackground(.hidden)
+        .themePage(.settings)
+        .navigationTitle("管理标题样式")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { EditButton() }
+        .alert("新建分组", isPresented: $addingGroup) {
+            TextField("分组名称", text: $newGroup)
+            Button("确定") {
+                library.addGroup(newGroup)
+                newGroup = ""
+            }
+            Button("取消", role: .cancel) { newGroup = "" }
+        }
+        .alert("重命名分组", isPresented: Binding(get: { renamingGroup != nil }, set: { if !$0 { renamingGroup = nil } })) {
+            TextField("分组名称", text: $groupText)
+            Button("确定") { if let renamingGroup { library.renameGroup(renamingGroup, to: groupText) } }
+            Button("取消", role: .cancel) {}
+        }
+    }
+}
