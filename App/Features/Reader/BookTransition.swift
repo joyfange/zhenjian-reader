@@ -174,8 +174,8 @@ final class BookFlipStage: UIView {
         rotation.m34 = -1 / 850
         rotation = CATransform3DRotate(rotation, -BookFlipCurve.maxAngle * unfold, 0, 1, 0)
         let coverOpacity = 1 - BookFlipCurve.segment(p, from: 0.8, to: 0.95)
-        let shade = 0.4 * (1 - cos(BookFlipCurve.maxAngle * unfold)) / (1 - cos(BookFlipCurve.maxAngle))
-        let spine = unfold > 0 && unfold < 1 ? 0.4 * sin(.pi * unfold) : 0
+        let shade = 0.2 * (1 - cos(BookFlipCurve.maxAngle * unfold)) / (1 - cos(BookFlipCurve.maxAngle))
+        let spine = unfold > 0 && unfold < 1 ? 0.18 * sin(.pi * unfold) : 0
         let spineWidth = min(frame.width * 0.2, frame.width)
 
         return [
@@ -509,7 +509,8 @@ struct ReaderCloseGesture: UIViewControllerRepresentable {
             }
             let dim = UIView(frame: container.bounds)
             dim.backgroundColor = .black
-            dim.alpha = 0.25
+            // 不压暗书架：合书时书架一直保持原本亮度（压暗再变亮看起来像闪了一下）
+            dim.alpha = 0
             container.addSubview(dim)
             window.insertSubview(container, belowSubview: topLevel)
             underlay = container
@@ -529,7 +530,7 @@ struct ReaderCloseGesture: UIViewControllerRepresentable {
             let scale = 1 - 0.16 * progress
             hostView.transform = CGAffineTransform(translationX: translation * 0.55, y: 0).scaledBy(x: scale, y: scale)
             hostView.layer.cornerRadius = 32 * progress / scale
-            dim?.alpha = 0.25 * (1 - progress)
+            dim?.alpha = 0
         }
 
         private func cancelDrag() {
@@ -539,7 +540,7 @@ struct ReaderCloseGesture: UIViewControllerRepresentable {
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
                 hostView.transform = .identity
                 hostView.layer.cornerRadius = 0
-                self.dim?.alpha = 0.25
+                self.dim?.alpha = 0
             } completion: { _ in
                 hostView.layer.masksToBounds = false
                 self.removeUnderlay()
@@ -575,7 +576,7 @@ struct ReaderCloseGesture: UIViewControllerRepresentable {
                 fadeAway(hostView)
                 return
             }
-            dim?.alpha = fromFullScreen ? 0 : (dim?.alpha ?? 0)
+            dim?.alpha = 0
             let stage = BookFlipStage(bounds: bounds, closedFrame: target, openFrame: start, openRadius: startRadius,
                                       page: pageSnapshot, coverImage: center.coverImage,
                                       backdropColor: paperColor, backdropAlpha: 0)

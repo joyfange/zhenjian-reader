@@ -398,6 +398,8 @@ struct ReaderTitleRenderContext {
     var vertical = false
     /// 正文宽度（头图等图片不超过它；0 = 不限）
     var maxWidth: CGFloat = 0
+    /// 第几章（头图按章轮换用）
+    var chapterIndex = 0
 }
 
 enum ReaderTitleRenderer {
@@ -550,14 +552,19 @@ enum ReaderTitleRenderer {
             guard let image = ReaderTitleStyleStore.assetImage(element.imageName) else { return nil }
             let height = CGFloat(min(max(element.height, 20), 600))
             let size = CGSize(width: width, height: height)
+            let spec = HeaderSpec(element.text)
             let scale = max(width / max(image.size.width, 1), height / max(image.size.height, 1))
             let drawn = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-            return UIGraphicsImageRenderer(size: size).image { _ in
+            let y: CGFloat = spec.crop == 0 ? 0 : (spec.crop == 2 ? height - drawn.height : (height - drawn.height) / 2)
+            return UIGraphicsImageRenderer(size: size).image { context in
                 UIBezierPath(roundedRect: CGRect(origin: .zero, size: size),
                              cornerRadius: CGFloat(min(element.cornerRadius, Double(height) / 2))).addClip()
-                image.draw(in: CGRect(x: (width - drawn.width) / 2, y: (height - drawn.height) / 2,
-                                      width: drawn.width, height: drawn.height),
+                image.draw(in: CGRect(x: (width - drawn.width) / 2, y: y, width: drawn.width, height: drawn.height),
                            blendMode: .normal, alpha: CGFloat(min(max(element.opacity, 0), 1)))
+                if spec.brightness < 0.99 {
+                    UIColor.black.withAlphaComponent(CGFloat(1 - spec.brightness)).setFill()
+                    context.fill(CGRect(origin: .zero, size: size))
+                }
             }
         case .image:
             guard let image = ReaderTitleStyleStore.assetImage(element.imageName) else { return nil }
@@ -625,7 +632,9 @@ enum ReaderTitleRenderer {
         let output = NSMutableAttributedString()
         // 先去掉隐藏的和没有内容的（标题里没有「第几章」时的章节数、空文本、没有图的图片），
         // 「标题上方」「与正文间距」加在真正画出来的第一个、最后一个元素上
-        let visible = context.template.elements.map { prepared($0, title: title, maxWidth: context.maxWidth) }.filter { element in
+        let visible = context.template.elements.map {
+            prepared($0, title: title, maxWidth: context.maxWidth, chapterIndex: context.chapterIndex)
+        }.filter { element in
             guard !element.hidden else { return false }
             switch element.kind {
             case .chapterNumber: return !parts.number.isEmpty
@@ -711,12 +720,20 @@ enum ReaderTitleRenderer {
     }
 
     /// 头图：从几张图里按章节挑一张（固定用第一张；随机按章节名定，每章固定不变）；图片宽度不超过正文宽度
-    private static func prepared(_ element: ReaderTitleElement, title: String, maxWidth: CGFloat) -> ReaderTitleElement {
+    private static func prepared(_ element: ReaderTitleElement, title: String, maxWidth: CGFloat,
+                                 chapterIndex: Int = 0) -> ReaderTitleElement {
         guard element.kind == .image else { return element }
         var copy = element
         let names = element.imageName.split(separator: "|").map(String.init).filter { !$0.isEmpty }
+        let spec = HeaderSpec(element.text)
+        if element.id == "td-header" {
+            let base = maxWidth > 0 ? Double(maxWidth) : 300
+            copy.width = base * spec.widthRatio
+        }
         if names.count > 1 {
-            if element.text == "random" {
+            if spec.mode == "rotate" {
+                copy.imageName = names[((chapterIndex % names.count) + names.count) % names.count]
+            } else if spec.mode == "random" {
                 var hash: UInt64 = 5381
                 for byte in title.utf8 { hash = (hash &* 33) &+ UInt64(byte) }
                 copy.imageName = names[Int(hash % UInt64(names.count))]
@@ -760,21 +777,55 @@ enum ReaderTitleRenderer {
     }
 }
 
+/// 头图元素的设置（存在元素的 text 里：取图方式;裁切位置;亮度;宽度比例;跳过已有插图）
+struct HeaderSpec {
+    var mode = "fixed"
+    /// 0 靠上 · 1 居中 · 2 靠下
+    var crop = 1
+    var brightness = 1.0
+    var widthRatio = 1.0
+    var skipExisting = true
+
+    init(_ raw: String) {
+        let parts = raw.split(separator: ";", omittingEmptySubsequences: false).map(String.init)
+        if let first = parts.first, !first.isEmpty { mode = first }
+        if parts.count > 1, let value = Int(parts[1]) { crop = value }
+        if parts.count > 2, let value = Double(parts[2]) { brightness = min(max(value, 0.3), 1) }
+        if parts.count > 3, let value = Double(parts[3]) { widthRatio = min(max(value, 0.3), 1) }
+        if parts.count > 4 { skipExisting = parts[4] != "0" }
+    }
+
+    init(mode: String, crop: Int, brightness: Double, widthRatio: Double, skipExisting: Bool) {
+        self.mode = mode; self.crop = crop; self.brightness = brightness
+        self.widthRatio = widthRatio; self.skipExisting = skipExisting
+    }
+
+    var raw: String { "\(mode);\(crop);\(brightness);\(widthRatio);\(skipExisting ? 1 : 0)" }
+}
+
 extension ReaderTitleRenderer {
     /// EPUB 等富文本：把章首标题（range）换成组合标题样式排出的标题。返回新文本和长度变化
     static func replaceHeading(in base: NSAttributedString, range: NSRange, chapterTitle: String,
-                               style: LayoutStyle, maxWidth: CGFloat = 0) -> (text: NSAttributedString, delta: Int)? {
+                               style: LayoutStyle, maxWidth: CGFloat = 0,
+                               chapterIndex: Int = 0) -> (text: NSAttributedString, delta: Int)? {
         guard let titleStyle = style.titleStyle, NSMaxRange(range) <= base.length else { return nil }
         let heading = (base.string as NSString).substring(with: range)
             .replacingOccurrences(of: "\u{2028}", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
             .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{3000}")))
         let titleText = heading.isEmpty ? chapterTitle : heading
+        var template = titleStyle.template(dark: style.palette.isDark)
+        // 「跳过已有头图的章节」：标题前面已经有插图时不再加头图
+        if let header = template.elements.first(where: { $0.id == "td-header" }),
+           HeaderSpec(header.text).skipExisting, range.location > 0,
+           (base.string as NSString).substring(to: range.location).contains("\u{FFFC}") {
+            template.elements.removeAll { $0.id == "td-header" }
+        }
         let context = ReaderTitleRenderContext(
-            config: titleStyle, template: titleStyle.template(dark: style.palette.isDark),
+            config: titleStyle, template: template,
             fontSize: CGFloat(style.fontSize), foreground: style.palette.textColor,
             readingFont: { size, weight in style.font(size: Double(size), weight: weight) },
-            forEngine: true, vertical: style.vertical, maxWidth: maxWidth)
+            forEngine: true, vertical: style.vertical, maxWidth: maxWidth, chapterIndex: chapterIndex)
         let block = ReaderTitleRenderer.attributedTitle(titleText, context: context)
         guard block.length > 0 else { return nil }
         let replaced = NSMutableAttributedString(attributedString: base)

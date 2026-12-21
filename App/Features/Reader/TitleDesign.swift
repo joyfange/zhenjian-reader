@@ -74,10 +74,17 @@ struct TitleDesign: Codable, Hashable, Identifiable {
     var headerImages: [String] = []
     var headerMode = 0
     var headerHeight = 150.0
+    /// 裁切位置 0 靠上 · 1 居中 · 2 靠下；亮度；宽度占正文比例；头图与标题的间距；章首已有插图时不加
+    var headerCrop = 1
+    var headerBrightness = 1.0
+    var headerWidth = 1.0
+    var headerGap = 18.0
+    var headerSkipExisting = true
 
     private enum CodingKeys: String, CodingKey {
         case id, name, layout, align, decoration, nameScale, nameWeight, nameSpacing, numberScale, numberOpacity,
-             topSpacing, gap, bottomSpacing, headerEnabled, headerImages, headerMode, headerHeight
+             topSpacing, gap, bottomSpacing, headerEnabled, headerImages, headerMode, headerHeight,
+             headerCrop, headerBrightness, headerWidth, headerGap, headerSkipExisting
     }
 
     init(id: String = "custom", name: String = "自定义", layout: Layout = .numberAbove, align: Int = 1,
@@ -101,7 +108,9 @@ struct TitleDesign: Codable, Hashable, Identifiable {
         numberOpacity = v(.numberOpacity, numberOpacity); topSpacing = v(.topSpacing, topSpacing); gap = v(.gap, gap)
         bottomSpacing = v(.bottomSpacing, bottomSpacing); headerEnabled = v(.headerEnabled, headerEnabled)
         headerImages = v(.headerImages, headerImages); headerMode = v(.headerMode, headerMode)
-        headerHeight = v(.headerHeight, headerHeight)
+        headerHeight = v(.headerHeight, headerHeight); headerCrop = v(.headerCrop, headerCrop)
+        headerBrightness = v(.headerBrightness, headerBrightness); headerWidth = v(.headerWidth, headerWidth)
+        headerGap = v(.headerGap, headerGap); headerSkipExisting = v(.headerSkipExisting, headerSkipExisting)
     }
 
     /// 生成排版用的元素组合
@@ -171,13 +180,15 @@ struct TitleDesign: Codable, Hashable, Identifiable {
             var header = ReaderTitleElement(kind: .image)
             header.id = "td-header"
             header.imageName = headerImages.joined(separator: "|")
-            header.text = headerMode == 1 ? "random" : "fixed"
+            header.text = HeaderSpec(mode: headerMode == 2 ? "random" : (headerMode == 1 ? "rotate" : "fixed"),
+                                     crop: headerCrop, brightness: headerBrightness, widthRatio: headerWidth,
+                                     skipExisting: headerSkipExisting).raw
             header.width = 1000
             header.height = headerHeight
             header.cornerRadius = 10
             header.align = 1
             header.marginTop = 0
-            header.marginBottom = 18
+            header.marginBottom = headerGap
             elements.insert(header, at: 0)
         }
         return ReaderTitleTemplate(elements: elements, topSpacing: topSpacing, bottomSpacing: bottomSpacing)
@@ -481,7 +492,7 @@ struct ReaderTitleStylePage: View {
             ValueSlider(title: "与正文", value: binding(\.bottomSpacing), range: 0...120, step: 2,
                         format: { "\(Int($0))" }, unit: "pt")
         }
-        MinePageSection(title: "章节头图", footer: "每章开头放一张图，不改动书的内容。选多张时可以每章随机一张（同一章总是同一张）。") {
+        MinePageSection(title: "章节头图", footer: "每章开头放一张图，不改动书的内容。选多张时可以固定第一张、按章依次轮换，或每章随机一张（同一章总是同一张）。「章首已有插图时不加」只对 EPUB 生效。") {
             Toggle("显示头图", isOn: binding(\.headerEnabled)).frame(minHeight: 50)
             if design.headerEnabled {
                 MinePageDivider()
@@ -518,12 +529,28 @@ struct ReaderTitleStylePage: View {
                 }
                 if design.headerImages.count > 1 {
                     MinePageDivider()
-                    GlassSegmented(options: [(value: 0, title: "固定第一张"), (value: 1, title: "每章随机")], selection: binding(\.headerMode))
+                    GlassSegmented(options: [(value: 0, title: "固定"), (value: 1, title: "按章轮换"), (value: 2, title: "随机")],
+                                   selection: binding(\.headerMode))
                         .padding(.vertical, 6)
                 }
                 MinePageDivider()
-                ValueSlider(title: "头图高度", value: binding(\.headerHeight), range: 60...300, step: 10,
+                GlassSegmented(options: [(value: 0, title: "靠上"), (value: 1, title: "居中"), (value: 2, title: "靠下")],
+                               selection: binding(\.headerCrop), icons: ["arrow.up.to.line", "arrow.up.and.down", "arrow.down.to.line"])
+                    .padding(.vertical, 6)
+                MinePageDivider()
+                ValueSlider(title: "高度", value: binding(\.headerHeight), range: 60...320, step: 10,
                             format: { "\(Int($0))" }, unit: "pt")
+                MinePageDivider()
+                ValueSlider(title: "宽度", value: binding(\.headerWidth), range: 0.4...1, step: 0.05,
+                            format: { "\(Int(($0 * 100).rounded()))" }, unit: "%")
+                MinePageDivider()
+                ValueSlider(title: "亮度", value: binding(\.headerBrightness), range: 0.4...1, step: 0.05,
+                            format: { "\(Int(($0 * 100).rounded()))" }, unit: "%")
+                MinePageDivider()
+                ValueSlider(title: "与标题间距", value: binding(\.headerGap), range: 0...60, step: 2,
+                            format: { "\(Int($0))" }, unit: "pt")
+                MinePageDivider()
+                Toggle("章首已有插图时不加", isOn: binding(\.headerSkipExisting)).frame(minHeight: 50)
             }
         }
         .onChange(of: headerPicks) { _, items in

@@ -60,7 +60,7 @@ struct PageGeometry: Equatable {
 enum ChapterTypesetter {
     static let trimSet = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{3000}\u{00A0}"))
 
-    static func make(title: String, raw: String, style: LayoutStyle, width: CGFloat = 0) -> NSAttributedString {
+    static func make(title: String, raw: String, style: LayoutStyle, width: CGFloat = 0, chapterIndex: Int = 0) -> NSAttributedString {
         var lines = raw.components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: trimSet) }
             .filter { !$0.isEmpty }
@@ -76,7 +76,7 @@ enum ChapterTypesetter {
                 config: titleStyle, template: titleStyle.template(dark: style.palette.isDark),
                 fontSize: CGFloat(style.fontSize), foreground: textColor,
                 readingFont: { size, weight in style.font(size: Double(size), weight: weight) },
-                forEngine: true, vertical: style.vertical, maxWidth: width)
+                forEngine: true, vertical: style.vertical, maxWidth: width, chapterIndex: chapterIndex)
             let block = NSMutableAttributedString(attributedString: ReaderTitleRenderer.attributedTitle(cleanTitle, context: context))
             if lines.isEmpty, block.length > 0, block.string.hasSuffix("\n") {
                 block.deleteCharacters(in: NSRange(location: block.length - 1, length: 1))
