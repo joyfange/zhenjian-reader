@@ -914,8 +914,16 @@ enum TitleParser {
                 text = expression.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: "")
             }
         }
-        for word in words where !word.isEmpty {
-            text = text.replacingOccurrences(of: word, with: "")
+        // 杂字只在标题末尾时删除（避免误删「三更半夜」这类正文用词）
+        let tail = CharacterSet.whitespaces.union(CharacterSet(charactersIn: "\u{3000}，,。.!！~～-—_·"))
+        var trimmed = true
+        while trimmed {
+            trimmed = false
+            text = text.trimmingCharacters(in: tail)
+            for word in words where !word.isEmpty && text.hasSuffix(word) && text.count > word.count {
+                text = String(text.dropLast(word.count))
+                trimmed = true
+            }
         }
         if cleanup.collapseSpaces, let expression = regex("[\\s\u{3000}]+") {
             text = expression.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: " ")

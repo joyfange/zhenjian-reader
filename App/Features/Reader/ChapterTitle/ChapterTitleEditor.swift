@@ -204,7 +204,7 @@ struct ChapterTitleEditorPage: View {
         let saved = library.save(draft)
         if let applyBookID {
             library.selectForBook(applyBookID, saved.id)
-        } else if isNew || library.data.globalID == original.id || library.data.globalID == nil {
+        } else if isNew || library.data.globalID == original.id {
             library.selectGlobal(saved.id)
         }
         dismiss()

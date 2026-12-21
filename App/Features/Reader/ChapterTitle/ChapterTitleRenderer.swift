@@ -492,12 +492,25 @@ enum ChapterTitleRenderer {
         let bottomSpacing = fullPage ? 0 : CGFloat(max(style.layout.bottomSpacing, 0))
         let room = max(env.pageHeight - spacer - headerLine - bottomSpacing - 2, 40)
         var areaHeight = max(boxHeight, CGFloat(max(style.layout.minHeight, 0)))
+        // 头图压在标题下面时，标题区至少盖住头图剩下的部分，正文才不会压到图上；卡片贴着标题区顶边
+        var pinTop = false
+        if headerSource != nil, !fullPage {
+            switch style.header.placement {
+            case .above: break
+            case .overlap:
+                areaHeight = max(areaHeight, min(CGFloat(max(style.header.overlap, 0)), headerSize.height))
+                pinTop = true
+            case .behind:
+                areaHeight = max(areaHeight, headerSize.height - headerLine)
+                pinTop = true
+            }
+        }
         if fullPage { areaHeight = max(env.pageHeight - spacer - headerLine - 2, boxHeight) }
         areaHeight = min(areaHeight, room)
         // 阴影、角花、水印会超出盒子：图片上下各多留一些
         var margin: CGFloat = 16
         if style.watermark.enabled { margin = max(margin, CGFloat(env.bodySize * style.watermark.size) * 0.7) }
-        let valign = fullPage ? TitleVAlign.center : style.layout.verticalAlign
+        let valign = fullPage ? TitleVAlign.center : (pinTop ? TitleVAlign.top : style.layout.verticalAlign)
         let spansArea = valign != .center && areaHeight > boxHeight + 0.5
         let imageHeight = (spansArea ? areaHeight : boxHeight) + margin * 2
         let boxY: CGFloat
