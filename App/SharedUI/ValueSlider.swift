@@ -20,6 +20,8 @@ struct ValueSlider: View {
     var note: String? = nil
     /// 显示的数是实际值的几倍（百分比为 100），输入时按它换算回去
     var inputScale: Double = 1
+    /// 单行样式：标题、减号、滑块、加号、数值排成一行（标题样式编辑页、9-Slice 用）
+    var compact = false
 
     @State private var editing = false
     @State private var input = ""
@@ -37,6 +39,46 @@ struct ValueSlider: View {
     }
 
     var body: some View {
+        Group {
+            if compact { compactBody } else { fullBody }
+        }
+        .alert(title, isPresented: $editing) {
+            TextField(format(value), text: $input)
+                .keyboardType(.decimalPad)
+            Button("确定") {
+                let cleaned = input.filter { "0123456789.-".contains($0) }
+                if let number = Double(cleaned) { value = snap(number / inputScale) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("范围 \(format(range.lowerBound)) - \(format(range.upperBound))\(unit.map { " " + $0 } ?? "")")
+        }
+    }
+
+    private var compactBody: some View {
+        HStack(spacing: 8) {
+            Text(title).foregroundStyle(.primary).lineLimit(1).frame(minWidth: 64, alignment: .leading)
+            stepButton("minus", delta: -step)
+            Slider(value: Binding(get: { shownValue }, set: { drag($0) }), in: range,
+                   onEditingChanged: { isEditing in if !isEditing { endDrag() } })
+            .accessibilityLabel(title)
+            stepButton("plus", delta: step)
+            Button {
+                input = format(value)
+                editing = true
+            } label: {
+                Text(label(snap(shownValue)))
+                    .font(.body.monospacedDigit())
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .frame(minWidth: 40, alignment: .trailing)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.vertical, 6)
+    }
+
+    private var fullBody: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(title).foregroundStyle(.primary)
@@ -72,17 +114,6 @@ struct ValueSlider: View {
             }
         }
         .padding(.vertical, 9)
-        .alert(title, isPresented: $editing) {
-            TextField(format(value), text: $input)
-                .keyboardType(.decimalPad)
-            Button("确定") {
-                let cleaned = input.filter { "0123456789.-".contains($0) }
-                if let number = Double(cleaned) { value = snap(number / inputScale) }
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("范围 \(format(range.lowerBound)) - \(format(range.upperBound))\(unit.map { " " + $0 } ?? "")")
-        }
     }
 
     private func drag(_ raw: Double) {

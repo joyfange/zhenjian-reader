@@ -700,21 +700,25 @@ enum PageDecorationPainter {
             context.addPath(rounded ? UIBezierPath(roundedRect: rect, cornerRadius: decoration.radius).cgPath
                                     : CGPath(rect: rect, transform: nil))
             context.clip()
-            let size = CGSize(width: image.width, height: image.height)
-            var target = rect
-            switch decoration.imageFit {
-            case 1, 4:
-                break
-            case 3:
-                let scale = min(rect.width / max(size.width, 1), rect.height / max(size.height, 1))
-                target = CGRect(x: rect.midX - size.width * scale / 2, y: rect.midY - size.height * scale / 2,
-                                width: size.width * scale, height: size.height * scale)
-            default:
-                let scale = max(rect.width / max(size.width, 1), rect.height / max(size.height, 1))
-                target = CGRect(x: rect.midX - size.width * scale / 2, y: rect.midY - size.height * scale / 2,
-                                width: size.width * scale, height: size.height * scale)
+            if decoration.imageFit == 4, let slice = decoration.slice {
+                NineSliceDrawer.draw(image, spec: slice, in: rect, context: context)
+            } else {
+                let size = CGSize(width: image.width, height: image.height)
+                var target = rect
+                switch decoration.imageFit {
+                case 1, 4:
+                    break
+                case 3:
+                    let scale = min(rect.width / max(size.width, 1), rect.height / max(size.height, 1))
+                    target = CGRect(x: rect.midX - size.width * scale / 2, y: rect.midY - size.height * scale / 2,
+                                    width: size.width * scale, height: size.height * scale)
+                default:
+                    let scale = max(rect.width / max(size.width, 1), rect.height / max(size.height, 1))
+                    target = CGRect(x: rect.midX - size.width * scale / 2, y: rect.midY - size.height * scale / 2,
+                                    width: size.width * scale, height: size.height * scale)
+                }
+                context.draw(image, in: target)
             }
-            context.draw(image, in: target)
             context.restoreGState()
         }
         if !decoration.layers.isEmpty {

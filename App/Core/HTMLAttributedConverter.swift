@@ -40,6 +40,8 @@ final class BlockDecoration: NSObject {
     /// 背景图（标题样式用）：文件路径与适配方式（0 自定义 / 2 居中裁切 · 1 拉伸 · 3 完整显示 · 4 九宫格拉伸）
     var backgroundImage: String?
     var imageFit = 0
+    /// 9-Slice 拉伸参数（basis 比例 上 右 下 左 方向，见 NineSlice.engineSpec）
+    var slice: [CGFloat]?
     /// 多层背景（标题样式）：从上到下，最后一层在最底下
     var layers: [BackgroundLayer] = []
     /// 盒子阴影（标题样式）
@@ -219,6 +221,7 @@ private struct ComputedStyle {
     /// 块的背景图（只在标题样式里用）与适配方式
     var blockImage: String?
     var blockImageFit = 0
+    var blockSlice: [CGFloat]?
     var layers: [BackgroundLayer] = []
     var boxShadow: NSShadow?
     var absorbedLeading: CGFloat = 0
@@ -242,6 +245,7 @@ private struct ComputedStyle {
         child.widthPercent = nil
         child.backgroundImage = nil
         child.blockImage = nil
+        child.blockSlice = nil
         child.layers = []
         child.boxShadow = nil
         child.absorbedLeading = 0
@@ -409,6 +413,7 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
                 left: left, right: right, paddingTop: computed.paddingTop, paddingBottom: computed.paddingBottom)
             frame.decoration?.backgroundImage = computed.blockImage
             frame.decoration?.imageFit = computed.blockImageFit
+            frame.decoration?.slice = computed.blockSlice
             frame.decoration?.layers = computed.layers
             frame.decoration?.boxShadow = computed.boxShadow
             frame.decoration?.paddingLeft = computed.paddingLeft
@@ -661,6 +666,13 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
             default: result.blockImageFit = 2
             }
             if declarations["border-image"] != nil { result.blockImageFit = 4 }
+            if let spec = declarations["-zj-slice"] {
+                let numbers = spec.split(separator: " ").compactMap { Double($0) }.map { CGFloat($0) }
+                if numbers.count >= 6 {
+                    result.blockSlice = numbers
+                    result.blockImageFit = 4
+                }
+            }
         }
         let resolvedSize = result.fontSize
         if result.hasBox {

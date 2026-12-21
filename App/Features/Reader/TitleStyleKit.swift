@@ -460,7 +460,7 @@ enum TitleCSS {
 
     /// 背景图片适配：0 自定义 · 1 拉伸填充 · 2 居中裁剪 · 3 完整显示 · 4 9-Slice 拉伸
     static func imageFit(_ decls: CSSDecls) -> Int {
-        if decls["-zj-image-fit"] == "9-slice" { return 4 }
+        if decls["-zj-image-fit"] == "9-slice" || decls["reeden-background-nine-slice"] != nil { return 4 }
         let size = decls["background-size"]?.lowercased().trimmingCharacters(in: .whitespaces) ?? ""
         let position = decls["background-position"]?.lowercased() ?? "center"
         guard !size.contains(",") else { return 0 }
@@ -472,6 +472,7 @@ enum TitleCSS {
 
     static func setImageFit(_ decls: inout CSSDecls, _ fit: Int) {
         decls["-zj-image-fit"] = nil
+        if fit != 4 { NineSlice.clear(&decls) }
         switch fit {
         case 1: decls["background-size"] = "100% 100%"; decls["background-position"] = "center"
         case 2: decls["background-size"] = "cover"; decls["background-position"] = "center"
@@ -588,7 +589,7 @@ enum TitleStyleRenderer {
                 }
             }
             decls["background-image"] = nil
-            if decls["-zj-image-fit"] == "9-slice", layers.count == 1, layers[0].hasPrefix("i:") {
+            if decls["-zj-image-fit"] == "9-slice" || decls["-zj-slice"] != nil, layers.count == 1, layers[0].hasPrefix("i:") {
                 decls["background-image"] = "url(\"../\((String(layers[0].dropFirst(2)) as NSString).lastPathComponent)\")"
                 decls["border-image"] = decls["background-image"]
                 decls["background-size"] = nil
@@ -632,6 +633,11 @@ enum TitleStyleRenderer {
         let nameOnTop = twoLines && v2.type == 2
         let headImage = headerImageName(v2, chapterIndex: chapterIndex)
         let base = CGFloat(max(layout.fontSize, 1))
+        // 9-Slice：按图片和字号算出内边距，交给排版引擎的切图参数
+        var v2 = v2
+        v2.box = nineSliceExpanded(v2.box, part: .box, v2: v2, layout: layout, width: width, headImage: headImage)
+        v2.number = nineSliceExpanded(v2.number, part: .number, v2: v2, layout: layout, width: width, headImage: headImage)
+        v2.title = nineSliceExpanded(v2.title, part: .title, v2: v2, layout: layout, width: width, headImage: headImage)
 
         func paragraph(_ box: TitleBox, _ text: String, cls: String) -> String {
             if box.imageUsage == 1, let name = TitleCSS.backgroundImage(CSSDecls(box.css)) {
@@ -772,6 +778,48 @@ enum TitleStyleRenderer {
             extra[part] = ["margin-left": cssPx(left), "margin-right": cssPx(right), "width": "auto", "max-width": "none"]
         }
         return render(extra)
+    }
+
+    /// 9-Slice 背景：气泡按「橙框高 = 一个字高」、卡片按「原图宽 = 这一块的宽」算出比例，
+    /// 内容边距乘比例就是文字四周的内边距；排版引擎按 -zj-slice 切图拉伸
+    static func nineSliceExpanded(_ box: TitleBox, part: TitleCSS.Part, v2: TitleStyleV2, layout: LayoutStyle, width: CGFloat,
+                                  headImage: String?) -> TitleBox {
+        var d = CSSDecls(box.css)
+        guard box.imageUsage != 1, TitleCSS.imageFit(d) == 4, let name = TitleCSS.backgroundImage(d) else { return box }
+        let file = name == "@head" ? headImage : name
+        guard let file, let image = ReaderTitleStyleStore.assetImage(file) else { return box }
+        let size = NineSlice.pixelSize(image)
+        guard size.width > 2, size.height > 2 else { return box }
+        let slice = NineSlice.read(d, size: size)
+        let base = CGFloat(max(layout.fontSize, 1))
+        // 这一部分的字号（点）：整体用章名的字号
+        func points(_ value: String?, relativeTo reference: CGFloat) -> CGFloat? {
+            guard let v = value?.lowercased().trimmingCharacters(in: .whitespaces) else { return nil }
+            if v.hasSuffix("rem"), let n = Double(v.dropLast(3)) { return CGFloat(n) * base }
+            if v.hasSuffix("em"), let n = Double(v.dropLast(2)) { return CGFloat(n) * reference }
+            if v.hasSuffix("px"), let n = Double(v.dropLast(2)) { return CGFloat(n) * base / 16 }
+            if v.hasSuffix("%"), let n = Double(v.dropLast()) { return CGFloat(n) / 100 * reference }
+            return nil
+        }
+        let titleDefault = base + CGFloat(layout.titleSizeDelta)
+        let boxFont = points(CSSDecls(v2.box.css)["font-size"], relativeTo: base) ?? base
+        let fontPt: CGFloat
+        switch part {
+        case .number: fontPt = points(d["font-size"], relativeTo: boxFont) ?? boxFont * 0.8
+        case .title: fontPt = points(d["font-size"], relativeTo: boxFont) ?? titleDefault
+        case .box: fontPt = points(CSSDecls(v2.title.css)["font-size"], relativeTo: boxFont) ?? titleDefault
+        }
+        let content = slice.contentRect(size)
+        let pct = CGFloat(slice.scale) / 100
+        let s: CGFloat = slice.bubble ? fontPt / max(content.height, 1) * pct : max(width, 40) / size.width * pct
+        func cssPx(_ value: Double) -> String { String(format: "%.2fpx", CGFloat(value) * s * 16 / base) }
+        d["padding"] = "\(cssPx(slice.content[0])) \(cssPx(slice.content[1])) \(cssPx(slice.content[2])) \(cssPx(slice.content[3]))"
+        for side in ["top", "right", "bottom", "left"] { d["padding-\(side)"] = nil }
+        if slice.bubble { d["line-height"] = "1.2" }
+        d["-zj-slice"] = slice.engineSpec(pointsPerPixel: Double(s))
+        var result = box
+        result.css = d.text
+        return result
     }
 
     private static func write(_ html: String) -> URL? {

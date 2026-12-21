@@ -441,9 +441,13 @@ struct TitleStyleEditor: View {
     @State private var showsCSSReference = false
     @State private var fontTarget = false
     @State private var galleryTarget: GalleryTarget?
+    @State private var showsNineSlice = false
+    @StateObject private var cssController = CSSEditorController()
 
     enum ColorTarget: Identifiable, Hashable {
         case text, background, stroke, shadow, border, cssInsert
+        /// 点 CSS 里的颜色色块：替换这一段（位置、长度）
+        case cssReplace(Int, Int)
         var id: Self { self }
         var title: String {
             switch self {
@@ -452,7 +456,7 @@ struct TitleStyleEditor: View {
             case .stroke: return "描边颜色"
             case .shadow: return "阴影颜色"
             case .border: return "边框颜色"
-            case .cssInsert: return "颜色"
+            case .cssInsert, .cssReplace: return "颜色"
             }
         }
     }
@@ -464,11 +468,11 @@ struct TitleStyleEditor: View {
 
     private var regex: String { ReaderTitleStyleStore.shared.config.numberRegex }
     private var palette: TitleColorPalette { TitleColorPalette(style: settings.layoutStyle(systemDark: systemDark)) }
-    private var parts: [(value: Int, title: String)] {
-        var list: [(value: Int, title: String)] = [(0, "整体")]
-        if style.type != 0 { list.append((1, "序号")) }
-        list.append((2, "章名"))
-        list.append((3, style.header.enabled ? "头图 ●" : "头图"))
+    private var parts: [(value: Int, title: String, dot: Bool)] {
+        var list: [(value: Int, title: String, dot: Bool)] = [(0, "整体", false)]
+        if style.type != 0 { list.append((1, "序号", false)) }
+        list.append((2, "章名", false))
+        list.append((3, "头图", style.header.enabled))
         return list
     }
 
@@ -507,11 +511,11 @@ struct TitleStyleEditor: View {
                         PopoverPickerRow(title: "所属分组", options: [("", "默认")] + library.groups.map { ($0, $0) },
                                          selection: $style.group)
                     }
-                    GlassSegmented(options: parts, selection: $part)
+                    TitleMiniSegmented(options: parts, selection: $part, fill: true, height: 42)
                     if part == 3 {
                         headerEditor
                     } else {
-                        GlassSegmented(options: [(0, "常规"), (1, "边框"), (2, "边距"), (3, "CSS")], selection: $section)
+                        TitleChipTabs(options: [(0, "常规"), (1, "边框"), (2, "边距"), (3, "CSS")], selection: $section)
                         switch section {
                         case 0: generalSection
                         case 1: borderSection
@@ -548,21 +552,28 @@ struct TitleStyleEditor: View {
         } message: {
             Text("当前有未保存的修改，是否先保存再返回？")
         }
-        .sheet(item: $colorTarget) { target in
-            TitleColorSheet(title: target.title, initial: currentColor(target), palette: palette,
-                            alphaPresets: target == .border ? [100, 80, 60, 45] : [100, 50, 25, 12, 8],
-                            sample: { value in
-                                let sample = colorSample(target, value)
-                                return AnyView(TitleStylePreview(style: sample, layout: settings.titlePreviewLayout(systemDark: systemDark, style: sample),
-                                                                 regex: regex, title: "命中示例文本", horizontalPadding: 8)
-                                    .allowsHitTesting(false))
-                            }) { value in
-                applyColor(value, to: target)
+        .fullScreenCover(item: $colorTarget) { target in
+            TitleCardDialog {
+                TitleColorSheet(title: target.title, initial: currentColor(target), palette: palette,
+                                alphaPresets: target == .border ? [100, 80, 60, 45] : [100, 50, 25, 12, 8],
+                                sample: { value in
+                                    let sample = colorSample(target, value)
+                                    return AnyView(TitleStylePreview(style: sample, layout: settings.titlePreviewLayout(systemDark: systemDark, style: sample),
+                                                                     regex: regex, title: "命中示例文本", horizontalPadding: 8)
+                                        .allowsHitTesting(false))
+                                }) { value in
+                    applyColor(value, to: target)
+                }
+            } footer: {
+                EmptyView()
             }
-            .presentationDetents([.medium, .large])
+            .presentationBackground(.clear)
         }
-        .sheet(isPresented: $showsCSSReference) {
-            NavigationStack { TitleCSSReference { snippet in insertCSS(snippet) } }
+        .fullScreenCover(isPresented: $showsCSSReference) {
+            TitleCSSReference().presentationBackground(.clear)
+        }
+        .fullScreenCover(isPresented: $showsNineSlice) {
+            nineSliceCover.presentationBackground(.clear)
         }
         .sheet(isPresented: $fontTarget) {
             NavigationStack {
@@ -775,12 +786,30 @@ struct TitleStyleEditor: View {
             .buttonStyle(.plain)
             if imageName != nil {
                 MinePageDivider()
-                PopoverPickerRow(title: "图片用法", options: [(0, "作为背景"), (1, "显示成图片（隐藏文字，原文不变）")],
+                PopoverPickerRow(title: "图片用法", options: [(0, "作为背景"), (1, "显示成图片（隐藏文字）")],
                                  selection: box.imageUsage)
                 MinePageDivider()
                 PopoverPickerRow(title: "背景图片适配", options: TitleBox.imageFits.enumerated().map { ($0.offset, $0.element) },
                                  selection: Binding(get: { TitleCSS.imageFit(decls) },
-                                                    set: { value in edit { TitleCSS.setImageFit(&$0, value) } }))
+                                                    set: { value in
+                                                        edit { TitleCSS.setImageFit(&$0, value) }
+                                                        // 选 9-Slice 拉伸：打开切图设置
+                                                        if value == 4 { showsNineSlice = true }
+                                                    }))
+                if TitleCSS.imageFit(decls) == 4 {
+                    MinePageDivider()
+                    Button { showsNineSlice = true } label: {
+                        HStack {
+                            Text("9-Slice 设置")
+                            Spacer()
+                            Text(nineSliceSummary).foregroundStyle(.secondary).lineLimit(1)
+                            Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(.tertiary)
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
                 MinePageDivider()
                 HStack {
                     Text("图片位置")
@@ -887,6 +916,10 @@ struct TitleStyleEditor: View {
         case .shadow: return TitleCSS.titleColor(shadow.color)
         case .border: return TitleCSS.titleColor(borderColor)
         case .cssInsert: return nil
+        case .cssReplace(let location, let length):
+            let text = box.wrappedValue.css as NSString
+            guard location >= 0, location + length <= text.length else { return nil }
+            return TitleCSS.titleColor(text.substring(with: NSRange(location: location, length: length)))
         }
     }
 
@@ -906,7 +939,17 @@ struct TitleStyleEditor: View {
                 }
             }
         case .cssInsert:
-            if let css { insertCSS("color: \(css);") }
+            guard let css else { return }
+            if section == 3, cssController.textView != nil, !cssController.atLineStart {
+                cssController.insert(css)
+            } else {
+                insertCSS("color: \(css);")
+            }
+        case .cssReplace(let location, let length):
+            guard let css else { return }
+            let text = box.wrappedValue.css as NSString
+            guard location >= 0, location + length <= text.length else { return }
+            box.wrappedValue.css = text.replacingCharacters(in: NSRange(location: location, length: length), with: css)
         }
     }
 
@@ -932,7 +975,70 @@ struct TitleStyleEditor: View {
         case .stroke: d["-webkit-text-stroke"] = "\(TitleCSS.px(max(stroke.width, 1))) \(css ?? "transparent")"
         case .shadow: d["text-shadow"] = "0 1px \(TitleCSS.px(max(shadow.strength, 3))) \(css ?? "transparent")"
         case .cssInsert: d["color"] = css
+        case .cssReplace(let location, let length):
+            let text = b.css as NSString
+            if location >= 0, location + length <= text.length {
+                d = CSSDecls(text.replacingCharacters(in: NSRange(location: location, length: length), with: css ?? "transparent"))
+            }
         }
+        b.css = d.text
+        switch part {
+        case 1: copy.number = b; copy.type = 1
+        case 2: copy.title = b
+        default: copy.box = b
+        }
+        return copy
+    }
+
+    // MARK: 9-Slice
+
+    private var nineSliceImage: UIImage? { imageName.flatMap { imageThumbnail($0) } }
+
+    private var nineSliceSummary: String {
+        guard let image = nineSliceImage else { return "" }
+        let size = NineSlice.pixelSize(image)
+        let slice = NineSlice.read(decls, size: size)
+        return (slice.bubble ? "气泡" : "卡片") + " · " + slice.stretchLabel(size)
+    }
+
+    @ViewBuilder private var nineSliceCover: some View {
+        if let image = nineSliceImage {
+            NineSliceSheet(image: image, initial: NineSlice.read(decls, size: NineSlice.pixelSize(image)), sample: { slice in
+                let sample = nineSliceSample(slice)
+                let layout = settings.titlePreviewLayout(systemDark: systemDark, style: sample)
+                return AnyView(VStack(spacing: 0) {
+                    TitleStylePreview(style: sample, layout: layout, regex: regex, title: "命中示例文本", horizontalPadding: 8)
+                    TitleStylePreview(style: sample, layout: layout, regex: regex, title: "命中示例文本较长时会折成多行", horizontalPadding: 8)
+                })
+            }) { slice in
+                edit { d in
+                    TitleCSS.setImageFit(&d, 4)
+                    slice.write(&d)
+                }
+            }
+        } else {
+            TitleCardDialog(title: "9-Slice 拉伸", onClose: { showsNineSlice = false }) {
+                Text("先在「背景图片」里选一张图片").foregroundStyle(.secondary).padding(30)
+            } footer: {
+                EmptyView()
+            }
+        }
+    }
+
+    /// 9-Slice 效果预览：这一部分换成当前的切图设置
+    private func nineSliceSample(_ slice: NineSlice) -> TitleStyleV2 {
+        var copy = style
+        copy.header.enabled = false
+        copy.type = 0
+        var b: TitleBox
+        switch part {
+        case 1: b = copy.number
+        case 2: b = copy.title
+        default: b = copy.box
+        }
+        var d = CSSDecls(b.css)
+        TitleCSS.setImageFit(&d, 4)
+        slice.write(&d)
         b.css = d.text
         switch part {
         case 1: copy.number = b; copy.type = 1
@@ -957,11 +1063,11 @@ struct TitleStyleEditor: View {
                         if value <= 0 { d["border-style"] = nil }
                     }
                 }
-            }), range: 0...10, step: 0.5, format: { ValueSlider.integer($0) })
+            }), range: 0...10, step: 0.5, format: { ValueSlider.integer($0) }, compact: true)
             MinePageDivider()
             ValueSlider(title: "圆角", value: numberBinding("border-radius", fallback: 0, read: { TitleCSS.pxValue(TitleCSS.tokens($0).first) },
                                                            write: { $0 <= 0 ? nil : TitleCSS.px($0) }),
-                        range: 0...40, step: 1, format: { ValueSlider.integer($0) })
+                        range: 0...40, step: 1, format: { ValueSlider.integer($0) }, compact: true)
             MinePageDivider()
             colorRow("边框颜色", borderColor, target: .border)
         }
@@ -1001,7 +1107,7 @@ struct TitleStyleEditor: View {
     private func edgeSlider(_ title: String, _ property: String, _ index: Int) -> some View {
         ValueSlider(title: title, value: Binding(get: { (TitleCSS.pxValue(TitleCSS.sides(decls, property)[index]) ?? 0).rounded() },
                                                  set: { value in edit { TitleCSS.setSide(&$0, property, index, value) } }),
-                    range: 0...100, step: 1, format: { ValueSlider.integer($0) })
+                    range: 0...100, step: 1, format: { ValueSlider.integer($0) }, compact: true)
     }
 
     // MARK: CSS
@@ -1009,47 +1115,53 @@ struct TitleStyleEditor: View {
     @ViewBuilder private var cssSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("自定义 CSS").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                Text("自定义 CSS").font(.headline)
                 Spacer()
-                Button { showsCSSReference = true } label: { Image(systemName: "questionmark.circle") }
+                Button { showsCSSReference = true } label: { Image(systemName: "questionmark.circle").font(.system(size: 19)) }
                     .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .accessibilityLabel("CSS 文本参考")
             }
             VStack(spacing: 0) {
                 ZStack(alignment: .topLeading) {
+                    CSSCodeEditor(text: box.css, controller: cssController, palette: palette) { range, _ in
+                        colorTarget = .cssReplace(range.location, range.length)
+                    }
+                    .frame(height: 300)
                     if box.wrappedValue.css.isEmpty {
                         Text("例如：display: inline; background-color: #FFF3C4; padding: 0.1em 0.5em; border-radius: 999px;")
                             .font(.system(size: 13, design: .monospaced))
                             .foregroundStyle(.tertiary)
-                            .padding(.horizontal, 5).padding(.vertical, 8)
+                            .padding(.horizontal, 11).padding(.vertical, 10)
+                            .allowsHitTesting(false)
                     }
-                    TextEditor(text: box.css)
-                        .font(.system(size: 13, design: .monospaced))
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .scrollContentBackground(.hidden)
-                        .frame(minHeight: 180)
                 }
                 Divider()
-                HStack(spacing: 16) {
+                HStack(spacing: 18) {
                     Button { fontTarget = true } label: { Label("字体", systemImage: "textformat") }
                     Button { colorTarget = .cssInsert } label: { Label("颜色", systemImage: "paintpalette") }
                     Button { galleryTarget = .cssInsert } label: { Label("图片", systemImage: "photo") }
                     Button { box.wrappedValue.css = beautify(box.wrappedValue.css) } label: { Label("美化", systemImage: "curlybraces") }
                     Spacer()
                     Text("\(max(box.wrappedValue.css.components(separatedBy: "\n").count, 1)) 行")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .foregroundStyle(.secondary)
                 }
-                .font(.caption)
+                .font(.subheadline)
                 .buttonStyle(.plain)
-                .padding(.vertical, 8)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 10)
             }
-            .padding(10)
-            .glassPanel(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .padding(6)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             Text("目前仅支持部分 CSS 属性与语法，未支持的内容会自动忽略").font(.caption).foregroundStyle(.secondary)
         }
     }
 
     private func insertCSS(_ snippet: String) {
+        // CSS 页开着时插到光标处
+        if part != 3, section == 3, cssController.textView != nil {
+            let lead = cssController.atLineStart ? "" : "\n"
+            if cssController.insert(lead + snippet) { return }
+        }
         var css = box.wrappedValue.css
         if !css.isEmpty, !css.hasSuffix("\n") { css += "\n" }
         css += snippet
@@ -1276,7 +1388,9 @@ struct TitleColorSheet: View {
                 ValueSlider(title: "透明度", value: Binding(get: { alpha }, set: { newValue in
                     alpha = newValue
                     if value != nil { value?.alpha = newValue / 100 }
-                }), range: 0...100, step: 1, format: { ValueSlider.integer($0) })
+                }), range: 0...100, step: 1, format: { ValueSlider.integer($0) }, compact: true)
+                .disabled(alphaLocked)
+                .opacity(alphaLocked ? 0.4 : 1)
                 HStack(spacing: 8) {
                     ForEach(alphaPresets, id: \.self) { preset in
                         Button {
@@ -1293,6 +1407,8 @@ struct TitleColorSheet: View {
                         .buttonStyle(.plain)
                     }
                 }
+                .disabled(alphaLocked)
+                .opacity(alphaLocked ? 0.4 : 1)
                 Text("常用颜色").font(.subheadline.weight(.semibold))
                 swatches(Self.common)
                 Text("我的颜色").font(.subheadline.weight(.semibold))
@@ -1340,6 +1456,9 @@ struct TitleColorSheet: View {
             alpha = ((initial?.alpha ?? 1) * 100).rounded()
         }
     }
+
+    /// 未设置、透明时不能调透明度
+    private var alphaLocked: Bool { value == nil || value?.token == "transparent" }
 
     private func label(_ color: TitleColor) -> String {
         if color.token == nil { return color.label(palette) }
@@ -1628,108 +1747,215 @@ struct TitleGallerySheet: View {
 // MARK: - CSS 参考
 
 struct TitleCSSReference: View {
-    let onInsert: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var open: Set<String> = ["文字"]
+    @State private var copied: String?
 
-    private static let groups: [(String, [(String, String)])] = [
+    /// (属性, 说明, 是否「属性: 值」的写法)
+    private static let groups: [(String, [(String, String, Bool)])] = [
         ("文字", [
-            ("color: #FFB800;", "文字颜色，可写 #RRGGBB、#RRGGBBAA、rgba(255,184,0,.8) 或 {primaryColor}"),
-            ("font-weight: 700;", "normal | 400 | 700 | bold"),
-            ("-zj-font-bold: 3;", "1–9，阅读页的描边加粗等级"),
-            ("font-style: italic;", "normal | italic"),
-            ("font-size: 1.2em;", "14px | 1em | 1.1rem"),
-            ("font-family: \"STSongti-SC-Regular\";", "已安装或导入字体的名称"),
-            ("line-height: 1.5;", "1.5 | 24px"),
-            ("letter-spacing: 0.3em;", "0.3em | 1px | -0.5px"),
-            ("text-align: center;", "left | center | right | justify"),
-            ("text-indent: 2em;", "0 | 2em"),
-            ("text-shadow: 0 1px 2px #0000002E;", "可写多层，只用第一层"),
-            ("-webkit-text-stroke: 1px #000000;", "文字描边"),
+            ("color", "#FFB800 | rgba(255,184,0,.8) | {primaryColor}", true),
+            ("font-weight", "normal | 400 | 700 | bold", true),
+            ("reeden-font-bold", "1–9，阅读页的描边加粗等级", true),
+            ("font-style", "normal | italic", true),
+            ("font-size", "14px | 1em | 1.1rem", true),
+            ("font-family", "\"Source Han Serif SC\", serif", true),
+            ("font-variant", "normal | small-caps", true),
+            ("line-height", "1.5 | 24px", true),
+            ("letter-spacing", "0.3em | 1px | -0.5px", true),
+            ("text-align", "left | center | right | justify", true),
+            ("text-indent", "0 | 2em", true),
+            ("text-transform", "none | uppercase | lowercase | capitalize", true),
+            ("white-space", "normal | nowrap", true),
+            ("text-shadow", "0 1px 2px rgba(0,0,0,.18)，可写多层", true),
+            ("-webkit-text-stroke", "1px #000000，文字描边", true),
+            ("-webkit-text-stroke-width", "1px | 0.06em", true),
+            ("-webkit-text-stroke-color", "#000000 | {primaryColor}", true),
         ]),
         ("下划线与着重号", [
-            ("text-decoration: underline;", "underline | line-through"),
-            ("text-decoration: underline wavy {primaryColor};", "样式：solid | double | dashed | dotted | wavy"),
+            ("text-decoration", "underline | line-through，可连写样式和颜色，如 underline wavy {primaryColor}", true),
+            ("text-decoration-line", "underline | line-through", true),
+            ("text-decoration-style", "solid | wavy | dashed | dotted | double", true),
+            ("text-decoration-color", "#22C55E | {primaryColor} | {roleColor}", true),
+            ("text-decoration-thickness", "2px | 0.1em，线的粗细", true),
+            ("text-underline-offset", "0.2em，下划线离文字的距离", true),
+            ("text-emphasis", "filled dot {accentColor}，着重号，也可加 -webkit- 前缀", true),
+            ("text-emphasis-style", "filled dot | open circle | sesame", true),
+            ("text-emphasis-color", "{accentColor}", true),
+            ("text-emphasis-position", "over | under", true),
         ]),
         ("背景与图片", [
-            ("background-color: {primaryColor|a:0.15};", "背景色"),
-            ("background-image: url(\"../图片名.png\");", "从「图片」按钮插入图库里的图片"),
-            ("background-size: cover;", "cover | contain | 100% 100%"),
+            ("background-color", "#FFF3C4 | {primaryColor|a:0.15}", true),
+            ("background", "简写：图片 位置 / 尺寸 平铺 颜色，多层用逗号隔开，颜色写在最后一层", true),
+            ("background-image", "url(\"reeden://bg/xxx\")，图库图片", true),
+            ("background-image", "url(builtin:gem)，内置装饰素材", true),
+            ("builtin:名字", "内置装饰素材，CSS 写 url(builtin:名字)，「替换为」写 <img src=\"名字\">：bubble-pink、bubble-white、tag、scroll、torn、banner、note-card、avatar、gem、bell、pin、sakura、boom、quote-left、quote-right、pencil、ornament、flourish、cap-frame、emoji-smile、emoji-cry、emoji-wow、comment-bubble", false),
+            ("var(--reeden-head-image)", "本章的章节头图（标题样式开了头图时），逗号后写没插头图的章用的图，如 var(--reeden-head-image, none)", false),
+            ("background-position", "left top | center | right center", true),
+            ("background-repeat", "no-repeat | repeat", true),
+            ("background-size", "cover | contain | auto | 100% 100% | 1em", true),
+            ("reeden-background-height", "half | 50% | full | 100%，半高荧光笔 half", true),
+            ("reeden-background-nine-slice", "10 20 30 40，背景图 9-Slice 拉伸区域", true),
+            ("reeden-background-nine-slice-scale", "100%，9-Slice 边框画多粗", true),
+            ("reeden-background-nine-slice-basis", "bubble（跟字缩放）| card（铺满整块）", true),
+        ]),
+        ("渐变与阴影", [
+            ("background-image", "linear-gradient(...) | radial-gradient(...)", true),
+            ("background-clip", "text，文字渐变用；普通背景渐变不要加", true),
+            ("-webkit-background-clip", "text，文字渐变兼容写法", true),
+            ("-webkit-text-fill-color", "transparent，配合文字渐变", true),
+            ("box-shadow", "0 2px 8px rgba(15, 23, 42, .20)", true),
+            ("color + background-image + background-clip", "文字渐变组合", false),
+            ("display:inline + background-image", "行内背景渐变，不要加 background-clip:text", false),
+            ("display:inline + box-shadow", "行内阴影", false),
+            ("display:block + box-shadow", "块级阴影", false),
+            ("display:block + background-image", "块级背景渐变", false),
         ]),
         ("边框、圆角与轮廓线", [
-            ("border: 1px solid #22C55E;", "四边边框"),
-            ("border-left: 4px solid {primaryColor};", "单边：border-left / right / top / bottom"),
-            ("border-radius: 12px;", "圆角"),
+            ("border", "1px solid #22C55E", true),
+            ("border-left / right / top / bottom", "4px solid #94A3B8，单边边框", false),
+            ("border-width", "1px | 1px 1px 3px", true),
+            ("border-style", "solid | dashed | dotted | double", true),
+            ("border-color", "{mutedColor}", true),
+            ("border-bottom-width", "3px，单边的 -width / -style / -color 都能写", true),
+            ("border-radius", "12px | 0.3em | 999px", true),
+            ("border-top-left-radius", "0.2em，四个角可单独写", true),
+            ("box-decoration-break", "clone | slice，行内跨行时每行是否各画完整边框", true),
+            ("outline", "1.5px solid {primaryColor}，不占位置", true),
+            ("outline-width / style / color", "轮廓线长写", false),
+            ("outline-offset", "2px", true),
         ]),
         ("内边距与外边距", [
-            ("padding: 4px 10px;", "上下 左右"),
-            ("padding-left: 8px;", "padding-left / right / top / bottom"),
-            ("margin: 8px 0;", "上下 左右"),
-            ("margin-top: 8px;", "margin-left / right / top / bottom"),
+            ("padding", "4px 10px", true),
+            ("padding-left / right / top / bottom", "8px", false),
+            ("margin", "4px 8px", true),
+            ("margin-left / right", "8px | auto", false),
+            ("margin-top / bottom", "8px，行内块和块级生效，行内不生效", false),
         ]),
         ("展示与尺寸", [
-            ("width: fit-content;", "盒子只包住文字（左右自动留白）"),
-            ("width: 78%;", "按正文宽度的百分比"),
-            ("display: none;", "隐藏这一部分"),
+            ("display", "inline | inline-block | block，留空时自动判断，其他值按 inline", true),
+            ("float", "left | right，用于首字下沉等环绕效果", true),
+            ("opacity", "0–1", true),
+            ("width / min-width / max-width", "fit-content | 78% | 6em", false),
+            ("height / min-height / max-height", "2em", false),
+            ("vertical-align", "middle | top | -0.1em，行内块的上下位置", true),
+            ("宽高、垂直对齐", "只对行内块和块级生效", false),
+        ]),
+        ("变换与动画", [
+            ("transform", "rotate(-8deg) | scale(1.2) | translateY(-0.1em)，只画不排，要配 inline-block", true),
+            ("transform-origin", "center | left bottom", true),
+            ("animation", "reeden-breathe 2.4s ease-in-out infinite", true),
+            ("animation-name / duration / timing-function / delay", "动画长写", false),
+            ("animation-iteration-count / direction / fill-mode / play-state", "动画长写", false),
+            ("内置动画", "reeden-breathe | blink | shake | float | rainbow | pop | spin | fade-in | sweep", false),
+            ("@keyframes 名字 { … }", "自定义动画，只播透明度、颜色、背景色和变换", false),
+        ]),
+        ("分块样式", [
+            (".名字 { … }", "只作用于正则命名分组 (?<名字>…) 或「替换为」里 class 同名的部分", false),
+            ("img / ruby / rt { … }", "「替换为」换出来的图片、注音，注音小字是 rt", false),
+            ("<img src=\"…\" size=\"text\">", "「替换为」里插图：src 写图库图片或内置素材名；size 是 text（一个字高）、line（占满一行宽）、original（原图大小）；alt 是图片在正文里算作的文字", false),
+            (".first-para / .last-para { … }", "命中跨多段时的第一段、最后一段", false),
         ]),
         ("动态颜色占位符", [
-            ("{textColor}", "当前主题文字色"),
-            ("{backgroundColor}", "当前主题背景色"),
-            ("{primaryColor}", "当前主题强调色"),
-            ("{accentColor}", "同 {primaryColor}"),
-            ("{mutedColor}", "次要文字色，介于文字色和背景色之间"),
-            ("{roleColor}", "角色颜色"),
-            ("{primaryColor|a:0.15}", "任一占位符加 |a: 可调透明度"),
+            ("{textColor}", "当前主题文字色", false),
+            ("{backgroundColor}", "当前主题背景色", false),
+            ("{primaryColor}", "当前主题强调色", false),
+            ("{accentColor}", "同 {primaryColor}", false),
+            ("{mutedColor}", "次要文字色，介于文字色和背景色之间", false),
+            ("{roleColor}", "命中角色的颜色，没有角色颜色时回退到文字色或强调色", false),
+            ("{primaryColor|a:0.15}", "任一占位符加 |a:不透明度，做浅色底", false),
         ]),
     ]
 
+    /// 复制的内容：属性写成「属性: 第一个示例值;」，其余复制原文
+    private static func snippet(_ item: (String, String, Bool)) -> String {
+        guard item.2 else { return item.0 }
+        let name = item.0.components(separatedBy: " / ").first ?? item.0
+        var value = item.1.components(separatedBy: "，").first ?? item.1
+        value = value.components(separatedBy: "；").first ?? value
+        if name != "background-image" || !value.contains("gradient") {
+            value = value.components(separatedBy: " | ").first ?? value
+        }
+        return "\(name): \(value.trimmingCharacters(in: .whitespaces));"
+    }
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(Self.groups, id: \.0) { group in
-                    VStack(alignment: .leading, spacing: 0) {
-                        Button {
-                            if open.contains(group.0) { open.remove(group.0) } else { open.insert(group.0) }
-                        } label: {
-                            HStack {
-                                Text(group.0).font(.subheadline.weight(.semibold))
-                                Spacer()
-                                Image(systemName: open.contains(group.0) ? "chevron.up" : "chevron.down").font(.system(size: 12))
-                            }
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        if open.contains(group.0) {
-                            ForEach(group.1, id: \.0) { item in
-                                HStack(alignment: .top) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(item.0).font(.system(size: 12, design: .monospaced))
-                                        Text(item.1).font(.caption2).foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Button {
-                                        UIPasteboard.general.string = item.0
-                                        onInsert(item.0)
-                                        dismiss()
-                                    } label: { Image(systemName: "doc.on.doc").font(.system(size: 13)) }
-                                    .buttonStyle(.plain)
+        TitleCardDialog(title: "CSS 文本") {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(Self.groups, id: \.0) { group in
+                        VStack(alignment: .leading, spacing: 0) {
+                            Button {
+                                withAnimation(.snappy) {
+                                    if open.contains(group.0) { open.remove(group.0) } else { open.insert(group.0) }
                                 }
-                                .padding(.vertical, 6)
+                            } label: {
+                                HStack {
+                                    Text(group.0).font(.headline)
+                                    Spacer()
+                                    Image(systemName: open.contains(group.0) ? "chevron.up" : "chevron.down")
+                                        .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
+                                }
+                                .frame(minHeight: 50)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            if open.contains(group.0) {
+                                ForEach(Array(group.1.enumerated()), id: \.offset) { _, item in
+                                    HStack(alignment: .top, spacing: 12) {
+                                        (Text(item.0).fontWeight(.semibold).foregroundColor(.primary)
+                                         + Text(item.2 ? ": " : "  ").foregroundColor(.secondary)
+                                         + Text(item.1).foregroundColor(.secondary))
+                                            .font(.subheadline)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        Spacer(minLength: 0)
+                                        Button {
+                                            let text = Self.snippet(item)
+                                            UIPasteboard.general.string = text
+                                            withAnimation { copied = text }
+                                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                                                withAnimation { if copied == text { copied = nil } }
+                                            }
+                                        } label: {
+                                            Image(systemName: "doc.on.doc").font(.system(size: 15)).foregroundStyle(.primary)
+                                                .frame(width: 30, height: 30)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel("复制 \(item.0)")
+                                    }
+                                    .padding(.vertical, 7)
+                                }
+                                .padding(.bottom, 8)
                             }
                         }
+                        .padding(.horizontal, 16)
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.primary.opacity(0.1), lineWidth: 1))
                     }
-                    .padding(.horizontal, 14)
-                    .glassPanel(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 8)
+            }
+            .overlay(alignment: .bottom) {
+                if let copied {
+                    Text("已复制 \(copied)").font(.footnote).lineLimit(1)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(.regularMaterial, in: Capsule())
+                        .padding(.bottom, 8)
+                        .transition(.opacity)
                 }
             }
-            .padding(16)
-        }
-        .themePage(.settings)
-        .navigationTitle("CSS 文本")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { Button("确定") { dismiss() } }
+        } footer: {
+            HStack {
+                Spacer()
+                Button { dismiss() } label: {
+                    Text("确定").font(.body.weight(.semibold)).foregroundStyle(Color(uiColor: .systemBackground))
+                        .padding(.horizontal, 22).padding(.vertical, 11)
+                        .background(Color.primary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
         }
     }
 }
