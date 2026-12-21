@@ -284,7 +284,7 @@ enum BookOpener {
         let paper = UIView(frame: bounds)
         paper.backgroundColor = paperColor
         let stage = BookFlipStage(bounds: bounds, closedFrame: frame, openFrame: bounds, openRadius: 0,
-                                  page: paper, coverImage: cover, backdropColor: paperColor, backdropAlpha: 1)
+                                  page: paper, coverImage: cover, backdropColor: paperColor, backdropAlpha: 0)
         root.view.addSubview(stage)
         stage.apply(0)
         host.isHidden = false
@@ -304,28 +304,37 @@ enum BookOpener {
             }
             present()
 
+            // 先等阅读页排好并截图贴到纸面上，再开始翻书：翻开过程中纸面就是真正的内容，
+            // 动画结束直接换成阅读页（不先出现纯色再淡入），排版也不会挤在动画里造成卡顿
             let gate = RevealGate()
+            var waited = 0
+            while waited < 40, !center.readerReady, token == generation {
+                try? await Task.sleep(nanoseconds: 30_000_000)
+                waited += 1
+            }
+            guard token == generation, overlay === host else { return }
+            if center.readerReady {
+                try? await Task.sleep(nanoseconds: 16_000_000)
+                if let page = snapshot(of: window, rect: bounds) {
+                    let pageView = UIImageView(image: page)
+                    pageView.preferredImageDynamicRange = .standard
+                    pageView.frame = paper.bounds
+                    paper.addSubview(pageView)
+                    gate.pageCaptured = true
+                    gate.contentReady = true
+                }
+            }
             stage.play(from: 0, to: 1, duration: BookFlipCurve.openDuration) {
                 gate.animationDone = true
                 reveal(gate, host: host, token: token)
             }
-            var waited = 0
+            guard !gate.contentReady else { return }
+            // 阅读页排得慢：动画照常播放，排好后淡出动画层
             while waited < 150, !center.readerReady, token == generation {
                 try? await Task.sleep(nanoseconds: 30_000_000)
                 waited += 1
             }
             try? await Task.sleep(nanoseconds: 50_000_000)
-            // 把排好的阅读页截下来贴到翻开的纸面上：动画结束时纸面和真正的阅读页一模一样，
-            // 直接撤掉动画层，不会出现「先一片纯色、再淡入文字」的闪烁
-            if token == generation, overlay === host, let page = snapshot(of: window, rect: bounds) {
-                let pageView = UIImageView(image: page)
-                pageView.preferredImageDynamicRange = .standard
-                pageView.frame = paper.bounds
-                pageView.alpha = 0
-                paper.addSubview(pageView)
-                UIView.animate(withDuration: gate.animationDone ? 0 : 0.12) { pageView.alpha = 1 }
-                gate.pageCaptured = true
-            }
             gate.contentReady = true
             reveal(gate, host: host, token: token)
         }
@@ -333,7 +342,11 @@ enum BookOpener {
 
     private static func reveal(_ gate: RevealGate, host: UIWindow, token: Int) {
         guard gate.animationDone, gate.contentReady, token == generation, overlay === host else { return }
-        UIView.animate(withDuration: gate.pageCaptured ? 0.05 : 0.16, delay: 0, options: [.curveEaseOut]) {
+        if gate.pageCaptured {
+            finish()
+            return
+        }
+        UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut]) {
             host.alpha = 0
         } completion: { _ in
             MainActor.assumeIsolated {
@@ -565,7 +578,7 @@ struct ReaderCloseGesture: UIViewControllerRepresentable {
             dim?.alpha = fromFullScreen ? 0 : (dim?.alpha ?? 0)
             let stage = BookFlipStage(bounds: bounds, closedFrame: target, openFrame: start, openRadius: startRadius,
                                       page: pageSnapshot, coverImage: center.coverImage,
-                                      backdropColor: paperColor, backdropAlpha: fromFullScreen ? 1 : 0)
+                                      backdropColor: paperColor, backdropAlpha: 0)
             window.addSubview(stage)
             stage.apply(1)
             hostView.alpha = 0

@@ -23,14 +23,17 @@ struct TitleDesign: Codable, Hashable, Identifiable {
     enum Decoration: Int, Codable, CaseIterable {
         case none, shortLine, doubleLine, sideBar, diamond, dots, block
 
+        /// 装饰选择里列出的（色块不再提供，旧数据仍能读）
+        static let choices: [Decoration] = [.none, .shortLine, .doubleLine, .sideBar, .diamond, .dots]
+
         var title: String {
             switch self {
             case .none: return "无"
-            case .shortLine: return "短线"
+            case .shortLine: return "渐隐线"
             case .doubleLine: return "上下线"
-            case .sideBar: return "竖条"
-            case .diamond: return "菱形"
-            case .dots: return "花饰"
+            case .sideBar: return "题签竖条"
+            case .diamond: return "章徽"
+            case .dots: return "墨点"
             case .block: return "色块"
             }
         }
@@ -41,8 +44,8 @@ struct TitleDesign: Codable, Hashable, Identifiable {
             case .shortLine: return "minus"
             case .doubleLine: return "equal"
             case .sideBar: return "text.quote"
-            case .diamond: return "suit.diamond"
-            case .dots: return "sparkles"
+            case .diamond: return "sparkle"
+            case .dots: return "ellipsis"
             case .block: return "rectangle.fill"
             }
         }
@@ -85,7 +88,7 @@ struct TitleDesign: Codable, Hashable, Identifiable {
         var number = make(.chapterNumber, "number")
         number.fontScale = numberScale
         number.opacity = numberOpacity
-        number.letterSpacing = 2
+        number.letterSpacing = 3
         number.weight = 400
 
         var texts: [ReaderTitleElement]
@@ -105,23 +108,25 @@ struct TitleDesign: Codable, Hashable, Identifiable {
         case .none, .sideBar:
             elements = texts
         case .shortLine:
+            // 标题下一道渐隐细线：居中两端隐去，靠左 / 靠右从一侧隐去
             var line = make(.line, "line")
-            line.width = 36; line.height = 1.5; line.opacity = 0.4; line.marginTop = 12
+            line.text = align == 1 ? "fade" : (align == 0 ? "fadeRight" : "fadeLeft")
+            line.width = align == 1 ? 64 : 72; line.height = 1; line.opacity = 0.55; line.marginTop = 14
             elements = texts + [line]
         case .doubleLine:
             var top = make(.line, "line-top")
-            top.width = 150; top.height = 1; top.opacity = 0.22; top.marginBottom = 12
+            top.text = "fade"; top.width = 200; top.height = 0.8; top.opacity = 0.4; top.marginBottom = 14
             var bottom = make(.line, "line-bottom")
-            bottom.width = 150; bottom.height = 1; bottom.opacity = 0.22; bottom.marginTop = 12
+            bottom.text = "fade"; bottom.width = 200; bottom.height = 0.8; bottom.opacity = 0.4; bottom.marginTop = 14
             elements = [top] + texts + [bottom]
         case .diamond:
             var ornament = make(.ornament, "ornament")
-            ornament.width = 110; ornament.height = 1; ornament.opacity = 0.45; ornament.marginBottom = 10
+            ornament.text = "star"; ornament.width = 120; ornament.height = 0.8; ornament.opacity = 0.5; ornament.marginBottom = 14
             elements = [ornament] + texts
         case .dots:
-            var dots = make(.text, "dots")
-            dots.text = "◇ ◆ ◇"; dots.fontScale = 0.7; dots.opacity = 0.3; dots.letterSpacing = 6; dots.marginBottom = 8
-            elements = [dots] + texts
+            var dots = make(.ornament, "dots")
+            dots.text = "dots"; dots.width = 40; dots.opacity = 0.4; dots.marginTop = 14
+            elements = texts + [dots]
         case .block:
             var block = make(.block, "block")
             block.width = 28; block.height = 4; block.cornerRadius = 2; block.opacity = 0.6; block.marginBottom = 12
@@ -132,22 +137,26 @@ struct TitleDesign: Codable, Hashable, Identifiable {
 
     /// 内置样式
     static let presets: [TitleDesign] = [
-        TitleDesign(id: "d-simple", name: "简约居中", layout: .nameAbove, align: 1, decoration: .dots,
-                    nameScale: 1.3, nameWeight: 500, topSpacing: 16, gap: 4, bottomSpacing: 24),
-        TitleDesign(id: "d-ink", name: "水墨留白", layout: .numberAbove, align: 1, decoration: .shortLine,
-                    nameScale: 1.45, nameWeight: 300, nameSpacing: 3, numberOpacity: 0.45, topSpacing: 40, gap: 10, bottomSpacing: 36),
-        TitleDesign(id: "d-quote", name: "竖线引用", layout: .numberAbove, align: 0, decoration: .sideBar,
-                    nameScale: 1.3, nameWeight: 600, topSpacing: 18, gap: 4, bottomSpacing: 26),
-        TitleDesign(id: "d-divider", name: "上下分隔", layout: .nameAbove, align: 1, decoration: .doubleLine,
-                    nameScale: 1.25, nameWeight: 500, topSpacing: 18, gap: 4, bottomSpacing: 24),
-        TitleDesign(id: "d-right", name: "右对齐", layout: .numberAbove, align: 2, decoration: .shortLine,
-                    nameScale: 1.35, nameWeight: 600, topSpacing: 20, gap: 4, bottomSpacing: 26),
-        TitleDesign(id: "d-diamond", name: "菱形装饰", layout: .nameAbove, align: 1, decoration: .diamond,
-                    nameScale: 1.35, nameWeight: 600, topSpacing: 20, gap: 6, bottomSpacing: 26),
-        TitleDesign(id: "d-single", name: "单行粗体", layout: .single, align: 1, decoration: .none,
-                    nameScale: 1.3, nameWeight: 700, topSpacing: 16, gap: 0, bottomSpacing: 24),
-        TitleDesign(id: "d-block", name: "色块标记", layout: .numberAbove, align: 0, decoration: .block,
-                    nameScale: 1.3, nameWeight: 600, topSpacing: 20, gap: 4, bottomSpacing: 26),
+        TitleDesign(id: "r-quiet", name: "静页余白", layout: .numberAbove, align: 1, decoration: .shortLine,
+                    nameScale: 1.4, nameWeight: 400, nameSpacing: 2, numberScale: 0.68, numberOpacity: 0.45,
+                    topSpacing: 48, gap: 12, bottomSpacing: 40),
+        TitleDesign(id: "r-tag", name: "左锋题签", layout: .numberAbove, align: 0, decoration: .sideBar,
+                    nameScale: 1.3, nameWeight: 600, nameSpacing: 0.5, numberScale: 0.68, numberOpacity: 0.5,
+                    topSpacing: 24, gap: 8, bottomSpacing: 28),
+        TitleDesign(id: "r-emblem", name: "中央章徽", layout: .numberAbove, align: 1, decoration: .diamond,
+                    nameScale: 1.35, nameWeight: 500, nameSpacing: 1.5, numberScale: 0.68, numberOpacity: 0.5,
+                    topSpacing: 32, gap: 8, bottomSpacing: 34),
+        TitleDesign(id: "r-scroll", name: "书卷双线", layout: .nameAbove, align: 1, decoration: .doubleLine,
+                    nameScale: 1.25, nameWeight: 500, nameSpacing: 3, numberScale: 0.66, numberOpacity: 0.45,
+                    topSpacing: 26, gap: 6, bottomSpacing: 30),
+        TitleDesign(id: "r-ink", name: "墨点", layout: .numberAbove, align: 1, decoration: .dots,
+                    nameScale: 1.3, nameWeight: 600, nameSpacing: 1, numberScale: 0.68, numberOpacity: 0.5,
+                    topSpacing: 30, gap: 8, bottomSpacing: 32),
+        TitleDesign(id: "r-right", name: "右题留白", layout: .numberAbove, align: 2, decoration: .shortLine,
+                    nameScale: 1.35, nameWeight: 600, nameSpacing: 1, numberScale: 0.68, numberOpacity: 0.5,
+                    topSpacing: 36, gap: 6, bottomSpacing: 34),
+        TitleDesign(id: "r-plain", name: "素雅单行", layout: .single, align: 1, decoration: .none,
+                    nameScale: 1.25, nameWeight: 500, nameSpacing: 1, topSpacing: 24, gap: 0, bottomSpacing: 28),
     ]
 }
 
@@ -296,7 +305,14 @@ struct ReaderTitleStylePage: View {
     private func card(_ item: TitleDesign, removable: Bool) -> some View {
         let selected = config.advanced && config.presetID == item.id
         let sample = item.template
-        let mini = ReaderTitleTemplate(elements: sample.elements, topSpacing: 0, bottomSpacing: 0)
+        // 卡片窄：装饰线按比例缩短
+        let mini = ReaderTitleTemplate(elements: sample.elements.map { element in
+            var copy = element
+            if !copy.kind.isTextual { copy.width *= 0.6 }
+            copy.marginTop *= 0.5
+            copy.marginBottom *= 0.5
+            return copy
+        }, topSpacing: 0, bottomSpacing: 0)
         return Button {
             store.apply(item)
         } label: {
@@ -361,7 +377,7 @@ struct ReaderTitleStylePage: View {
         MinePageSection(title: "装饰") {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(TitleDesign.Decoration.allCases, id: \.self) { item in
+                    ForEach(TitleDesign.Decoration.choices, id: \.self) { item in
                         let selected = design.decoration == item
                         Button {
                             change { $0.decoration = item }

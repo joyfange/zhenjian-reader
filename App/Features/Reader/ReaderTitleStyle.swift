@@ -473,6 +473,47 @@ enum ReaderTitleRenderer {
     static func attachmentImage(_ element: ReaderTitleElement, color ink: UIColor) -> UIImage? {
         let width = CGFloat(min(max(element.width, 1), 600))
         switch element.kind {
+        case .line where element.text.hasPrefix("fade"):
+            // 渐隐细线：fade 两端渐隐 · fadeRight 左实右隐 · fadeLeft 左隐右实
+            let height = CGFloat(min(max(element.height, 0.5), 6))
+            return UIGraphicsImageRenderer(size: CGSize(width: width, height: height)).image { context in
+                fadeLine(in: context.cgContext, rect: CGRect(x: 0, y: 0, width: width, height: height), ink: ink, mode: element.text)
+            }
+        case .ornament where element.text == "star" || element.text == "dots":
+            let height: CGFloat = 10
+            return UIGraphicsImageRenderer(size: CGSize(width: width, height: height)).image { context in
+                let cg = context.cgContext
+                let mid = height / 2
+                if element.text == "dots" {
+                    ink.setFill()
+                    let spacing: CGFloat = 9
+                    for index in -1...1 {
+                        let x = width / 2 + CGFloat(index) * spacing
+                        let r: CGFloat = index == 0 ? 1.8 : 1.3
+                        cg.fillEllipse(in: CGRect(x: x - r, y: mid - r, width: r * 2, height: r * 2))
+                    }
+                    return
+                }
+                // 两侧渐隐细线 + 中间四角星
+                let star: CGFloat = 9
+                let gap: CGFloat = 7
+                let side = max((width - star - gap * 2) / 2, 0)
+                let thickness = CGFloat(min(max(element.height, 0.5), 3))
+                fadeLine(in: cg, rect: CGRect(x: 0, y: mid - thickness / 2, width: side, height: thickness), ink: ink, mode: "fadeLeft")
+                fadeLine(in: cg, rect: CGRect(x: width - side, y: mid - thickness / 2, width: side, height: thickness), ink: ink, mode: "fadeRight")
+                let c = CGPoint(x: width / 2, y: mid)
+                let outer = star / 2, inner = star / 7
+                let path = UIBezierPath()
+                for i in 0..<8 {
+                    let angle = CGFloat(i) * .pi / 4 - .pi / 2
+                    let radius = i % 2 == 0 ? outer : inner
+                    let point = CGPoint(x: c.x + cos(angle) * radius, y: c.y + sin(angle) * radius)
+                    if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                }
+                path.close()
+                ink.setFill()
+                path.fill()
+            }
         case .line, .block:
             let height = CGFloat(min(max(element.height, 0.5), 200))
             let fill = element.kind == .block
@@ -616,10 +657,10 @@ enum ReaderTitleRenderer {
                     attributes[.strokeColor] = context.forEngine ? stroke.cgColor as Any : stroke
                 }
                 if element.leadingBar {
-                    let barHeight = max(font.capHeight * 1.5, 6)
-                    let bar = UIGraphicsImageRenderer(size: CGSize(width: 3.5, height: barHeight)).image { _ in
-                        ink.setFill()
-                        UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: 3.5, height: barHeight), cornerRadius: 1.75).fill()
+                    let barHeight = max(font.capHeight * 1.45, 6)
+                    let bar = UIGraphicsImageRenderer(size: CGSize(width: 3, height: barHeight)).image { _ in
+                        ink.withAlphaComponent(0.85).setFill()
+                        UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: 3, height: barHeight), cornerRadius: 1.5).fill()
                     }
                     output.append(imagePiece(bar, key: "bar-\(ink.readerHex)-\(Int(barHeight * 10))", paragraph: paragraph,
                                              context: context, baselineOffset: (font.capHeight - barHeight) / 2))
@@ -653,7 +694,31 @@ enum ReaderTitleRenderer {
         return output
     }
 
+    /// 横向渐隐的细线
+    private static func fadeLine(in cg: CGContext, rect: CGRect, ink: UIColor, mode: String) {
+        guard rect.width > 0 else { return }
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        ink.getRed(&r, green: &g, blue: &b, alpha: &a)
+        let solid = UIColor(red: r, green: g, blue: b, alpha: a).cgColor
+        let clear = UIColor(red: r, green: g, blue: b, alpha: 0).cgColor
+        let colors: [CGColor]
+        let locations: [CGFloat]
+        switch mode {
+        case "fadeRight": colors = [solid, clear]; locations = [0, 1]
+        case "fadeLeft": colors = [clear, solid]; locations = [0, 1]
+        default: colors = [clear, solid, clear]; locations = [0, 0.5, 1]
+        }
+        guard let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray,
+                                        locations: locations) else { return }
+        cg.saveGState()
+        cg.addPath(UIBezierPath(roundedRect: rect, cornerRadius: rect.height / 2).cgPath)
+        cg.clip()
+        cg.drawLinearGradient(gradient, start: CGPoint(x: rect.minX, y: rect.midY), end: CGPoint(x: rect.maxX, y: rect.midY), options: [])
+        cg.restoreGState()
+    }
+
     private static func imageKey(_ element: ReaderTitleElement, ink: UIColor) -> String {
+        (element.kind == .line || element.kind == .ornament ? element.text.filter { $0.isLetter } + "-" : "") +
         "\(element.kind.rawValue)-\(Int(element.width * 10))x\(Int(element.height * 10))-r\(Int(element.cornerRadius * 10))"
             + "-\(ink.readerHex)-\(Int(element.opacity * 100))-\(element.backgroundHex)-\(element.imageName)"
     }
