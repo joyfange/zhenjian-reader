@@ -92,7 +92,7 @@ class ReaderPagerController: UIViewController {
         var items = vm.bookImages()
         var start = items.firstIndex { $0.path == target }
         if start == nil {
-            items = [BookImageItem(path: path, chapter: nil)]
+            items = [BookImageItem(path: path, chapters: [])]
             start = 0
         }
         let viewer = BookImageViewer(items: items, index: start ?? 0) { [weak self] item in

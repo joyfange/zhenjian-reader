@@ -407,47 +407,60 @@ final class ReaderViewModel: ObservableObject {
 
     private var cachedBookImages: [BookImageItem]?
 
-    /// 全书插图（封面在最前，然后按章节顺序）：给插图浏览用
+    /// 全书插图：EPUB 按书里登记的图片顺序（和 Reeden 一致，含封面、只在样式里用到的图）；
+    /// 其他格式只有封面。每张图记下用到它的章节，给「定位原文」用
     func bookImages() -> [BookImageItem] {
         if let cachedBookImages { return cachedBookImages }
         var result: [BookImageItem] = []
         var seen = Set<String>()
-        if let cover = BookStorage.coverURL(relativePath: book.coverPath)?.standardizedFileURL.path,
-           FileManager.default.fileExists(atPath: cover) {
-            result.append(BookImageItem(path: cover, chapter: nil))
-            seen.insert(cover)
-        }
         if isEPUB {
-            let pattern = try? NSRegularExpression(
-                pattern: "<(?:img|image)\\b[^>]*?(?:src|xlink:href|href)\\s*=\\s*[\"']([^\"']+)[\"']",
-                options: [.caseInsensitive])
+            var chapterTexts: [(Int, String)] = []
             for (index, chapter) in chapters.enumerated() {
-                guard let href = chapter.href else { continue }
-                let file = contentRoot.appending(path: href)
-                guard let html = try? String(contentsOf: file, encoding: .utf8), let pattern else { continue }
-                let range = NSRange(html.startIndex..., in: html)
-                for match in pattern.matches(in: html, range: range) {
-                    guard let srcRange = Range(match.range(at: 1), in: html) else { continue }
-                    var src = String(html[srcRange])
-                    if let hash = src.firstIndex(of: "#") { src = String(src[..<hash]) }
-                    src = src.removingPercentEncoding ?? src
-                    guard !src.isEmpty, !src.hasPrefix("data:"), !src.hasPrefix("http") else { continue }
-                    let path = URL(fileURLWithPath: src, relativeTo: file.deletingLastPathComponent())
-                        .standardizedFileURL.path
-                    guard FileManager.default.fileExists(atPath: path), !seen.contains(path) else { continue }
-                    seen.insert(path)
-                    result.append(BookImageItem(path: path, chapter: index))
-                }
+                guard let href = chapter.href,
+                      let html = try? String(contentsOf: contentRoot.appending(path: href), encoding: .utf8) else { continue }
+                chapterTexts.append((index, html.removingPercentEncoding ?? html))
             }
+            for path in manifestImagePaths() where !seen.contains(path) {
+                seen.insert(path)
+                let name = (path as NSString).lastPathComponent
+                let used = chapterTexts.filter { $0.1.contains(name) }.map(\.0)
+                result.append(BookImageItem(path: path, chapters: used))
+            }
+        }
+        if result.isEmpty, let cover = BookStorage.coverURL(relativePath: book.coverPath)?.standardizedFileURL.path,
+           FileManager.default.fileExists(atPath: cover) {
+            result.append(BookImageItem(path: cover, chapters: []))
         }
         cachedBookImages = result
         return result
     }
 
+    /// OPF 清单里的图片（按登记顺序），绝对路径
+    private func manifestImagePaths() -> [String] {
+        guard let containerData = try? Data(contentsOf: contentRoot.appending(path: "META-INF/container.xml")),
+              let container = XMLTree.parse(containerData),
+              let rootfile = container.descendant(where: { $0.name == "rootfile" }),
+              let opfPath = rootfile.attributes["full-path"],
+              let opfData = try? Data(contentsOf: contentRoot.appending(path: opfPath.removingPercentEncoding ?? opfPath)),
+              let package = XMLTree.parse(opfData) else { return [] }
+        let opfURL = contentRoot.appending(path: opfPath.removingPercentEncoding ?? opfPath)
+        var paths: [String] = []
+        for item in package.descendants("item") {
+            guard let href = item.attributes["href"],
+                  (item.attributes["media-type"] ?? "").lowercased().hasPrefix("image/") else { continue }
+            let decoded = href.removingPercentEncoding ?? href
+            let path = URL(fileURLWithPath: decoded, relativeTo: opfURL.deletingLastPathComponent()).standardizedFileURL.path
+            if FileManager.default.fileExists(atPath: path) { paths.append(path) }
+        }
+        return paths
+    }
+
     /// 定位原文：跳到这张插图所在的页；找不到返回 false
     func locateImage(_ item: BookImageItem) -> Bool {
         let target = URL(fileURLWithPath: item.path).standardizedFileURL.path
-        let candidates: [Int] = item.chapter.map { [$0] } ?? []
+        // 先找当前章，再按顺序找其他用到它的章节
+        let current = position.chapter
+        let candidates = item.chapters.contains(current) ? [current] + item.chapters.filter { $0 != current } : item.chapters
         for chapter in candidates where chapters.indices.contains(chapter) {
             let text = layout(for: chapter).text
             var found: Int?

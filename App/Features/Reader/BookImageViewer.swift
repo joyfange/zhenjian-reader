@@ -1,14 +1,29 @@
 import UIKit
 import Photos
 
-/// 书里的一张插图：文件路径 + 所在章节（封面没有章节）
+/// 书里的一张插图：文件路径 + 用到它的章节（封面等没有）
 struct BookImageItem: Hashable {
     let path: String
-    let chapter: Int?
+    let chapters: [Int]
+}
+
+/// 看图背景：自动 → 白底 → 黑底 → 自动
+private enum ViewerBackground: Int {
+    case auto, white, black
+
+    var title: String {
+        switch self {
+        case .auto: "自动"
+        case .white: "白底"
+        case .black: "黑底"
+        }
+    }
+
+    var next: ViewerBackground { ViewerBackground(rawValue: (rawValue + 1) % 3) ?? .auto }
 }
 
 /// 全书插图浏览（参照 Reeden）：黑底全屏、左右滑动看全书插图、顶部「第几张 / 共几张」，
-/// 底部工具栏：旋转、自动（背景跟随图片颜色）、全部（全书插图网格）、定位原文、关闭、保存。
+/// 底部工具栏：旋转、背景（自动 / 白底 / 黑底）、全部（全书插图网格）、定位原文、关闭、保存。
 /// 单击隐藏 / 显示工具栏，双击放大，双指缩放，下拉关闭。
 final class BookImageViewer: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
     private var items: [BookImageItem]
@@ -16,7 +31,8 @@ final class BookImageViewer: UIViewController, UICollectionViewDataSource, UICol
     /// 定位原文：返回 true 表示已跳转（关闭浏览）；false 弹提示
     private let locate: (BookImageItem) -> Bool
     private var rotations: [Int: Int] = [:]
-    private var autoBackground = false
+    private var background = ViewerBackground.auto
+    private var backgroundButton: UIButton?
     private var chromeHidden = false
 
     private lazy var collection: UICollectionView = {
@@ -36,6 +52,7 @@ final class BookImageViewer: UIViewController, UICollectionViewDataSource, UICol
     }()
     private let counter = PaddingLabel()
     private let toolbar = UIStackView()
+    private let toolbarBackground = UIView()
     private let toast = PaddingLabel()
     private var didScrollToStart = false
     private var panStart: CGPoint = .zero
@@ -68,19 +85,25 @@ final class BookImageViewer: UIViewController, UICollectionViewDataSource, UICol
         counter.clipsToBounds = true
         view.addSubview(counter)
 
+        toolbarBackground.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+        toolbarBackground.layer.cornerRadius = 10
+        toolbarBackground.layer.cornerCurve = .continuous
+        view.addSubview(toolbarBackground)
         toolbar.axis = .horizontal
-        toolbar.spacing = 4
-        toolbar.distribution = .fillEqually
+        toolbar.spacing = 0
+        toolbar.distribution = .fillProportionally
         let buttons: [(String, String, Selector)] = [
             ("旋转", "arrow.clockwise", #selector(rotate)),
-            ("自动", "paintpalette", #selector(toggleAuto)),
+            ("自动", "paintpalette", #selector(cycleBackground)),
             ("全部", "square.grid.2x2", #selector(showAll)),
             ("定位原文", "scope", #selector(locateOriginal)),
             ("关闭", "xmark", #selector(close)),
             ("保存", "square.and.arrow.down", #selector(save)),
         ]
         for (title, icon, action) in buttons {
-            toolbar.addArrangedSubview(toolButton(title: title, icon: icon, action: action))
+            let button = toolButton(title: title, icon: icon, action: action)
+            if action == #selector(cycleBackground) { backgroundButton = button }
+            toolbar.addArrangedSubview(button)
         }
         view.addSubview(toolbar)
 
@@ -110,11 +133,15 @@ final class BookImageViewer: UIViewController, UICollectionViewDataSource, UICol
         (collection.collectionViewLayout as? UICollectionViewFlowLayout)?.itemSize = bounds.size
         collection.collectionViewLayout.invalidateLayout()
         let counterSize = counter.intrinsicContentSize
-        counter.frame = CGRect(x: (bounds.width - counterSize.width) / 2, y: insets.top + 40,
+        counter.frame = CGRect(x: (bounds.width - counterSize.width) / 2, y: insets.top + 64,
                                width: counterSize.width, height: 22)
-        let barWidth = min(bounds.width - 24, 330)
-        toolbar.frame = CGRect(x: bounds.width - barWidth - 12, y: bounds.height - insets.bottom - 56,
-                               width: barWidth, height: 48)
+        // 工具栏：右下角一条深色半透明圆角条
+        let fitting = toolbar.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        let barWidth = min(bounds.width - 24, max(fitting.width, 270))
+        let barFrame = CGRect(x: bounds.width - barWidth - 16, y: bounds.height - insets.bottom - 44 - 50,
+                              width: barWidth, height: 50)
+        toolbarBackground.frame = barFrame
+        toolbar.frame = barFrame.insetBy(dx: 6, dy: 0)
         if !didScrollToStart, bounds.width > 0 {
             didScrollToStart = true
             collection.layoutIfNeeded()
@@ -127,18 +154,14 @@ final class BookImageViewer: UIViewController, UICollectionViewDataSource, UICol
         var config = UIButton.Configuration.plain()
         config.image = UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular))
         config.imagePlacement = .top
-        config.imagePadding = 3
+        config.imagePadding = 2
         config.baseForegroundColor = .white
-        config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0)
+        config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)
         var attributed = AttributedString(title)
-        attributed.font = .systemFont(ofSize: 10)
+        attributed.font = .systemFont(ofSize: 13)
         config.attributedTitle = attributed
         let button = UIButton(configuration: config)
         button.addTarget(self, action: action, for: .touchUpInside)
-        button.layer.shadowColor = UIColor.black.cgColor
-        button.layer.shadowOpacity = 0.35
-        button.layer.shadowRadius = 3
-        button.layer.shadowOffset = .zero
         return button
     }
 
@@ -148,6 +171,7 @@ final class BookImageViewer: UIViewController, UICollectionViewDataSource, UICol
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "cell", for: indexPath) as! ZoomImageCell
+        cell.fitInsets = UIEdgeInsets(top: view.safeAreaInsets.top, left: 0, bottom: view.safeAreaInsets.bottom, right: 0)
         cell.configure(path: items[indexPath.item].path, rotation: rotations[indexPath.item] ?? 0)
         return cell
     }
@@ -181,6 +205,7 @@ final class BookImageViewer: UIViewController, UICollectionViewDataSource, UICol
         chromeHidden.toggle()
         UIView.animate(withDuration: 0.2) {
             self.toolbar.alpha = self.chromeHidden ? 0 : 1
+            self.toolbarBackground.alpha = self.chromeHidden ? 0 : 1
             self.counter.alpha = self.chromeHidden ? 0 : 1
             self.setNeedsStatusBarAppearanceUpdate()
         }
@@ -192,21 +217,34 @@ final class BookImageViewer: UIViewController, UICollectionViewDataSource, UICol
         currentCell?.setRotation(value, animated: true)
     }
 
-    /// 自动：背景跟随这张图的主色（再点回到黑色）
-    @objc private func toggleAuto() {
-        autoBackground.toggle()
+    /// 背景：自动（按图片决定，深色透明图用白底，其余黑底）→ 白底 → 黑底
+    @objc private func cycleBackground() {
+        background = background.next
+        if var config = backgroundButton?.configuration {
+            var attributed = AttributedString(background.title)
+            attributed.font = .systemFont(ofSize: 13)
+            config.attributedTitle = attributed
+            backgroundButton?.configuration = config
+        }
         applyBackground()
-        showToast(autoBackground ? "背景跟随图片颜色" : "黑色背景")
     }
 
     private func applyBackground() {
-        guard autoBackground, items.indices.contains(index),
-              let image = ReaderImageCache.image(at: items[index].path) else {
-            UIView.animate(withDuration: 0.25) { self.view.backgroundColor = .black }
-            return
+        let color: UIColor
+        switch background {
+        case .white:
+            color = .white
+        case .black:
+            color = .black
+        case .auto:
+            if items.indices.contains(index), let image = ReaderImageCache.image(at: items[index].path),
+               image.hasTransparency, image.isMostlyDark {
+                color = .white
+            } else {
+                color = .black
+            }
         }
-        let color = image.averageColor?.darkened ?? .black
-        UIView.animate(withDuration: 0.25) { self.view.backgroundColor = color }
+        UIView.animate(withDuration: 0.2) { self.view.backgroundColor = color }
     }
 
     @objc private func showAll() {
@@ -302,6 +340,8 @@ private final class ZoomImageCell: UICollectionViewCell, UIScrollViewDelegate {
     private let imageView = UIImageView()
     private var image: UIImage?
     private var rotation = 0
+    /// 图片放在状态栏和底部横条之间
+    var fitInsets: UIEdgeInsets = .zero
 
     var isZoomed: Bool { scrollView.zoomScale > 1.01 }
 
@@ -354,13 +394,14 @@ private final class ZoomImageCell: UICollectionViewCell, UIScrollViewDelegate {
         guard let image, image.size.width > 0, image.size.height > 0, bounds.width > 0 else { return }
         let sideways = rotation % 2 == 1
         let visual = sideways ? CGSize(width: image.size.height, height: image.size.width) : image.size
-        let scale = min(bounds.width / visual.width, bounds.height / visual.height)
+        let area = CGRect(origin: .zero, size: bounds.size).inset(by: fitInsets)
+        let scale = min(area.width / visual.width, area.height / visual.height)
         let fitted = CGSize(width: image.size.width * scale, height: image.size.height * scale)
         imageView.transform = .identity
         imageView.bounds = CGRect(origin: .zero, size: fitted)
         imageView.transform = CGAffineTransform(rotationAngle: CGFloat(rotation) * .pi / 2)
         scrollView.contentSize = bounds.size
-        imageView.center = CGPoint(x: bounds.midX - bounds.minX, y: bounds.midY - bounds.minY)
+        imageView.center = CGPoint(x: area.midX, y: area.midY)
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
@@ -495,25 +536,26 @@ final class PaddingLabel: UILabel {
 }
 
 private extension UIImage {
-    /// 缩到 1×1 取平均色
-    var averageColor: UIColor? {
-        guard let cgImage else { return nil }
-        var pixel = [UInt8](repeating: 0, count: 4)
-        guard let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-                                      space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        context.interpolationQuality = .medium
-        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-        return UIColor(red: CGFloat(pixel[0]) / 255, green: CGFloat(pixel[1]) / 255,
-                       blue: CGFloat(pixel[2]) / 255, alpha: 1)
+    var hasTransparency: Bool {
+        guard let alpha = cgImage?.alphaInfo else { return false }
+        return alpha == .first || alpha == .last || alpha == .premultipliedFirst || alpha == .premultipliedLast
     }
-}
 
-private extension UIColor {
-    /// 压暗一些，白色工具栏在上面看得清
-    var darkened: UIColor {
-        var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
-        getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
-        return UIColor(hue: hue, saturation: saturation, brightness: min(brightness, 0.45), alpha: 1)
+    /// 缩到 8×8 看平均亮度（只算不透明像素）
+    var isMostlyDark: Bool {
+        guard let cgImage else { return false }
+        var pixels = [UInt8](repeating: 0, count: 8 * 8 * 4)
+        guard let context = CGContext(data: &pixels, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: 8, height: 8))
+        var total: CGFloat = 0
+        var count: CGFloat = 0
+        for i in stride(from: 0, to: pixels.count, by: 4) where pixels[i + 3] > 40 {
+            let a = CGFloat(pixels[i + 3]) / 255
+            total += (CGFloat(pixels[i]) * 0.299 + CGFloat(pixels[i + 1]) * 0.587 + CGFloat(pixels[i + 2]) * 0.114) / 255 / a
+            count += 1
+        }
+        return count > 0 && total / count < 0.35
     }
 }
