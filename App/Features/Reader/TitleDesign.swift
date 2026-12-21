@@ -85,11 +85,12 @@ struct TitleDesign: Codable, Hashable, Identifiable {
     var headerFade = 0
     /// 贴顶出血：铺满屏幕顶部和两边
     var headerBleed = false
+    var headerCorner = 10.0
 
     private enum CodingKeys: String, CodingKey {
         case id, name, layout, align, decoration, nameScale, nameWeight, nameSpacing, numberScale, numberOpacity,
              topSpacing, gap, bottomSpacing, headerEnabled, headerImages, headerMode, headerHeight,
-             headerCrop, headerBrightness, headerWidth, headerGap, headerSkipExisting, headerFade, headerBleed
+             headerCrop, headerBrightness, headerWidth, headerGap, headerSkipExisting, headerFade, headerBleed, headerCorner
     }
 
     init(id: String = "custom", name: String = "自定义", layout: Layout = .numberAbove, align: Int = 1,
@@ -117,6 +118,7 @@ struct TitleDesign: Codable, Hashable, Identifiable {
         headerBrightness = v(.headerBrightness, headerBrightness); headerWidth = v(.headerWidth, headerWidth)
         headerGap = v(.headerGap, headerGap); headerSkipExisting = v(.headerSkipExisting, headerSkipExisting)
         headerFade = v(.headerFade, headerFade); headerBleed = v(.headerBleed, headerBleed)
+        headerCorner = v(.headerCorner, headerCorner)
     }
 
     /// 生成排版用的元素组合
@@ -192,7 +194,7 @@ struct TitleDesign: Codable, Hashable, Identifiable {
                                      bleed: headerBleed).raw
             header.width = 1000
             header.height = headerHeight
-            header.cornerRadius = headerBleed ? 0 : 10
+            header.cornerRadius = headerBleed ? 0 : headerCorner
             header.align = 1
             header.marginTop = 0
             header.marginBottom = headerGap
@@ -598,6 +600,9 @@ struct ReaderTitleStylePage: View {
                     MinePageDivider()
                     ValueSlider(title: "宽度", value: binding(\.headerWidth), range: 0.4...1, step: 0.05,
                                 format: { "\(Int(($0 * 100).rounded()))" }, unit: "%")
+                    MinePageDivider()
+                    ValueSlider(title: "圆角", value: binding(\.headerCorner), range: 0...30, step: 1,
+                                format: { "\(Int($0))" }, unit: "pt")
                 }
                 MinePageDivider()
                 ValueSlider(title: "亮度", value: binding(\.headerBrightness), range: 0.4...1, step: 0.05,

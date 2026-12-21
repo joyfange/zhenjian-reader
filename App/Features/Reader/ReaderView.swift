@@ -138,7 +138,7 @@ struct ReaderView: View {
             ReadingStatsStore.shared.resetListeningMark()
             ReadingStatsStore.shared.beginReading(vm.book.id)
             // 开书动画还在播时先不调亮度（否则书架会跟着变暗）；动画结束再慢慢调
-            if !BookOpener.isAnimating { applyScreenSettings(animated: true) }
+            if !BookOpener.isAnimating { applyScreenSettings(duration: 0.3) }
             OrientationLock.apply(ReaderOrientation.current.mask)
             consumeJump()
         }
@@ -167,10 +167,15 @@ struct ReaderView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: BookCloser.willClose)) { _ in
             // 合书动画一开始就把亮度慢慢调回系统值，免得回到书架后才突然变亮
-            restoreScreenSettings(duration: 0.2)
+            // 和合书动画同步把亮度调回去：书合上、书架露出来时正好是原来的亮度
+            restoreScreenSettings(duration: BookFlipCurve.closeDuration)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: BookOpener.willPlayOpen)) { _ in
+            // 和翻书动画同步调亮度：书翻开到满屏时正好到阅读亮度，不会先出现再「由暗变亮」
+            applyScreenSettings(duration: BookFlipCurve.openDuration)
         }
         .onReceive(NotificationCenter.default.publisher(for: BookOpener.didFinishOpen)) { _ in
-            applyScreenSettings(animated: true)
+            if originalBrightness == nil { applyScreenSettings(duration: 0.2) }
         }
         .onChange(of: settings.keepScreenOn) { _, _ in applyScreenSettings() }
         .onChange(of: settings.useSystemBrightness) { _, _ in applyScreenSettings() }
@@ -216,7 +221,7 @@ struct ReaderView: View {
 
     /// 阅读亮度直接调屏幕亮度（和以前一样能调到最亮）；只在阅读页露出来以后调，合书一开始就调回去，
     /// 所以书架在开书、合书时都保持原来的亮度
-    private func applyScreenSettings(animated: Bool = false) {
+    private func applyScreenSettings(duration: TimeInterval = 0) {
         UIApplication.shared.isIdleTimerDisabled = settings.keepScreenOn || (vm.speech.isActive && vm.speech.wakeLock)
         guard let screen else { return }
         if settings.useSystemBrightness {
@@ -226,7 +231,7 @@ struct ReaderView: View {
             }
         } else {
             if originalBrightness == nil { originalBrightness = screen.brightness }
-            BrightnessRamp.set(CGFloat(min(max(settings.brightness, 0.02), 1)), on: screen, duration: animated ? 0.35 : 0)
+            BrightnessRamp.set(CGFloat(min(max(settings.brightness, 0.02), 1)), on: screen, duration: duration)
         }
     }
 

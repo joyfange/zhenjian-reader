@@ -253,6 +253,8 @@ enum BookOpener {
     private static var generation = 0
     /// 开书动画结束、阅读页真正露出来（阅读页这时才调亮度）
     static let didFinishOpen = Notification.Name("ZhenjianReaderDidFinishOpen")
+    /// 翻书动画开始播放（阅读页跟着动画同步调亮度）
+    static let willPlayOpen = Notification.Name("ZhenjianReaderWillPlayOpen")
     static var isAnimating: Bool { overlay != nil }
 
     /// 播放开书动画；书不在屏幕上或开启了「减弱动态效果」时直接呈现
@@ -334,6 +336,7 @@ enum BookOpener {
                     gate.contentReady = true
                 }
             }
+            NotificationCenter.default.post(name: willPlayOpen, object: nil)
             stage.play(from: 0, to: 1, duration: BookFlipCurve.openDuration) {
                 gate.animationDone = true
                 reveal(gate, host: host, token: token)

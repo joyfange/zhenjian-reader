@@ -803,6 +803,38 @@ enum ReaderTitleRenderer {
         (element.kind == .line || element.kind == .ornament ? element.text.filter { $0.isLetter } + "-" : "") +
         "\(element.kind.rawValue)-\(Int(element.width * 10))x\(Int(element.height * 10))-r\(Int(element.cornerRadius * 10))"
             + "-\(ink.readerHex)-\(Int(element.opacity * 100))-\(element.backgroundHex)-\(element.imageName)"
+            // 头图的裁切位置、亮度、渐隐等都存在 text 里：必须算进缓存键，否则阅读页一直用旧图，调了看不出效果
+            + (element.id == "td-header" ? "-h" + element.text : "")
+    }
+}
+
+extension ReaderTitleRenderer {
+    /// 章首已经有插图：标题前面有图片，或标题后第一个有内容的位置就是图片
+    /// （以前只看标题前有没有 U+FFFC，书里别的占位符也会被当成插图，导致没插图的章节也不加头图）
+    static func chapterOpensWithImage(_ text: NSAttributedString, titleRange: NSRange) -> Bool {
+        let length = text.length
+        guard length > 0 else { return false }
+        func isImage(at index: Int) -> Bool {
+            text.attribute(.readerImagePath, at: index, effectiveRange: nil) != nil
+                && text.attribute(.readerImageFitSize, at: index, effectiveRange: nil) == nil
+        }
+        let before = min(max(titleRange.location, 0), length)
+        if before > 0 {
+            var found = false
+            text.enumerateAttribute(.readerImagePath, in: NSRange(location: 0, length: before)) { value, range, stop in
+                if value != nil, isImage(at: range.location) { found = true; stop.pointee = true }
+            }
+            if found { return true }
+        }
+        let string = text.string as NSString
+        var index = min(NSMaxRange(titleRange), length)
+        let blanks = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{3000}\u{2028}\u{2029}"))
+        while index < length {
+            if isImage(at: index) { return true }
+            guard let scalar = UnicodeScalar(string.character(at: index)), blanks.contains(scalar) else { return false }
+            index += 1
+        }
+        return false
     }
 }
 
@@ -855,8 +887,7 @@ extension ReaderTitleRenderer {
         var template = titleStyle.template(dark: style.palette.isDark)
         // 「跳过已有头图的章节」：标题前面已经有插图时不再加头图
         if let header = template.elements.first(where: { $0.id == "td-header" }),
-           HeaderSpec(header.text).skipExisting, range.location > 0,
-           (base.string as NSString).substring(to: range.location).contains("\u{FFFC}") {
+           HeaderSpec(header.text).skipExisting, chapterOpensWithImage(base, titleRange: range) {
             template.elements.removeAll { $0.id == "td-header" }
         }
         let context = ReaderTitleRenderContext(
