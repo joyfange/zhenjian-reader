@@ -286,7 +286,12 @@ struct TitleEnvironment {
 struct TitleRenderResult {
     var card: UIImage
     var cardPath: String
+    /// 卡片图的尺寸（比标题区多出上下留边，画在标题区中间）
     var cardSize: CGSize
+    /// 标题区在正文里占的高度
+    var lineHeight: CGFloat
+    /// 标题与正文之间的距离（单独一行空白）
+    var bottomSpacing: CGFloat
     var header: (image: UIImage, path: String, size: CGSize, lineHeight: CGFloat, bleed: Bool)?
     var spacer: CGFloat
 }
@@ -483,21 +488,23 @@ enum ChapterTitleRenderer {
             case .behind: headerLine = max((headerSize.height - boxHeight) / 2, 6)
             }
         }
-        let bottomSpacing = CGFloat(max(style.layout.bottomSpacing, 0))
+        // 标题区（排版占的高度）：内容、最小高度、独占一页；图片只画卡片附近，在标题区里上下居中
+        let bottomSpacing = fullPage ? 0 : CGFloat(max(style.layout.bottomSpacing, 0))
+        let room = max(env.pageHeight - spacer - headerLine - bottomSpacing - 2, 40)
         var areaHeight = max(boxHeight, CGFloat(max(style.layout.minHeight, 0)))
-        var cardHeight = areaHeight + bottomSpacing
-        if fullPage {
-            cardHeight = max(env.pageHeight - spacer - headerLine - 2, boxHeight + 4)
-            areaHeight = cardHeight
-        }
-        cardHeight = min(cardHeight, max(env.pageHeight - spacer - headerLine - 2, 40))
-        areaHeight = min(areaHeight, cardHeight)
-
+        if fullPage { areaHeight = max(env.pageHeight - spacer - headerLine - 2, boxHeight) }
+        areaHeight = min(areaHeight, room)
+        // 阴影、角花、水印会超出盒子：图片上下各多留一些
+        var margin: CGFloat = 16
+        if style.watermark.enabled { margin = max(margin, CGFloat(env.bodySize * style.watermark.size) * 0.7) }
+        let valign = fullPage ? TitleVAlign.center : style.layout.verticalAlign
+        let spansArea = valign != .center && areaHeight > boxHeight + 0.5
+        let imageHeight = (spansArea ? areaHeight : boxHeight) + margin * 2
         let boxY: CGFloat
-        switch fullPage ? TitleVAlign.center : style.layout.verticalAlign {
-        case .top: boxY = 0
-        case .center: boxY = max((areaHeight - boxHeight) / 2, 0)
-        case .bottom: boxY = max(areaHeight - boxHeight, 0)
+        switch spansArea ? valign : .center {
+        case .top: boxY = margin
+        case .center: boxY = margin
+        case .bottom: boxY = margin + max(areaHeight - boxHeight, 0)
         }
         let boxX: CGFloat
         switch style.layout.align {
@@ -515,7 +522,7 @@ enum ChapterTitleRenderer {
         let avatarRect = CGRect(x: boxRect.minX + CGFloat(box.borderLeft) + padL, y: boxRect.midY - avatarDiameter / 2,
                                 width: avatarDiameter, height: avatarDiameter)
 
-        let cardSize = CGSize(width: canvasWidth, height: max(ceil(cardHeight), 4))
+        let cardSize = CGSize(width: canvasWidth, height: max(ceil(imageHeight), 4))
         let cacheKey = "card|" + json(style) + "|\(parts.plain)|\(parts.kind)|\(env.signature)|\(env.chapterIndex)|\(fullPage)|\(headerSource?.1 ?? "")"
         guard let card = TitleRenderCache.path(key: cacheKey, make: {
             drawCard(size: cardSize, items: items, style: style, env: env, boxRect: boxRect, contentRect: contentRect,
@@ -536,7 +543,8 @@ enum ChapterTitleRenderer {
                 header = (drawn.image, drawn.path, headerSize, headerLine, bleed)
             }
         }
-        return TitleRenderResult(card: card.image, cardPath: card.path, cardSize: cardSize, header: header, spacer: spacer)
+        return TitleRenderResult(card: card.image, cardPath: card.path, cardSize: cardSize, lineHeight: max(ceil(areaHeight), 4),
+                                 bottomSpacing: bottomSpacing, header: header, spacer: spacer)
     }
 
     // MARK: 组装内容
@@ -1259,16 +1267,20 @@ enum ChapterTitleRenderer {
         guard let result = render(parts: parts, style: copy, env: env, includeHeader: true) else { return nil }
         let headerHeight = result.header.map { max($0.size.height, $0.lineHeight) } ?? 0
         let cardTop = result.header?.lineHeight ?? 0
-        let total = max(cardTop + result.cardSize.height, headerHeight)
+        let overflow = max((result.cardSize.height - result.lineHeight) / 2, 0)
+        let total = overflow * 2 + max(cardTop + result.lineHeight, headerHeight)
         let format = UIGraphicsImageRendererFormat()
         format.scale = renderScale()
         format.opaque = false
         return UIGraphicsImageRenderer(size: CGSize(width: width, height: max(total, 10)), format: format).image { _ in
             if let header = result.header {
                 let x = (width - header.size.width) / 2
-                header.image.draw(in: CGRect(x: x, y: 0, width: header.size.width, height: header.size.height))
+                // 出血头图画成了「顶部留白 + 头图」，缩略图只取头图部分
+                let drawHeight = header.bleed ? header.image.size.height * (header.size.width / max(header.image.size.width, 1)) : header.size.height
+                header.image.draw(in: CGRect(x: x, y: overflow + header.size.height - drawHeight, width: header.size.width, height: drawHeight))
             }
-            result.card.draw(in: CGRect(x: 0, y: cardTop, width: result.cardSize.width, height: result.cardSize.height))
+            result.card.draw(in: CGRect(x: 0, y: overflow + cardTop + (result.lineHeight - result.cardSize.height) / 2,
+                                        width: result.cardSize.width, height: result.cardSize.height))
         }
     }
 }
@@ -1329,10 +1341,19 @@ enum ChapterTitleTypesetter {
             output.append(placeholder(width: result.cardSize.width, height: header.lineHeight, extra: extra))
             output.append(lineBreak())
         }
-        output.append(placeholder(width: result.cardSize.width, height: result.cardSize.height, extra: [.readerImagePath: result.cardPath]))
-        // 隐藏的标题文字：几乎不占宽度、透明
+        // 卡片：占标题区的高度，图片按记下的尺寸画在这一行的正中
+        output.append(placeholder(width: result.cardSize.width, height: result.lineHeight, extra: [
+            .readerImagePath: result.cardPath,
+            .readerImageFitSize: NSValue(cgSize: result.cardSize),
+            .readerImageAlign: NSNumber(value: 1),
+        ]))
+        // 隐藏的标题文字：几乎不占宽度、透明（搜索、朗读用）
         let hidden = title.replacingOccurrences(of: "\n", with: " ")
         if !hidden.isEmpty { output.append(NSAttributedString(string: hidden, attributes: baseAttributes())) }
+        if result.bottomSpacing > 0.5 {
+            output.append(lineBreak())
+            output.append(placeholder(width: 1, height: result.bottomSpacing, extra: [:]))
+        }
         return output
     }
 
