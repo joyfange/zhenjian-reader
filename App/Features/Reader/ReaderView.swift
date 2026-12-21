@@ -69,14 +69,6 @@ struct ReaderView: View {
                             DispatchQueue.main.async { BookTransitionCenter.shared.readerReady = true }
                         }
                 }
-                // 阅读亮度：只给书页盖一层暗色，不改系统屏幕亮度
-                // （改系统亮度会让开书时整块屏幕先暗一下、合书回书架时再亮回来）
-                if !settings.useSystemBrightness, settings.brightness < 0.999 {
-                    Color.black
-                        .opacity(0.85 * (1 - min(max(settings.brightness, 0.02), 1)))
-                        .ignoresSafeArea()
-                        .allowsHitTesting(false)
-                }
                 ReaderMenu(vm: vm, settings: settings, systemDark: systemDark) { close() }
                     .allowsHitTesting(vm.showMenu)
                 ReadAloudCapsule(vm: vm, speech: vm.speech, barsVisible: vm.showMenu)
@@ -145,7 +137,8 @@ struct ReaderView: View {
             vm.speech.setReaderVisible(true)
             ReadingStatsStore.shared.resetListeningMark()
             ReadingStatsStore.shared.beginReading(vm.book.id)
-            applyScreenSettings(animated: true)
+            // 开书动画还在播时先不调亮度（否则书架会跟着变暗）；动画结束再慢慢调
+            if !BookOpener.isAnimating { applyScreenSettings(animated: true) }
             OrientationLock.apply(ReaderOrientation.current.mask)
             consumeJump()
         }
@@ -174,7 +167,10 @@ struct ReaderView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: BookCloser.willClose)) { _ in
             // 合书动画一开始就把亮度慢慢调回系统值，免得回到书架后才突然变亮
-            restoreScreenSettings()
+            restoreScreenSettings(duration: 0.2)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: BookOpener.didFinishOpen)) { _ in
+            applyScreenSettings(animated: true)
         }
         .onChange(of: settings.keepScreenOn) { _, _ in applyScreenSettings() }
         .onChange(of: settings.useSystemBrightness) { _, _ in applyScreenSettings() }
@@ -218,13 +214,28 @@ struct ReaderView: View {
 
     private var screen: UIScreen? { BookOpener.keyWindow()?.windowScene?.screen }
 
-    /// 只管常亮；阅读亮度用书页上的暗色层实现，不再改系统屏幕亮度
+    /// 阅读亮度直接调屏幕亮度（和以前一样能调到最亮）；只在阅读页露出来以后调，合书一开始就调回去，
+    /// 所以书架在开书、合书时都保持原来的亮度
     private func applyScreenSettings(animated: Bool = false) {
         UIApplication.shared.isIdleTimerDisabled = settings.keepScreenOn || (vm.speech.isActive && vm.speech.wakeLock)
+        guard let screen else { return }
+        if settings.useSystemBrightness {
+            if let original = originalBrightness {
+                BrightnessRamp.set(original, on: screen, duration: 0.3)
+                originalBrightness = nil
+            }
+        } else {
+            if originalBrightness == nil { originalBrightness = screen.brightness }
+            BrightnessRamp.set(CGFloat(min(max(settings.brightness, 0.02), 1)), on: screen, duration: animated ? 0.35 : 0)
+        }
     }
 
-    private func restoreScreenSettings() {
+    private func restoreScreenSettings(duration: TimeInterval = 0.3) {
         UIApplication.shared.isIdleTimerDisabled = false
+        if let original = originalBrightness, let screen {
+            BrightnessRamp.set(original, on: screen, duration: duration)
+        }
+        originalBrightness = nil
     }
 }
 

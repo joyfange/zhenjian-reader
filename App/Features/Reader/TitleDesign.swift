@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import PhotosUI
+import UniformTypeIdentifiers
 
 // 标题样式（新版）：参照 Reeden 的思路，「选一张样式卡片 → 少量参数微调」。
 // 一套样式只有几个直观的参数（布局、对齐、装饰、字号字重、间距），由它生成元素组合交给原来的排版代码，
@@ -248,6 +249,8 @@ struct ReaderTitleStylePage: View {
     @State private var naming = false
     @State private var newName = ""
     @State private var headerPicks: [PhotosPickerItem] = []
+    @State private var importing = false
+    @State private var transferMessage: String?
 
     private var config: ReaderTitleStyleConfig { store.config }
     private var previewTitle: String {
@@ -276,6 +279,25 @@ struct ReaderTitleStylePage: View {
             }
         }
         .onAppear { fonts = FontStore.list() }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        if let url = store.exportDesignFile() { ShareSheet.present(url) } else { transferMessage = "导出失败" }
+                    } label: { Label("导出当前样式", systemImage: "square.and.arrow.up") }
+                    Button { importing = true } label: { Label("导入样式文件", systemImage: "square.and.arrow.down") }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+            }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.json, .plainText, .data]) { result in
+            guard case .success(let url) = result else { return }
+            transferMessage = store.importDesign(from: url) ? "已导入并用上，已加到「我的样式」" : "这个文件不是标题样式"
+        }
+        .alert(transferMessage ?? "", isPresented: Binding(get: { transferMessage != nil }, set: { if !$0 { transferMessage = nil } })) {
+            Button("好", role: .cancel) {}
+        }
         .alert("保存为我的样式", isPresented: $naming) {
             TextField("样式名称", text: $newName)
             Button("取消", role: .cancel) {}
@@ -621,5 +643,57 @@ struct ReaderTitleStylePage: View {
             MinePageDivider()
             Toggle("标题加粗", isOn: $settings.titleBold).frame(minHeight: 50)
         }
+    }
+}
+
+
+// MARK: - 导入导出（文件，头图一起打包）
+
+struct TitleDesignExportFile: Codable {
+    var format = "zhenjian.titleDesign"
+    var version = 1
+    var design: TitleDesign
+    var assets: [String: String]?
+}
+
+extension ReaderTitleStyleStore {
+    /// 把当前样式（含头图）写成 JSON 文件，交给系统分享
+    func exportDesignFile() -> URL? {
+        let design = config.design ?? TitleDesign.presets[0]
+        var assets: [String: String] = [:]
+        for name in design.headerImages {
+            if let data = try? Data(contentsOf: Self.assetDirectory.appendingPathComponent(name)) {
+                assets[name] = data.base64EncodedString()
+            }
+        }
+        let file = TitleDesignExportFile(design: design, assets: assets.isEmpty ? nil : assets)
+        guard let data = try? JSONEncoder().encode(file) else { return nil }
+        let safeName = design.name.replacingOccurrences(of: "/", with: "-")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("标题样式-\(safeName).json")
+        guard (try? data.write(to: url, options: .atomic)) != nil else { return nil }
+        return url
+    }
+
+    /// 导入样式文件：新版文件加进「我的样式」并用上；也认旧版导出的文字
+    func importDesign(from url: URL) -> Bool {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else { return false }
+        if let file = try? JSONDecoder().decode(TitleDesignExportFile.self, from: data), file.format == "zhenjian.titleDesign" {
+            var design = file.design
+            var renamed: [String: String] = [:]
+            for (name, base64) in file.assets ?? [:] {
+                if let bytes = Data(base64Encoded: base64), let fresh = Self.saveAsset(bytes) { renamed[name] = fresh }
+            }
+            design.headerImages = design.headerImages.compactMap { renamed[$0] }
+            if design.headerImages.isEmpty { design.headerEnabled = false }
+            design.id = "my-" + UUID().uuidString.prefix(8).lowercased()
+            if design.name.isEmpty { design.name = "导入的样式" }
+            update { $0.myDesigns.append(design) }
+            apply(design)
+            return true
+        }
+        if let text = String(data: data, encoding: .utf8) { return importText(text) }
+        return false
     }
 }

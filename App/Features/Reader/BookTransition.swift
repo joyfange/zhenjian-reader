@@ -14,6 +14,8 @@ final class BookTransitionCenter: ObservableObject {
     private var coverFrames: [UUID: CGRect] = [:]
     /// 打开书时的书架截图（这本书的位置是空的），合书时垫在下面
     var shelfSnapshot: UIImage?
+    /// 同一时刻的系统级截图视图（和屏幕像素完全一致，玻璃材质、搜索框不会变色）；优先用它垫底
+    var shelfReplica: UIView?
     /// 打开的这本书的封面图
     var coverImage: UIImage?
     /// 阅读页第一页已经显示
@@ -249,6 +251,9 @@ private final class RevealGate {
 enum BookOpener {
     private static var overlay: UIWindow?
     private static var generation = 0
+    /// 开书动画结束、阅读页真正露出来（阅读页这时才调亮度）
+    static let didFinishOpen = Notification.Name("ZhenjianReaderDidFinishOpen")
+    static var isAnimating: Bool { overlay != nil }
 
     /// 播放开书动画；书不在屏幕上或开启了「减弱动态效果」时直接呈现
     static func open(bookID: UUID, coverImage: UIImage?, paperColor: UIColor, present: @escaping () -> Void) {
@@ -264,6 +269,7 @@ enum BookOpener {
               let scene = window.windowScene,
               let frame = center.visibleFrame(for: bookID, in: bounds) else {
             center.shelfSnapshot = snapshot(of: window, rect: bounds)
+            center.shelfReplica = window.snapshotView(afterScreenUpdates: false)
             center.coverImage = coverImage
             present()
             return
@@ -295,10 +301,16 @@ enum BookOpener {
             // 等书架刷新（这本书已藏起）后截图，垫在动画下面，再呈现阅读页
             try? await Task.sleep(nanoseconds: 32_000_000)
             guard token == generation, overlay === host else { return }
-            if let shelf = snapshot(of: window, rect: bounds) {
-                center.shelfSnapshot = shelf
+            // 用系统级截图视图垫底：和真实界面逐像素一致。
+            // 以前用 drawHierarchy 画成图片，玻璃材质（搜索框、底栏）画出来偏暗，开书时就像先暗一下、合书后再亮回来
+            center.shelfSnapshot = snapshot(of: window, rect: bounds)
+            if let replica = window.snapshotView(afterScreenUpdates: true) {
+                center.shelfReplica = replica
+                replica.frame = root.view.bounds
+                replica.isUserInteractionEnabled = false
+                root.view.insertSubview(replica, at: 0)
+            } else if let shelf = center.shelfSnapshot {
                 let shelfView = UIImageView(image: shelf)
-                shelfView.preferredImageDynamicRange = .standard
                 shelfView.frame = root.view.bounds
                 root.view.insertSubview(shelfView, at: 0)
             }
@@ -315,9 +327,7 @@ enum BookOpener {
             guard token == generation, overlay === host else { return }
             if center.readerReady {
                 try? await Task.sleep(nanoseconds: 16_000_000)
-                if let page = snapshot(of: window, rect: bounds) {
-                    let pageView = UIImageView(image: page)
-                    pageView.preferredImageDynamicRange = .standard
+                if let pageView = window.snapshotView(afterScreenUpdates: true) {
                     pageView.frame = paper.bounds
                     paper.addSubview(pageView)
                     gate.pageCaptured = true
@@ -356,10 +366,12 @@ enum BookOpener {
     }
 
     static func finish() {
-        if overlay != nil { BookTransitionCenter.shared.hiddenBookID = nil }
+        let wasAnimating = overlay != nil
+        if wasAnimating { BookTransitionCenter.shared.hiddenBookID = nil }
         overlay?.isHidden = true
         overlay?.rootViewController = nil
         overlay = nil
+        if wasAnimating { NotificationCenter.default.post(name: didFinishOpen, object: nil) }
     }
 
     static func keyWindow() -> UIWindow? {
@@ -501,7 +513,12 @@ struct ReaderCloseGesture: UIViewControllerRepresentable {
             let container = UIView(frame: window.bounds)
             container.isUserInteractionEnabled = false
             container.backgroundColor = .systemBackground
-            if let shelf = BookTransitionCenter.shared.shelfSnapshot {
+            if let replica = BookTransitionCenter.shared.shelfReplica {
+                replica.removeFromSuperview()
+                replica.frame = container.bounds
+                replica.isUserInteractionEnabled = false
+                container.addSubview(replica)
+            } else if let shelf = BookTransitionCenter.shared.shelfSnapshot {
                 let imageView = UIImageView(image: shelf)
                 imageView.preferredImageDynamicRange = .standard
                 imageView.frame = container.bounds
