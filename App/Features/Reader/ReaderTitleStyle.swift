@@ -177,6 +177,8 @@ struct ReaderTitleStyleConfig: Codable, Hashable {
     var myDesigns: [TitleDesign] = []
     /// 生效范围：0 全部书 · 1 只用于 TXT 等纯文本 · 2 只用于 EPUB 等精排书
     var scope = 0
+    /// 新版标题样式（整体 / 序号 / 章名 / 头图）：有值时用它排标题
+    var v2: TitleStyleV2? = nil
 
     static let defaultRegex = "^\\s*(第\\s*[0-9零〇一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]+\\s*[章节回卷集部篇话幕])\\s*[:：、.·\\-—]?\\s*(.*)$"
 
@@ -186,7 +188,7 @@ struct ReaderTitleStyleConfig: Codable, Hashable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case advanced, presetID, light, dark, numberFont, nameFont, numberRegex, myPresets, design, myDesigns, scope
+        case advanced, presetID, light, dark, numberFont, nameFont, numberRegex, myPresets, design, myDesigns, scope, v2
     }
 
     init(from decoder: Decoder) throws {
@@ -198,6 +200,7 @@ struct ReaderTitleStyleConfig: Codable, Hashable {
         numberFont = v(.numberFont, numberFont); nameFont = v(.nameFont, nameFont)
         numberRegex = v(.numberRegex, numberRegex); myPresets = v(.myPresets, myPresets)
         design = v(.design, design); myDesigns = v(.myDesigns, myDesigns); scope = v(.scope, scope)
+        v2 = v(.v2, v2)
     }
 
     /// 这本书（按格式）用不用标题样式
@@ -564,9 +567,16 @@ enum ReaderTitleRenderer {
                 if spec.brightness < 0.99 {
                     UIColor.black.withAlphaComponent(CGFloat(1 - spec.brightness)).setFill()
                     context.fill(CGRect(origin: .zero, size: size))
+                } else if spec.brightness > 1.01 {
+                    UIColor.white.withAlphaComponent(CGFloat(min(spec.brightness - 1, 0.8))).setFill()
+                    context.fill(CGRect(origin: .zero, size: size))
+                }
+                // 撕纸、笔刷、云边、波浪：把边缘擦成不规则的形状
+                if spec.fade >= 4 {
+                    HeaderMasks.erase(mode: spec.fade, size: size, context: context.cgContext)
                 }
                 // 渐隐蒙版：把边缘擦成透明，图片自然融进纸色
-                if spec.fade > 0,
+                if spec.fade > 0, spec.fade <= 3,
                    let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
                                              colors: [UIColor(white: 0, alpha: 0).cgColor, UIColor.black.cgColor] as CFArray,
                                              locations: [0, 1]) {
@@ -855,10 +865,10 @@ struct HeaderSpec {
         let parts = raw.split(separator: ";", omittingEmptySubsequences: false).map(String.init)
         if let first = parts.first, !first.isEmpty { mode = first }
         if parts.count > 1, let value = Int(parts[1]) { crop = value }
-        if parts.count > 2, let value = Double(parts[2]) { brightness = min(max(value, 0.3), 1) }
+        if parts.count > 2, let value = Double(parts[2]) { brightness = min(max(value, 0.3), 1.5) }
         if parts.count > 3, let value = Double(parts[3]) { widthRatio = min(max(value, 0.3), 1) }
         if parts.count > 4 { skipExisting = parts[4] != "0" }
-        if parts.count > 5, let value = Int(parts[5]) { fade = min(max(value, 0), 3) }
+        if parts.count > 5, let value = Int(parts[5]) { fade = min(max(value, 0), 8) }
         if parts.count > 6 { bleed = parts[6] == "1" }
     }
 
@@ -884,6 +894,30 @@ extension ReaderTitleRenderer {
             .replacingOccurrences(of: "\n", with: " ")
             .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{3000}")))
         let titleText = heading.isEmpty ? chapterTitle : heading
+        if let v2 = titleStyle.v2 {
+            // 新版标题样式：章首已有插图且勾了「跳过已有头图的章节」时不加头图
+            let skip = v2.header.skipExisting && chapterOpensWithImage(base, titleRange: range)
+            let block = NSMutableAttributedString(attributedString: TitleStyleRenderer.block(
+                title: titleText, style: v2, layout: style, width: maxWidth, regex: titleStyle.numberRegex,
+                chapterIndex: chapterIndex, includeHeader: !skip))
+            guard block.length > 0 else { return nil }
+            // 原来的标题连同后面的换行一起被替换：补一个换行，正文另起一段
+            let rangeEndsWithBreak = range.length > 0
+                && [0x0A, 0x2028].contains((base.string as NSString).character(at: NSMaxRange(range) - 1))
+            if rangeEndsWithBreak {
+                var attributes = block.attributes(at: block.length - 1, effectiveRange: nil)
+                attributes.removeValue(forKey: .readerImagePath)
+                attributes.removeValue(forKey: .readerImageFitSize)
+                attributes.removeValue(forKey: NSAttributedString.Key(kCTRunDelegateAttributeName as String))
+                block.append(NSAttributedString(string: "\n", attributes: attributes))
+            }
+            let delta = block.length - range.length
+            TitleStyleRenderer.shiftDecorations(in: base, after: NSMaxRange(range), by: delta)
+            TitleStyleRenderer.shiftDecorations(in: block, by: range.location)
+            let replaced = NSMutableAttributedString(attributedString: base)
+            replaced.replaceCharacters(in: range, with: block)
+            return (replaced, delta)
+        }
         var template = titleStyle.template(dark: style.palette.isDark)
         // 「跳过已有头图的章节」：标题前面已经有插图时不再加头图
         if let header = template.elements.first(where: { $0.id == "td-header" }),

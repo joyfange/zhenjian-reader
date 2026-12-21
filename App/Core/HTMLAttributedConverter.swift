@@ -17,6 +17,12 @@ extension NSAttributedString.Key {
     static let readerBlockDecorations = NSAttributedString.Key("ZJReaderBlockDecorations")
     /// 行内元素的背景色块
     static let readerInlineBox = NSAttributedString.Key("ZJReaderInlineBox")
+    /// 文字阴影（NSShadow）：CoreText 不画，页面自己画
+    static let readerTextShadow = NSAttributedString.Key("ZJReaderTextShadow")
+    /// 删除线颜色（UIColor）：CoreText 不画，页面自己画
+    static let readerStrike = NSAttributedString.Key("ZJReaderStrike")
+    /// 头图占位：图片顶边对齐占位行顶边，多出来的高度压到下面的标题上（压图）
+    static let readerImageAnchorTop = NSAttributedString.Key("ZJReaderImageAnchorTop")
 }
 
 /// 边框的一条边
@@ -31,6 +37,9 @@ struct BorderEdge {
 /// 块级元素的背景与边框，绘制时按本页里属于它的行算出矩形
 final class BlockDecoration: NSObject {
     let background: UIColor?
+    /// 背景图（标题样式用）：文件路径与适配方式（0 自定义 / 2 居中裁切 · 1 拉伸 · 3 完整显示 · 4 九宫格拉伸）
+    var backgroundImage: String?
+    var imageFit = 0
     /// 上、右、下、左
     let edges: [BorderEdge]
     let radius: CGFloat
@@ -140,6 +149,19 @@ private struct ComputedStyle {
     var inlineBox: InlineBox?
     /// 所在块或行内元素自带背景：书里的文字颜色原样保留
     var onOwnBackground = false
+    /// 字距、行高（倍数）、字重（100–900）、加粗等级（描边加粗 1–9）
+    var letterSpacing: CGFloat?
+    var lineHeight: CGFloat?
+    var weightValue: Int?
+    var fakeBold: CGFloat = 0
+    /// 下划线样式（single / double / dashed / dotted / wavy）、删除线、装饰线颜色
+    var underlineStyle = "single"
+    var strike = false
+    var decorationColor: UIColor?
+    /// 文字阴影、描边
+    var shadow: NSShadow?
+    var strokeWidth: CGFloat = 0
+    var strokeColor: UIColor?
     // 不继承
     var display: String?
     var marginTop: CGFloat?
@@ -155,8 +177,11 @@ private struct ComputedStyle {
     var borderRadius: CGFloat = 0
     var widthPercent: CGFloat?
     var backgroundImage: String?
+    /// 块的背景图（只在标题样式里用）与适配方式
+    var blockImage: String?
+    var blockImageFit = 0
 
-    var hasBox: Bool { backgroundColor != nil || edges.contains { $0.isVisible } }
+    var hasBox: Bool { backgroundColor != nil || blockImage != nil || edges.contains { $0.isVisible } }
 
     func inherited() -> ComputedStyle {
         var child = self
@@ -174,6 +199,7 @@ private struct ComputedStyle {
         child.borderRadius = 0
         child.widthPercent = nil
         child.backgroundImage = nil
+        child.blockImage = nil
         return child
     }
 }
@@ -228,8 +254,10 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
     ]
     private static let hiddenTags: Set<String> = ["head", "style", "script", "title", "rt", "rp", "noscript", "link", "meta"]
 
-    /// 整页宽度：占满正文宽度的插图改为铺满屏幕左右（参照 Reeden）；0 = 不铺满
+    /// 整页宽度：占满正文宽度的插图改为铺满屏幕左右；0 = 不铺满
     private var bleedWidth: CGFloat = 0
+    /// 标题样式：颜色原样使用（不随主题调整）、可用任意已安装字体、块可以有背景图
+    private var titleMode = false
 
     private init(style: LayoutStyle, fileURL: URL, maxImageSize: CGSize, sheet: CSSStyleSheet) {
         self.style = style
@@ -240,7 +268,8 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
 
     // MARK: - 入口
 
-    static func convert(fileURL: URL, style: LayoutStyle, maxImageSize: CGSize, bleedWidth: CGFloat = 0) -> EPUBChapterContent {
+    static func convert(fileURL: URL, style: LayoutStyle, maxImageSize: CGSize, bleedWidth: CGFloat = 0,
+                        titleMode: Bool = false) -> EPUBChapterContent {
         guard let data = try? Data(contentsOf: fileURL) else {
             return EPUBChapterContent(text: NSAttributedString(), backgroundImagePath: nil)
         }
@@ -248,6 +277,7 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         let sheet = stylesheet(for: safeData, fileURL: fileURL)
         let converter = HTMLAttributedConverter(style: style, fileURL: fileURL, maxImageSize: maxImageSize, sheet: sheet)
         converter.bleedWidth = style.vertical ? 0 : bleedWidth
+        converter.titleMode = titleMode
         let parser = XMLParser(data: safeData)
         parser.delegate = converter
         parser.shouldResolveExternalEntities = false
@@ -332,6 +362,8 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
             frame.decoration = BlockDecoration(
                 background: computed.backgroundColor, edges: edges, radius: computed.borderRadius,
                 left: left, right: right, paddingTop: computed.paddingTop, paddingBottom: computed.paddingBottom)
+            frame.decoration?.backgroundImage = computed.blockImage
+            frame.decoration?.imageFit = computed.blockImageFit
         }
         frames.append(frame)
         if hidden { hiddenDepth += 1 }
@@ -466,19 +498,32 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         }
 
         if let value = declarations["font-size"], let size = fontSize(value, parent: parent.fontSize) {
-            result.fontSize = min(max(size, baseSize * 0.5), baseSize * 3)
+            result.fontSize = titleMode ? min(max(size, 6), baseSize * 6) : min(max(size, baseSize * 0.5), baseSize * 3)
         }
         if let value = declarations["font-weight"]?.lowercased() {
-            if value == "bold" || value == "bolder" { result.bold = true }
-            else if value == "normal" || value == "lighter" { result.bold = false }
-            else if let number = Int(value) { result.bold = number >= 600 }
+            if value == "bold" || value == "bolder" { result.bold = true; result.weightValue = nil }
+            else if value == "normal" || value == "lighter" { result.bold = false; result.weightValue = nil }
+            else if let number = Int(value) {
+                result.bold = number >= 600
+                if titleMode { result.weightValue = min(max(number, 100), 900) }
+            }
+        }
+        if titleMode {
+            parseTitleExtras(declarations, into: &result)
         }
         if let value = declarations["font-style"]?.lowercased() {
             result.italic = value == "italic" || value == "oblique"
         }
         if let value = declarations["font-family"] {
-            // 只使用书里内嵌的字体；系统字体名一律跟随阅读设置
-            if let name = sheet.fontName(forFamilyList: value) { result.fontName = name }
+            // 只使用书里内嵌的字体；系统字体名一律跟随阅读设置（标题样式可用已安装的字体）
+            if let name = sheet.fontName(forFamilyList: value) {
+                result.fontName = name
+            } else if titleMode {
+                for family in value.split(separator: ",") {
+                    let name = family.trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+                    if !name.isEmpty, UIFont(name: name, size: 12) != nil { result.fontName = name; break }
+                }
+            }
         }
         if let value = declarations["color"], let color = Self.parseColor(value) {
             result.color = color
@@ -498,6 +543,13 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         }
         if let value = declarations["text-decoration"]?.lowercased() {
             result.underline = value.contains("underline")
+            if titleMode {
+                result.strike = value.contains("line-through")
+                for keyword in ["double", "dashed", "dotted", "wavy"] where value.contains(keyword) { result.underlineStyle = keyword }
+                if let color = value.split(separator: " ").lazy.compactMap({ Self.parseColor(String($0)) }).first {
+                    result.decorationColor = color
+                }
+            }
         }
         if let value = declarations["display"]?.lowercased() {
             result.display = value
@@ -515,11 +567,11 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         // 很小的左右边距（常见 1%～2%）忽略，只保留明确的缩进
         let width = maxImageSize.width
         if let value = declarations["margin-left"], let left = length(value, fontSize: result.fontSize, reference: width),
-           left >= baseSize * 0.5 {
+           left >= (titleMode ? 0.5 : baseSize * 0.5) {
             result.marginLeft = min(left, width * 0.3)
         }
         if let value = declarations["margin-right"], let right = length(value, fontSize: result.fontSize, reference: width),
-           right >= baseSize * 0.5 {
+           right >= (titleMode ? 0.5 : baseSize * 0.5) {
             result.marginRight = min(right, width * 0.3)
         }
         if let value = declarations["background-color"], let color = Self.parseColor(value), color.cgColor.alpha > 0.01 {
@@ -533,6 +585,16 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
             let borderWidth = keywords[widthValue] ?? length(widthValue, fontSize: result.fontSize, reference: nil) ?? 0
             let color = declarations["border-\(side)-color"].flatMap { Self.parseColor($0) }
             result.edges[index] = BorderEdge(width: min(max(borderWidth, 0), baseSize), style: style, color: color)
+        }
+        if titleMode, tag != "body", let value = declarations["background-image"], value.hasPrefix("/"),
+           FileManager.default.fileExists(atPath: value) {
+            result.blockImage = value
+            switch declarations["background-size"]?.lowercased() ?? "" {
+            case "100% 100%": result.blockImageFit = 1
+            case "contain": result.blockImageFit = 3
+            default: result.blockImageFit = 2
+            }
+            if declarations["border-image"] != nil { result.blockImageFit = 4 }
         }
         let resolvedSize = result.fontSize
         if result.hasBox {
@@ -559,8 +621,8 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
             // 普通块的左右内边距按缩进处理（≥ 半个字才算）
             let left = declarations["padding-left"].flatMap { length($0, fontSize: result.fontSize, reference: width) } ?? 0
             let right = declarations["padding-right"].flatMap { length($0, fontSize: result.fontSize, reference: width) } ?? 0
-            if left >= baseSize * 0.5 { result.paddingLeft = min(left, width * 0.2) }
-            if right >= baseSize * 0.5 { result.paddingRight = min(right, width * 0.2) }
+            if left >= (titleMode ? 0.5 : baseSize * 0.5) { result.paddingLeft = min(left, width * 0.2) }
+            if right >= (titleMode ? 0.5 : baseSize * 0.5) { result.paddingRight = min(right, width * 0.2) }
         }
         if tag != "body", !Self.blockTags.contains(tag), let background = result.backgroundColor {
             // 行内色块：上下内边距不超过半个字
@@ -579,6 +641,85 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         }
         if tag != "body", result.backgroundColor != nil || result.inlineBox != nil { result.onOwnBackground = true }
         return result
+    }
+
+    static func uiWeight(_ value: Int) -> UIFont.Weight {
+        switch value {
+        case ..<150: return .ultraLight
+        case ..<250: return .thin
+        case ..<350: return .light
+        case ..<450: return .regular
+        case ..<550: return .medium
+        case ..<650: return .semibold
+        case ..<750: return .bold
+        case ..<850: return .heavy
+        default: return .black
+        }
+    }
+
+    /// 标题样式额外支持的属性：字距、行高、阴影、描边、加粗等级、装饰线样式与颜色
+    private func parseTitleExtras(_ declarations: [String: String], into result: inout ComputedStyle) {
+        if let value = declarations["letter-spacing"]?.lowercased() {
+            result.letterSpacing = value == "normal" ? 0 : length(value, fontSize: result.fontSize, reference: nil)
+        }
+        if let value = declarations["line-height"]?.lowercased() {
+            if value == "normal" { result.lineHeight = nil }
+            else if let number = Double(value) { result.lineHeight = CGFloat(number) }
+            else { result.lineHeight = length(value, fontSize: result.fontSize, reference: nil) }
+        }
+        if let value = declarations["text-decoration-line"]?.lowercased() {
+            result.underline = value.contains("underline")
+            result.strike = value.contains("line-through")
+        }
+        if let value = declarations["text-decoration-style"]?.lowercased() { result.underlineStyle = value }
+        if let value = declarations["text-decoration-color"], let color = Self.parseColor(value) { result.decorationColor = color }
+        if let value = declarations["text-shadow"]?.trimmingCharacters(in: .whitespaces), value.lowercased() != "none" {
+            let first = value.split(separator: ",", maxSplits: 1).first.map(String.init) ?? value
+            var numbers: [CGFloat] = []
+            var color: UIColor?
+            for token in Self.cssTokens(first) {
+                if let c = Self.parseColor(token) { color = c }
+                else if let n = length(token, fontSize: result.fontSize, reference: nil) { numbers.append(n) }
+            }
+            let shadow = NSShadow()
+            shadow.shadowOffset = CGSize(width: numbers.first ?? 0, height: numbers.count > 1 ? numbers[1] : 0)
+            shadow.shadowBlurRadius = numbers.count > 2 ? numbers[2] : 0
+            shadow.shadowColor = color ?? UIColor.black.withAlphaComponent(0.3)
+            result.shadow = shadow
+        } else if declarations["text-shadow"] != nil {
+            result.shadow = nil
+        }
+        if let value = declarations["-webkit-text-stroke"] {
+            for token in Self.cssTokens(value) {
+                if let c = Self.parseColor(token) { result.strokeColor = c }
+                else if let n = length(token, fontSize: result.fontSize, reference: nil) { result.strokeWidth = n }
+            }
+        }
+        if let value = declarations["-webkit-text-stroke-width"], let n = length(value, fontSize: result.fontSize, reference: nil) {
+            result.strokeWidth = n
+        }
+        if let value = declarations["-webkit-text-stroke-color"], let c = Self.parseColor(value) { result.strokeColor = c }
+        if let value = declarations["-zj-font-bold"] ?? declarations["font-bold"], let n = Double(value.trimmingCharacters(in: .whitespaces)) {
+            result.fakeBold = CGFloat(min(max(n, 0), 9))
+        }
+    }
+
+    /// 按空格拆 CSS 值（括号里的空格不拆，rgba(…) 保持完整）
+    private static func cssTokens(_ value: String) -> [String] {
+        var tokens: [String] = []
+        var current = ""
+        var depth = 0
+        for character in value {
+            if character == "(" { depth += 1 }
+            if character == ")" { depth -= 1 }
+            if character == " " && depth == 0 {
+                if !current.isEmpty { tokens.append(current); current = "" }
+            } else {
+                current.append(character)
+            }
+        }
+        if !current.isEmpty { tokens.append(current) }
+        return tokens
     }
 
     /// 浏览器默认样式（书里的 CSS 可以覆盖）
@@ -643,6 +784,10 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         if value.hasPrefix("#") {
             var digits = String(value.dropFirst())
             if digits.count == 3 { digits = digits.map { "\($0)\($0)" }.joined() }
+            if digits.count == 8, let hex = UInt32(digits, radix: 16) {
+                // #RRGGBBAA
+                return color(hex >> 8).withAlphaComponent(CGFloat(hex & 0xFF) / 255)
+            }
             guard digits.count == 6, let hex = UInt32(digits, radix: 16) else { return nil }
             return color(hex)
         }
@@ -675,7 +820,7 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
     private func displayColor(_ color: UIColor?, onOwnBackground: Bool = false) -> UIColor {
         let text = style.palette.textColor
         guard let color else { return text }
-        if onOwnBackground { return color }
+        if onOwnBackground || titleMode { return color }
         var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
         guard color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha) else { return text }
         if saturation < 0.18 {
@@ -708,7 +853,8 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         if let name = computed.fontName, let custom = UIFont(name: name, size: computed.fontSize) {
             return custom
         }
-        var font = style.font(size: Double(computed.fontSize), weight: computed.bold ? .semibold : style.bodyWeight)
+        var font = style.font(size: Double(computed.fontSize),
+                              weight: computed.weightValue.map(Self.uiWeight) ?? (computed.bold ? .semibold : style.bodyWeight))
         if computed.italic,
            let descriptor = font.fontDescriptor.withSymbolicTraits(font.fontDescriptor.symbolicTraits.union(.traitItalic)) {
             font = UIFont(descriptor: descriptor, size: computed.fontSize)
@@ -759,10 +905,42 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
             attrs[.readerInlineBox] = box
         }
         if computed.underline {
-            attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+            var value = NSUnderlineStyle.single.rawValue
+            switch computed.underlineStyle {
+            case "double": value = NSUnderlineStyle.double.rawValue
+            case "dashed": value = NSUnderlineStyle.single.rawValue | NSUnderlineStyle.patternDash.rawValue
+            case "dotted", "wavy": value = NSUnderlineStyle.single.rawValue | NSUnderlineStyle.patternDot.rawValue
+            default: break
+            }
+            attrs[.underlineStyle] = value
+            if let color = computed.decorationColor {
+                attrs[NSAttributedString.Key(kCTUnderlineColorAttributeName as String)] = color.cgColor
+            }
         }
         if style.letterSpacing > 0 {
             attrs[.kern] = style.kern
+        }
+        if titleMode {
+            let ink = displayColor(computed.color, onOwnBackground: computed.onOwnBackground)
+            if let spacing = computed.letterSpacing { attrs[.kern] = spacing }
+            if computed.strike { attrs[.readerStrike] = computed.decorationColor ?? ink }
+            if let shadow = computed.shadow { attrs[.readerTextShadow] = shadow }
+            if computed.strokeWidth > 0 {
+                // 描边：负数表示描边的同时保留填充
+                attrs[.strokeWidth] = -computed.strokeWidth / max(computed.fontSize, 1) * 100
+                attrs[NSAttributedString.Key(kCTStrokeColorAttributeName as String)] = (computed.strokeColor ?? ink).cgColor
+            } else if computed.fakeBold > 0 {
+                attrs[.strokeWidth] = -computed.fakeBold * 0.6
+                attrs[NSAttributedString.Key(kCTStrokeColorAttributeName as String)] = ink.cgColor
+            }
+            if let lineHeight = computed.lineHeight, let paragraph = (attrs[.paragraphStyle] as? NSParagraphStyle)?.mutableCopy()
+                as? NSMutableParagraphStyle {
+                let height = lineHeight < 6 ? lineHeight * computed.fontSize : lineHeight
+                paragraph.minimumLineHeight = height
+                paragraph.maximumLineHeight = height
+                paragraph.lineSpacing = 0
+                attrs[.paragraphStyle] = paragraph
+            }
         }
         return attrs
     }

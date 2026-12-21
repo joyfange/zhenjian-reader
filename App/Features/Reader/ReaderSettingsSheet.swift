@@ -37,6 +37,8 @@ struct ReaderSettingsSheet: View {
     var embedded = false
     /// 标题样式预览用的章节名（阅读页里传当前章）
     var sampleTitle: String? = nil
+    /// 当前书（标题样式「本书单独设置」用）
+    var bookID: String? = nil
 
     var body: some View {
         Group {
@@ -50,7 +52,7 @@ struct ReaderSettingsSheet: View {
             } else if focus == .highlight {
                 NavigationStack { ReaderHighlightSettingsPage(settings: settings, systemDark: systemDark) }
             } else if focus == .titleStyle {
-                NavigationStack { ReaderTitleStylePage(settings: settings, systemDark: systemDark, sampleTitle: sampleTitle) }
+                NavigationStack { TitleStyleListPage(settings: settings, systemDark: systemDark, sampleTitle: sampleTitle, bookID: bookID) }
             } else {
                 NavigationStack { content }
             }
@@ -261,9 +263,9 @@ struct ReaderSettingsSheet: View {
     private var titleCard: some View {
         SettingsCard(title: "章节标题") {
             NavigationLink {
-                ReaderTitleStylePage(settings: settings, systemDark: systemDark, sampleTitle: sampleTitle)
+                TitleStyleListPage(settings: settings, systemDark: systemDark, sampleTitle: sampleTitle, bookID: bookID)
             } label: {
-                navLine("标题样式", detail: ReaderTitleStyleStore.shared.config.advanced ? (ReaderTitleStyleStore.shared.config.design?.name ?? "自定义") : "原书标题")
+                navLine("标题样式", detail: TitleStyleLibrary.shared.selected?.displayName ?? "不使用")
             }
             .buttonStyle(.plain)
             ValueSlider(title: "标题字号（比正文大）", value: $settings.titleSizeDelta, range: 0...16, step: 1,

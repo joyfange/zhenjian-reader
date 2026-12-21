@@ -70,7 +70,20 @@ enum ChapterTypesetter {
         let result = NSMutableAttributedString()
         let textColor = style.palette.textColor
 
-        if !cleanTitle.isEmpty, let titleStyle = style.titleStyle {
+        if !cleanTitle.isEmpty, let titleStyle = style.titleStyle, let v2 = titleStyle.v2 {
+            // 新版标题样式
+            let block = NSMutableAttributedString(attributedString: TitleStyleRenderer.block(
+                title: cleanTitle, style: v2, layout: style, width: width, regex: titleStyle.numberRegex,
+                chapterIndex: chapterIndex, includeHeader: true))
+            if !lines.isEmpty, block.length > 0 {
+                var attributes = block.attributes(at: block.length - 1, effectiveRange: nil)
+                attributes.removeValue(forKey: .readerImagePath)
+                attributes.removeValue(forKey: .readerImageFitSize)
+                attributes.removeValue(forKey: NSAttributedString.Key(kCTRunDelegateAttributeName as String))
+                block.append(NSAttributedString(string: "\n", attributes: attributes))
+            }
+            result.append(block)
+        } else if !cleanTitle.isEmpty, let titleStyle = style.titleStyle {
             // 组合标题样式（预设 / 元素）
             let context = ReaderTitleRenderContext(
                 config: titleStyle, template: titleStyle.template(dark: style.palette.isDark),
@@ -181,10 +194,49 @@ final class CoreTextPageView: UIView {
             drawImages(in: frame, context: context)
             return
         }
+        drawImages(in: frame, context: context, anchoredOnly: true)
         PageDecorationPainter.drawBackgrounds(in: frame, pageRange: range, bounds: bounds, context: context)
         PageDecorationPainter.drawHighlights(highlights, in: frame, context: context)
+        drawTextEffects(in: frame, context: context, beforeText: true)
         CTFrameDraw(frame, context)
+        drawTextEffects(in: frame, context: context, beforeText: false)
         drawImages(in: frame, context: context)
+    }
+
+    /// 标题样式的文字阴影（文字下面先带阴影画一遍）和删除线（文字之后画）
+    private func drawTextEffects(in frame: CTFrame, context: CGContext, beforeText: Bool) {
+        guard let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else { return }
+        let key = beforeText ? NSAttributedString.Key.readerTextShadow.rawValue : NSAttributedString.Key.readerStrike.rawValue
+        var origins: [CGPoint]?
+        for (index, line) in lines.enumerated() {
+            guard let runs = CTLineGetGlyphRuns(line) as? [CTRun] else { continue }
+            for run in runs {
+                let attributes = CTRunGetAttributes(run) as NSDictionary
+                guard let value = attributes[key] else { continue }
+                if origins == nil {
+                    var all = [CGPoint](repeating: .zero, count: lines.count)
+                    CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &all)
+                    origins = all
+                }
+                guard let origin = origins?[index] else { continue }
+                context.saveGState()
+                if beforeText, let shadow = value as? NSShadow {
+                    let color = (shadow.shadowColor as? UIColor)?.cgColor
+                    // CoreText 坐标 y 向上：阴影的 y 方向取反
+                    context.setShadow(offset: CGSize(width: shadow.shadowOffset.width, height: -shadow.shadowOffset.height),
+                                      blur: shadow.shadowBlurRadius, color: color)
+                    context.textPosition = origin
+                    CTRunDraw(run, context, CFRange(location: 0, length: 0))
+                } else if let color = value as? UIColor {
+                    let rect = runRect(run, line: line, origin: origin)
+                    let font = attributes[NSAttributedString.Key.font.rawValue] as? UIFont
+                    let y = origin.y + (font?.xHeight ?? rect.height * 0.3) / 2
+                    context.setFillColor(color.cgColor)
+                    context.fill(CGRect(x: rect.minX, y: y - 0.5, width: rect.width, height: max((font?.pointSize ?? 16) / 16, 1)))
+                }
+                context.restoreGState()
+            }
+        }
     }
 
     /// 一个字形段在 CoreText 坐标里的矩形：横排沿行向右；竖排沿列向下，列宽为 descent（左）+ ascent（右）
@@ -223,6 +275,11 @@ final class CoreTextPageView: UIView {
                 let rect = runRect(run, line: line, origin: origins[index])
                 let height = (attributes[NSAttributedString.Key.readerImageFitSize.rawValue] as? NSValue)?.cgSizeValue.height
                     ?? rect.height
+                if attributes[NSAttributedString.Key.readerImageAnchorTop.rawValue] != nil {
+                    // 压图：顶边对齐占位顶边
+                    result.append((path, CGRect(x: 0, y: bounds.height - rect.maxY, width: bounds.width, height: height)))
+                    continue
+                }
                 let maxY = bounds.height - (rect.midY - height / 2)
                 result.append((path, CGRect(x: 0, y: maxY - height, width: bounds.width, height: height)))
             }
@@ -320,7 +377,8 @@ final class CoreTextPageView: UIView {
         return nil
     }
 
-    private func drawImages(in frame: CTFrame, context: CGContext) {
+    /// anchoredOnly：只画顶边对齐（压图）的头图——它们要先画，垫在标题卡片下面；其余图片在文字之后画
+    private func drawImages(in frame: CTFrame, context: CGContext, anchoredOnly: Bool = false) {
         guard let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else { return }
         var origins = [CGPoint](repeating: .zero, count: lines.count)
         CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
@@ -336,6 +394,8 @@ final class CoreTextPageView: UIView {
                 guard path != nil || ruleColor != nil else { continue }
                 // 贴顶出血的头图由页面铺满屏幕绘制，这里只留占位
                 if attributes[NSAttributedString.Key.readerImageBleed.rawValue] != nil { continue }
+                let anchored = attributes[NSAttributedString.Key.readerImageAnchorTop.rawValue] != nil
+                if anchored != anchoredOnly { continue }
                 let rect = runRect(run, line: line, origin: origins[index])
                 if let path, let image = ReaderImageCache.image(at: path)?.cgImage {
                     if let fit = (attributes[NSAttributedString.Key.readerImageFitSize.rawValue] as? NSValue)?.cgSizeValue {
@@ -347,7 +407,9 @@ final class CoreTextPageView: UIView {
                             // 行内（竖线引用）：占位从 rect.minX 开始
                             x = rect.minX
                         }
-                        let target = CGRect(x: x, y: rect.midY - fit.height / 2, width: fit.width, height: fit.height)
+                        // 压图：图片顶边对齐占位顶边，多出来的部分压到下面
+                        let y = anchored ? rect.maxY - fit.height : rect.midY - fit.height / 2
+                        let target = CGRect(x: x, y: y, width: fit.width, height: fit.height)
                         context.draw(image, in: target.integral.width > 0 ? target : rect)
                     } else {
                         context.draw(image, in: rect)
@@ -545,14 +607,50 @@ enum PageDecorationPainter {
     private static func draw(_ decoration: BlockDecoration, in rect: CGRect, openTop: Bool, openBottom: Bool, context: CGContext) {
         context.saveGState()
         defer { context.restoreGState() }
+        let rounded = decoration.radius > 0 && !openTop && !openBottom
         if let background = decoration.background {
             context.setFillColor(background.cgColor)
-            if decoration.radius > 0 && !openTop && !openBottom {
+            if rounded {
                 context.addPath(UIBezierPath(roundedRect: rect, cornerRadius: decoration.radius).cgPath)
                 context.fillPath()
             } else {
                 context.fill(rect)
             }
+        }
+        if let path = decoration.backgroundImage, let image = ReaderImageCache.image(at: path)?.cgImage {
+            context.saveGState()
+            context.addPath(rounded ? UIBezierPath(roundedRect: rect, cornerRadius: decoration.radius).cgPath
+                                    : CGPath(rect: rect, transform: nil))
+            context.clip()
+            let size = CGSize(width: image.width, height: image.height)
+            var target = rect
+            switch decoration.imageFit {
+            case 1, 4:
+                break
+            case 3:
+                let scale = min(rect.width / max(size.width, 1), rect.height / max(size.height, 1))
+                target = CGRect(x: rect.midX - size.width * scale / 2, y: rect.midY - size.height * scale / 2,
+                                width: size.width * scale, height: size.height * scale)
+            default:
+                let scale = max(rect.width / max(size.width, 1), rect.height / max(size.height, 1))
+                target = CGRect(x: rect.midX - size.width * scale / 2, y: rect.midY - size.height * scale / 2,
+                                width: size.width * scale, height: size.height * scale)
+            }
+            context.draw(image, in: target)
+            context.restoreGState()
+        }
+        // 四边一样的边框 + 圆角：画成圆角框
+        let first = decoration.edges[0]
+        if rounded, first.isVisible, first.style == "solid" || first.style == "dashed" || first.style == "dotted",
+           decoration.edges.allSatisfy({ $0.isVisible && abs($0.width - first.width) < 0.01 && $0.style == first.style }) {
+            context.setStrokeColor((first.color ?? UIColor.gray).cgColor)
+            context.setLineWidth(first.width)
+            if first.style == "dashed" { context.setLineDash(phase: 0, lengths: [first.width * 3, first.width * 2]) }
+            if first.style == "dotted" { context.setLineDash(phase: 0, lengths: [first.width, first.width * 1.5]) }
+            let inset = rect.insetBy(dx: first.width / 2, dy: first.width / 2)
+            context.addPath(UIBezierPath(roundedRect: inset, cornerRadius: max(decoration.radius - first.width / 2, 0)).cgPath)
+            context.strokePath()
+            return
         }
         // 上、右、下、左；CoreText 坐标里「上」是 maxY
         let sides: [(BorderEdge, CGPoint, CGPoint, Bool)] = [
