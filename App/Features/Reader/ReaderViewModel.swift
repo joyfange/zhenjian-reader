@@ -538,6 +538,14 @@ final class ReaderViewModel: ObservableObject {
         selection = TextSelection(chapter: chapter, range: range, text: text.substring(with: range), annotationID: nil)
     }
 
+    /// 拖动选择 / 拖手柄：选区改成指定范围（不再限于一句）
+    func updateSelection(chapter: Int, range: NSRange) {
+        let text = layout(for: chapter).text.string as NSString
+        guard range.location >= 0, range.length > 0, NSMaxRange(range) <= text.length else { return }
+        searchMark = nil
+        selection = TextSelection(chapter: chapter, range: range, text: text.substring(with: range), annotationID: nil)
+    }
+
     /// 点中已有高亮时返回它
     func annotation(at index: Int, chapter: Int) -> Annotation? {
         resolvedRanges(chapter: chapter).first { NSLocationInRange(index, $0.1) }?.0

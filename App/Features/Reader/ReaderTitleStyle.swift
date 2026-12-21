@@ -713,8 +713,16 @@ enum ReaderTitleRenderer {
                 output.append(NSAttributedString(string: text, attributes: attributes))
                 output.append(NSAttributedString(string: "\n", attributes: attributes))
             } else if let image = attachmentImage(element, color: ink) {
-                output.append(imagePiece(image, key: imageKey(element, ink: ink), paragraph: paragraph, align: element.align,
-                                         context: context))
+                let piece = imagePiece(image, key: imageKey(element, ink: ink), paragraph: paragraph, align: element.align,
+                                       context: context)
+                if element.id == "td-header", context.forEngine, !context.vertical, HeaderSpec(element.text).bleed {
+                    let marked = NSMutableAttributedString(attributedString: piece)
+                    marked.addAttribute(.readerImageBleed, value: NSNumber(value: true),
+                                        range: NSRange(location: 0, length: marked.length))
+                    output.append(marked)
+                } else {
+                    output.append(piece)
+                }
                 // 换行用和占位同样的字号（不用 2pt 小字号）
                 let breakSize = context.forEngine && !context.vertical ? max(8, min(image.size.height / 1.15, 120)) : 2
                 output.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: paragraph,
@@ -747,7 +755,9 @@ enum ReaderTitleRenderer {
         let spec = HeaderSpec(element.text)
         if element.id == "td-header" {
             let base = maxWidth > 0 ? Double(maxWidth) : 300
-            copy.width = base * spec.widthRatio
+            // 贴顶出血：占满正文宽度、不要圆角（页面再把它铺到屏幕边缘）
+            copy.width = spec.bleed ? base : base * spec.widthRatio
+            if spec.bleed { copy.cornerRadius = 0 }
         }
         if names.count > 1 {
             if spec.mode == "rotate" {
@@ -806,6 +816,8 @@ struct HeaderSpec {
     var skipExisting = true
     /// 渐隐蒙版：0 无 · 1 底部 · 2 上下 · 3 四周（让图片边缘融进纸色）
     var fade = 0
+    /// 贴顶出血：图片铺满屏幕顶部和左右两边
+    var bleed = false
 
     init(_ raw: String) {
         let parts = raw.split(separator: ";", omittingEmptySubsequences: false).map(String.init)
@@ -815,14 +827,18 @@ struct HeaderSpec {
         if parts.count > 3, let value = Double(parts[3]) { widthRatio = min(max(value, 0.3), 1) }
         if parts.count > 4 { skipExisting = parts[4] != "0" }
         if parts.count > 5, let value = Int(parts[5]) { fade = min(max(value, 0), 3) }
+        if parts.count > 6 { bleed = parts[6] == "1" }
     }
 
-    init(mode: String, crop: Int, brightness: Double, widthRatio: Double, skipExisting: Bool, fade: Int = 0) {
+    init(mode: String, crop: Int, brightness: Double, widthRatio: Double, skipExisting: Bool, fade: Int = 0,
+         bleed: Bool = false) {
         self.mode = mode; self.crop = crop; self.brightness = brightness
-        self.widthRatio = widthRatio; self.skipExisting = skipExisting; self.fade = fade
+        self.widthRatio = widthRatio; self.skipExisting = skipExisting; self.fade = fade; self.bleed = bleed
     }
 
-    var raw: String { "\(mode);\(crop);\(brightness);\(widthRatio);\(skipExisting ? 1 : 0);\(fade)" }
+    var raw: String {
+        "\(mode);\(crop);\(brightness);\(widthRatio);\(skipExisting ? 1 : 0);\(fade);\(bleed ? 1 : 0)"
+    }
 }
 
 extension ReaderTitleRenderer {

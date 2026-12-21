@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import Combine
 
 /// 阅读页的翻页容器：按设置选择覆盖、平移、仿真、滚动或无动画
 struct PagedReaderView: UIViewControllerRepresentable {
@@ -59,6 +60,91 @@ class ReaderPagerController: UIViewController {
         press.minimumPressDuration = 0.45
         view.addGestureRecognizer(press)
         tap.require(toFail: press)
+        installSelectionHandles()
+    }
+
+    // MARK: 自由选择文字（长按后拖动、拖两端手柄调整范围）
+
+    private let startHandle = SelectionHandleView(isStart: true)
+    private let endHandle = SelectionHandleView(isStart: false)
+    private var selectionObserver: AnyCancellable?
+    /// 长按起点：按住不放拖动时从这里选到手指处
+    private var pressAnchor: (chapter: Int, index: Int)?
+    private var pressMoved = false
+    private var dragOffset: CGPoint = .zero
+
+    private func installSelectionHandles() {
+        for handle in [startHandle, endHandle] {
+            handle.isHidden = true
+            handle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handleSelectionDrag(_:))))
+            view.addSubview(handle)
+        }
+        selectionObserver = vm.$selection.map { _ in () }
+            .merge(with: vm.$position.map { _ in () })
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { self?.updateSelectionHandles() }
+            }
+    }
+
+    /// 当前屏幕上的页（滚动模式会有好几页）
+    func visiblePages() -> [(content: PageContent, textView: CoreTextPageView)] {
+        hitPage(at: CGPoint(x: view.bounds.midX, y: view.bounds.midY)).map { [$0] } ?? []
+    }
+
+    func isOnSelectionHandle(_ point: CGPoint) -> Bool {
+        [startHandle, endHandle].contains { !$0.isHidden && $0.frame.insetBy(dx: -8, dy: -8).contains(point) }
+    }
+
+    /// 把两端手柄摆到选区首尾；不在当前页上的一端隐藏
+    func updateSelectionHandles() {
+        guard isViewLoaded else { return }
+        startHandle.isHidden = true
+        endHandle.isHidden = true
+        guard let selection = vm.selection, selection.annotationID == nil, selection.range.length > 0,
+              !vm.isVertical else { return }
+        let first = selection.range.location
+        let last = NSMaxRange(selection.range) - 1
+        for page in visiblePages() where page.content.position.chapter == selection.chapter {
+            let textView = page.textView
+            if startHandle.isHidden, let rect = textView.caretRect(at: first, trailing: false) {
+                startHandle.place(caret: textView.convert(rect, to: view))
+            }
+            if endHandle.isHidden, let rect = textView.caretRect(at: last, trailing: true) {
+                endHandle.place(caret: textView.convert(rect, to: view))
+            }
+        }
+        view.bringSubviewToFront(startHandle)
+        view.bringSubviewToFront(endHandle)
+    }
+
+    @objc private func handleSelectionDrag(_ gesture: UIPanGestureRecognizer) {
+        guard let handle = gesture.view as? SelectionHandleView, let selection = vm.selection,
+              selection.annotationID == nil else { return }
+        let point = gesture.location(in: view)
+        switch gesture.state {
+        case .began:
+            // 手指按在手柄圆点上，换算成光标中间，拖动时文字不被手指挡住
+            dragOffset = CGPoint(x: handle.caretMid.x - point.x, y: handle.caretMid.y - point.y)
+        case .changed:
+            let target = CGPoint(x: point.x + dragOffset.x, y: point.y + dragOffset.y)
+            guard let hit = stringIndex(at: target), hit.chapter == selection.chapter else { return }
+            let start = selection.range.location
+            let end = NSMaxRange(selection.range)
+            let range: NSRange
+            if handle.isStart {
+                let newStart = min(hit.index, end - 1)
+                range = NSRange(location: newStart, length: end - newStart)
+            } else {
+                let newEnd = max(hit.index + 1, start + 1)
+                range = NSRange(location: start, length: newEnd - start)
+            }
+            if range != selection.range {
+                vm.updateSelection(chapter: selection.chapter, range: range)
+                UISelectionFeedbackGenerator().selectionChanged()
+            }
+        default:
+            break
+        }
     }
 
     /// 高亮、选中变化：原地重画可见页，不改变位置
@@ -77,14 +163,36 @@ class ReaderPagerController: UIViewController {
     }
 
     @objc func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
-        guard recognizer.state == .began else { return }
-        if vm.showMenu { vm.showMenu = false }
-        guard let target = stringIndex(at: recognizer.location(in: view)) else { return }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        if let annotation = vm.annotation(at: target.index, chapter: target.chapter) {
-            vm.select(annotation, chapter: target.chapter)
-        } else {
-            vm.beginSelection(chapter: target.chapter, index: target.index)
+        switch recognizer.state {
+        case .began:
+            pressAnchor = nil
+            pressMoved = false
+            // 按在手柄上不动：交给手柄，不重新选
+            if isOnSelectionHandle(recognizer.location(in: view)) { return }
+            if vm.showMenu { vm.showMenu = false }
+            guard let target = stringIndex(at: recognizer.location(in: view)) else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            if let annotation = vm.annotation(at: target.index, chapter: target.chapter) {
+                vm.select(annotation, chapter: target.chapter)
+            } else {
+                // 长按不动：先选中这一句；按住拖动：从按下的字选到手指处（由自己决定选哪些）
+                vm.beginSelection(chapter: target.chapter, index: target.index)
+                pressAnchor = target
+            }
+        case .changed:
+            guard let anchor = pressAnchor,
+                  let target = stringIndex(at: recognizer.location(in: view)), target.chapter == anchor.chapter else { return }
+            if !pressMoved && target.index == anchor.index { return }
+            pressMoved = true
+            let low = min(anchor.index, target.index)
+            let high = max(anchor.index, target.index) + 1
+            let range = NSRange(location: low, length: high - low)
+            if vm.selection?.range != range {
+                vm.updateSelection(chapter: anchor.chapter, range: range)
+                UISelectionFeedbackGenerator().selectionChanged()
+            }
+        default:
+            pressAnchor = nil
         }
     }
 
@@ -188,6 +296,7 @@ class ReaderPagerController: UIViewController {
     }
 
     @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
+        if isOnSelectionHandle(recognizer.location(in: view)) { return }
         if vm.showMenu {
             vm.showMenu = false
             return
@@ -572,7 +681,8 @@ final class CoverPager: ReaderPagerController, UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard gestureRecognizer === pan, !isAnimating, incoming == nil else { return false }
+        guard gestureRecognizer === pan, !isAnimating, incoming == nil,
+              !isOnSelectionHandle(pan.location(in: view)) else { return false }
         let velocity = pan.velocity(in: view)
         return abs(velocity.x) > abs(velocity.y)
     }
@@ -748,6 +858,13 @@ final class ScrollPager: ReaderPagerController, UITableViewDataSource, UITableVi
         footer.isHidden = !vm.geometry.showFooter
     }
 
+    override func visiblePages() -> [(content: PageContent, textView: CoreTextPageView)] {
+        table.visibleCells.compactMap { cell in
+            guard let pageCell = cell as? ScrollPageCell, let content = pageCell.content else { return nil }
+            return (content, pageCell.pageView)
+        }
+    }
+
     override func hitPage(at point: CGPoint) -> (content: PageContent, textView: CoreTextPageView)? {
         let local = table.convert(point, from: view)
         guard let indexPath = table.indexPathForRow(at: local),
@@ -800,6 +917,7 @@ final class ScrollPager: ReaderPagerController, UITableViewDataSource, UITableVi
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if vm.selection != nil { updateSelectionHandles() }
         guard !isAdjusting, !rows.isEmpty else { return }
         let y = scrollView.contentOffset.y
         let index = min(max(Int((y + rowHeight * 0.5) / rowHeight), 0), rows.count - 1)
@@ -867,6 +985,7 @@ private final class ScrollPageCell: UITableViewCell {
     let pageView = CoreTextPageView(frame: .zero)
     private(set) var content: PageContent?
     private let chapterImage = UIImageView()
+    private let bleedImage = UIImageView()
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -876,6 +995,10 @@ private final class ScrollPageCell: UITableViewCell {
         chapterImage.contentMode = .scaleAspectFill
         chapterImage.clipsToBounds = true
         contentView.addSubview(chapterImage)
+        bleedImage.contentMode = .scaleAspectFill
+        bleedImage.clipsToBounds = true
+        bleedImage.isHidden = true
+        contentView.addSubview(bleedImage)
         contentView.addSubview(pageView)
     }
 
@@ -889,6 +1012,14 @@ private final class ScrollPageCell: UITableViewCell {
         pageView.range = content.range
         pageView.highlights = content.highlights
         pageView.setNeedsDisplay()
+        if let bleed = pageView.bleedImages().first, let image = ReaderImageCache.image(at: bleed.path) {
+            bleedImage.image = image
+            bleedImage.frame = CGRect(x: 0, y: 0, width: contentView.bounds.width, height: max(bleed.rect.maxY, 1))
+            bleedImage.isHidden = false
+        } else {
+            bleedImage.image = nil
+            bleedImage.isHidden = true
+        }
         if let path = content.backgroundImagePath, let image = ReaderImageCache.image(at: path) {
             chapterImage.image = image
             chapterImage.isHidden = false
@@ -946,6 +1077,16 @@ final class PageContentViewController: UIViewController {
         textView.range = content.range
         textView.highlights = content.highlights
         textView.vertical = content.vertical
+        // 贴顶出血的章节头图：从屏幕顶边铺到占位底部，左右铺满（垫在文字下面）
+        let bleed = textView.bleedImages().first
+        if let bleed, let image = ReaderImageCache.image(at: bleed.path) {
+            let bottom = frame.minY + bleed.rect.maxY
+            let imageView = UIImageView(image: image)
+            imageView.contentMode = .scaleAspectFill
+            imageView.clipsToBounds = true
+            imageView.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: max(bottom, 1))
+            view.addSubview(imageView)
+        }
         view.addSubview(textView)
         self.textView = textView
 
@@ -961,7 +1102,8 @@ final class PageContentViewController: UIViewController {
 
         let tips = geometry.tips
         let bars = tips.bars(chapterStart: content.tips.isChapterStart)
-        if geometry.showHeader, let bar = bars.header, !bar.isEmpty || tips.headerLine {
+        // 头图铺到顶边的那一页不画页眉，免得字压在图上
+        if geometry.showHeader, bleed == nil, let bar = bars.header, !bar.isEmpty || tips.headerLine {
             let header = ReaderTipBarView(frame: geometry.headerFrame)
             header.configure(position: .header, bar: bar, config: tips, values: content.tips, textColor: palette.textColor)
             view.addSubview(header)
@@ -1054,5 +1196,49 @@ final class BookmarkRibbonView: UIView {
         path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
         path.close()
         (layer as? CAShapeLayer)?.path = path.cgPath
+    }
+}
+
+
+/// 选区两端的手柄：一根和文字等高的竖线加一个圆点（开头圆点在上，结尾圆点在下），按住圆点拖动
+final class SelectionHandleView: UIView {
+    let isStart: Bool
+    /// 光标中点（父视图坐标），拖动时用来换算目标位置
+    private(set) var caretMid: CGPoint = .zero
+    private let bar = UIView()
+    private let knob = UIView()
+    private static let knobSize: CGFloat = 12
+    private static let hitWidth: CGFloat = 32
+
+    init(isStart: Bool) {
+        self.isStart = isStart
+        super.init(frame: .zero)
+        backgroundColor = .clear
+        bar.backgroundColor = .systemBlue
+        knob.backgroundColor = .systemBlue
+        knob.layer.cornerRadius = Self.knobSize / 2
+        addSubview(bar)
+        addSubview(knob)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func place(caret: CGRect) {
+        let knobSize = Self.knobSize
+        let height = caret.height + knobSize + 6
+        frame = CGRect(x: caret.midX - Self.hitWidth / 2,
+                       y: isStart ? caret.minY - knobSize - 6 : caret.minY,
+                       width: Self.hitWidth, height: height)
+        let barX = Self.hitWidth / 2 - 1
+        if isStart {
+            knob.frame = CGRect(x: Self.hitWidth / 2 - knobSize / 2, y: 0, width: knobSize, height: knobSize)
+            bar.frame = CGRect(x: barX, y: knobSize - 2, width: 2, height: height - knobSize + 2)
+        } else {
+            bar.frame = CGRect(x: barX, y: 0, width: 2, height: caret.height + 2)
+            knob.frame = CGRect(x: Self.hitWidth / 2 - knobSize / 2, y: height - knobSize, width: knobSize, height: knobSize)
+        }
+        caretMid = CGPoint(x: caret.midX, y: caret.midY)
+        isHidden = false
     }
 }

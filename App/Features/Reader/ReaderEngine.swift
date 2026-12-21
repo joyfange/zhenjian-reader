@@ -206,6 +206,50 @@ final class CoreTextPageView: UIView {
     }
 
     /// 视图坐标里一点对应的字符位置（章节排版文本里的偏移）
+    /// 这一页上「贴顶出血」头图的占位：图片路径和占位在视图坐标里的范围（横排）
+    func bleedImages() -> [(path: String, rect: CGRect)] {
+        guard !vertical, let framesetter, range.length > 0 else { return [] }
+        let frame = makeFrame(framesetter)
+        guard let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else { return [] }
+        var origins = [CGPoint](repeating: .zero, count: lines.count)
+        CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
+        var result: [(path: String, rect: CGRect)] = []
+        for (index, line) in lines.enumerated() {
+            guard let runs = CTLineGetGlyphRuns(line) as? [CTRun] else { continue }
+            for run in runs {
+                let attributes = CTRunGetAttributes(run) as NSDictionary
+                guard attributes[NSAttributedString.Key.readerImageBleed.rawValue] != nil,
+                      let path = attributes[NSAttributedString.Key.readerImagePath.rawValue] as? String else { continue }
+                let rect = runRect(run, line: line, origin: origins[index])
+                let height = (attributes[NSAttributedString.Key.readerImageFitSize.rawValue] as? NSValue)?.cgSizeValue.height
+                    ?? rect.height
+                let maxY = bounds.height - (rect.midY - height / 2)
+                result.append((path, CGRect(x: 0, y: maxY - height, width: bounds.width, height: height)))
+            }
+        }
+        return result
+    }
+
+    /// 某个字的光标位置（视图坐标，宽度为 0）：trailing 为字的右边。只支持横排
+    func caretRect(at index: Int, trailing: Bool) -> CGRect? {
+        guard !vertical, let framesetter, NSLocationInRange(index, range) else { return nil }
+        let frame = makeFrame(framesetter)
+        guard let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else { return nil }
+        var origins = [CGPoint](repeating: .zero, count: lines.count)
+        CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
+        for (lineIndex, line) in lines.enumerated() {
+            let lineRange = CTLineGetStringRange(line)
+            guard index >= lineRange.location, index < lineRange.location + lineRange.length else { continue }
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            _ = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+            let x = origins[lineIndex].x + CTLineGetOffsetForStringIndex(line, trailing ? index + 1 : index, nil)
+            let top = bounds.height - (origins[lineIndex].y + ascent)
+            return CGRect(x: x, y: top, width: 0, height: ascent + descent)
+        }
+        return nil
+    }
+
     func stringIndex(at point: CGPoint) -> Int? {
         guard let framesetter, range.length > 0 else { return nil }
         let frame = makeFrame(framesetter)
@@ -290,6 +334,8 @@ final class CoreTextPageView: UIView {
                 let path = attributes[imageKey] as? String
                 let ruleColor = attributes[ruleKey] as? UIColor
                 guard path != nil || ruleColor != nil else { continue }
+                // 贴顶出血的头图由页面铺满屏幕绘制，这里只留占位
+                if attributes[NSAttributedString.Key.readerImageBleed.rawValue] != nil { continue }
                 let rect = runRect(run, line: line, origin: origins[index])
                 if let path, let image = ReaderImageCache.image(at: path)?.cgImage {
                     if let fit = (attributes[NSAttributedString.Key.readerImageFitSize.rawValue] as? NSValue)?.cgSizeValue {

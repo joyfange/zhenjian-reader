@@ -9,6 +9,8 @@ extension NSAttributedString.Key {
     static let readerImageFitSize = NSAttributedString.Key("ZJReaderImageFitSize")
     /// 独占一行的标题装饰：0 左 · 1 中 · 2 右（按页面宽度定横向位置）
     static let readerImageAlign = NSAttributedString.Key("ZJReaderImageAlign")
+    /// 章节头图「贴顶出血」：正文里只留占位，由页面把图铺满屏幕顶部和两边
+    static let readerImageBleed = NSAttributedString.Key("ZJReaderImageBleed")
     /// 分隔线样式：1 点线、2 虚线
     static let readerRuleDash = NSAttributedString.Key("ZJReaderRuleDash")
     /// 所在块（由外到内）的背景与边框：NSArray<BlockDecoration>

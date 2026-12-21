@@ -83,11 +83,13 @@ struct TitleDesign: Codable, Hashable, Identifiable {
     var headerSkipExisting = true
     /// 渐隐蒙版 0 无 · 1 底部 · 2 上下 · 3 四周
     var headerFade = 0
+    /// 贴顶出血：铺满屏幕顶部和两边
+    var headerBleed = false
 
     private enum CodingKeys: String, CodingKey {
         case id, name, layout, align, decoration, nameScale, nameWeight, nameSpacing, numberScale, numberOpacity,
              topSpacing, gap, bottomSpacing, headerEnabled, headerImages, headerMode, headerHeight,
-             headerCrop, headerBrightness, headerWidth, headerGap, headerSkipExisting, headerFade
+             headerCrop, headerBrightness, headerWidth, headerGap, headerSkipExisting, headerFade, headerBleed
     }
 
     init(id: String = "custom", name: String = "自定义", layout: Layout = .numberAbove, align: Int = 1,
@@ -114,7 +116,7 @@ struct TitleDesign: Codable, Hashable, Identifiable {
         headerHeight = v(.headerHeight, headerHeight); headerCrop = v(.headerCrop, headerCrop)
         headerBrightness = v(.headerBrightness, headerBrightness); headerWidth = v(.headerWidth, headerWidth)
         headerGap = v(.headerGap, headerGap); headerSkipExisting = v(.headerSkipExisting, headerSkipExisting)
-        headerFade = v(.headerFade, headerFade)
+        headerFade = v(.headerFade, headerFade); headerBleed = v(.headerBleed, headerBleed)
     }
 
     /// 生成排版用的元素组合
@@ -186,10 +188,11 @@ struct TitleDesign: Codable, Hashable, Identifiable {
             header.imageName = headerImages.joined(separator: "|")
             header.text = HeaderSpec(mode: headerMode == 2 ? "random" : (headerMode == 1 ? "rotate" : "fixed"),
                                      crop: headerCrop, brightness: headerBrightness, widthRatio: headerWidth,
-                                     skipExisting: headerSkipExisting, fade: headerFade).raw
+                                     skipExisting: headerSkipExisting, fade: headerFade,
+                                     bleed: headerBleed).raw
             header.width = 1000
             header.height = headerHeight
-            header.cornerRadius = 10
+            header.cornerRadius = headerBleed ? 0 : 10
             header.align = 1
             header.marginTop = 0
             header.marginBottom = headerGap
@@ -264,7 +267,7 @@ struct ReaderTitleStylePage: View {
     var body: some View {
         MinePage(title: "标题样式") {
             preview
-            MinePageSection(title: "样式", footer: "点卡片直接用上。长按「我的样式」可以删除。") {
+            MinePageSection(title: "样式", footer: "点卡片直接用上。长按「我的样式」可以删除；右上角 ⋯ 可以导入、导出。") {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
                     originalCard
                     ForEach(TitleDesign.presets) { item in card(item, removable: false) }
@@ -273,6 +276,20 @@ struct ReaderTitleStylePage: View {
                 .padding(.vertical, 8)
             }
             if config.advanced {
+                // 用在哪些书、保存：和选样式放在一起，不用滑到最底下找
+                MinePageSection(title: nil) {
+                    PopoverPickerRow(title: "用于", options: [(value: 0, title: "全部书"), (value: 1, title: "仅 TXT"), (value: 2, title: "仅 EPUB、MOBI")],
+                                     selection: Binding(get: { config.scope }, set: { value in store.update { $0.scope = value } }))
+                    MinePageDivider()
+                    Button {
+                        newName = ""
+                        naming = true
+                    } label: {
+                        Label("保存为我的样式", systemImage: "square.and.arrow.down").frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.tint)
+                }
                 adjustSections
             } else {
                 simpleSection
@@ -338,7 +355,7 @@ struct ReaderTitleStylePage: View {
             ])
         }
         return VStack(alignment: .leading, spacing: 8) {
-            ReaderTitlePreview(text: text, background: palette.backgroundColor)
+            ReaderTitlePreview(text: text, background: .clear)
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(0..<3, id: \.self) { index in
                     RoundedRectangle(cornerRadius: 2)
@@ -405,7 +422,7 @@ struct ReaderTitleStylePage: View {
             cardShell(selected: selected) {
                 VStack(spacing: 6) {
                     ReaderTitlePreview(text: rendered("第一章 江湖夜雨", template: mini, fontSize: 12, maxWidth: 140),
-                                       background: palette.backgroundColor)
+                                       background: .clear)
                         .frame(height: 58)
                         .allowsHitTesting(false)
                     cardLabel(item.name, selected: selected)
@@ -495,6 +512,9 @@ struct ReaderTitleStylePage: View {
             MinePageDivider()
             ValueSlider(title: "字距", value: binding(\.nameSpacing), range: 0...10, step: 0.5,
                         format: { String(format: "%.1f", $0) }, unit: "pt")
+            MinePageDivider()
+            PopoverPickerRow(title: "字体", options: fontOptions,
+                             selection: Binding(get: { config.nameFont }, set: { value in store.update { $0.nameFont = value } }))
         }
         if design.layout != .single {
             MinePageSection(title: "章节序号", footer: "「第几章」这部分。标题里没有序号时这一行不显示。") {
@@ -503,6 +523,9 @@ struct ReaderTitleStylePage: View {
                 MinePageDivider()
                 ValueSlider(title: "不透明度", value: binding(\.numberOpacity), range: 0.2...1, step: 0.05,
                             format: { "\(Int(($0 * 100).rounded()))" }, unit: "%")
+                MinePageDivider()
+                PopoverPickerRow(title: "字体", options: fontOptions,
+                                 selection: Binding(get: { config.numberFont }, set: { value in store.update { $0.numberFont = value } }))
             }
         }
         MinePageSection(title: "间距") {
@@ -517,7 +540,7 @@ struct ReaderTitleStylePage: View {
             ValueSlider(title: "与正文", value: binding(\.bottomSpacing), range: 0...120, step: 2,
                         format: { "\(Int($0))" }, unit: "pt")
         }
-        MinePageSection(title: "章节头图", footer: "每章开头放一张图，不改动书的内容。选多张时可以固定第一张、按章依次轮换，或每章随机一张（同一章总是同一张）。「章首已有插图时不加」只对 EPUB 生效。") {
+        MinePageSection(title: "章节头图", footer: "每章开头放一张图，不改动书的内容。选多张时可以固定第一张、按章依次轮换，或每章随机一张（同一章总是同一张）。「贴顶出血」让图片铺满屏幕顶部和左右两边（只在阅读页生效，这一页不显示页眉）；「章首已有插图时不加」只对 EPUB 生效。") {
             Toggle("显示头图", isOn: binding(\.headerEnabled)).frame(minHeight: 50)
             if design.headerEnabled {
                 MinePageDivider()
@@ -570,8 +593,12 @@ struct ReaderTitleStylePage: View {
                 ValueSlider(title: "高度", value: binding(\.headerHeight), range: 60...320, step: 10,
                             format: { "\(Int($0))" }, unit: "pt")
                 MinePageDivider()
-                ValueSlider(title: "宽度", value: binding(\.headerWidth), range: 0.4...1, step: 0.05,
-                            format: { "\(Int(($0 * 100).rounded()))" }, unit: "%")
+                Toggle("贴顶出血", isOn: binding(\.headerBleed)).frame(minHeight: 50)
+                if !design.headerBleed {
+                    MinePageDivider()
+                    ValueSlider(title: "宽度", value: binding(\.headerWidth), range: 0.4...1, step: 0.05,
+                                format: { "\(Int(($0 * 100).rounded()))" }, unit: "%")
+                }
                 MinePageDivider()
                 ValueSlider(title: "亮度", value: binding(\.headerBrightness), range: 0.4...1, step: 0.05,
                             format: { "\(Int(($0 * 100).rounded()))" }, unit: "%")
@@ -594,16 +621,7 @@ struct ReaderTitleStylePage: View {
                 if !names.isEmpty { change { $0.headerImages = Array(($0.headerImages + names).prefix(9)) } }
             }
         }
-        MinePageSection(title: "更多") {
-            PopoverPickerRow(title: "章名字体", options: fontOptions,
-                             selection: Binding(get: { config.nameFont }, set: { value in store.update { $0.nameFont = value } }))
-            MinePageDivider()
-            PopoverPickerRow(title: "序号字体", options: fontOptions,
-                             selection: Binding(get: { config.numberFont }, set: { value in store.update { $0.numberFont = value } }))
-            MinePageDivider()
-            PopoverPickerRow(title: "用于", options: [(value: 0, title: "全部书"), (value: 1, title: "仅 TXT"), (value: 2, title: "仅 EPUB、MOBI")],
-                             selection: Binding(get: { config.scope }, set: { value in store.update { $0.scope = value } }))
-            MinePageDivider()
+        MinePageSection(title: "高级") {
             NavigationLink {
                 ReaderTitleRegexEditor(regex: config.numberRegex) { value in store.update { $0.numberRegex = value } }
             } label: {
@@ -617,16 +635,6 @@ struct ReaderTitleStylePage: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-        }
-        MinePageSection(title: nil) {
-            Button {
-                newName = ""
-                naming = true
-            } label: {
-                Label("保存为我的样式", systemImage: "square.and.arrow.down").frame(maxWidth: .infinity, minHeight: 44)
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.tint)
         }
     }
 
