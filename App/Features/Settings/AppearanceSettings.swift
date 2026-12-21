@@ -1104,10 +1104,9 @@ struct AppearanceReaderToolbarPage: View {
 struct AppearanceTabBarPage: View {
     @ObservedObject private var model = AppearanceLiveModel.shared
 
-    private let tabs: [(key: String, title: String, symbol: String)] = [
-        ("shelf", "书架", "books.vertical"), ("notes", "笔记", "highlighter"),
-        ("stats", "统计", "chart.bar"), ("mine", "我的", "person"),
-    ]
+    /// 和底栏用同一套图标
+    private let tabs: [(key: String, title: String, symbol: String)] = [RootTab.bookshelf, .notes, .stats, .mine]
+        .map { ($0.key, $0.title, $0.symbol) }
 
     var body: some View {
         AppearancePage(title: "Tab 栏") {

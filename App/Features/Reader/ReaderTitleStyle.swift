@@ -268,6 +268,8 @@ final class ReaderTitleStyleStore: ObservableObject {
     private static let key = "reader.titleStyle.v1"
 
     @Published private(set) var config: ReaderTitleStyleConfig
+    /// 阅读排版用的标题样式（没开组合样式时是 nil）
+    var layoutConfig: ReaderTitleStyleConfig? { config.advanced ? config.forLayout : nil }
 
     private init() {
         if let data = UserDefaults.standard.data(forKey: Self.key),
@@ -561,8 +563,10 @@ enum ReaderTitleRenderer {
             let paragraph = NSMutableParagraphStyle()
             paragraph.alignment = element.align == 0 ? .left : (element.align == 2 ? .right : .center)
             paragraph.paragraphSpacingBefore = CGFloat(element.marginTop) + (index == 0 ? CGFloat(context.template.topSpacing) : 0)
+            // 阅读页（横排）：与正文间距用单独的一行占位，不靠段后距（富文本里段后距可能被后面的段落样式影响）
+            let spacerBottom = context.forEngine && !context.vertical
             paragraph.paragraphSpacing = CGFloat(element.marginBottom)
-                + (index == visible.count - 1 ? CGFloat(context.template.bottomSpacing) : 0)
+                + (index == visible.count - 1 && !spacerBottom ? CGFloat(context.template.bottomSpacing) : 0)
             paragraph.lineBreakMode = .byWordWrapping
             let size = max(6, context.fontSize * CGFloat(element.fontScale))
             let ink = color(element.colorHex, fallback: context.foreground, opacity: element.opacity)
@@ -611,6 +615,20 @@ enum ReaderTitleRenderer {
                 output.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: paragraph,
                                                                              .font: UIFont.systemFont(ofSize: breakSize)]))
             }
+        }
+        let gap = CGFloat(context.template.bottomSpacing)
+        if context.forEngine, !context.vertical, gap >= 1, output.length > 0 {
+            let spacer = NSMutableParagraphStyle()
+            spacer.minimumLineHeight = gap
+            spacer.maximumLineHeight = gap
+            spacer.lineSpacing = 0
+            spacer.paragraphSpacing = 0
+            spacer.paragraphSpacingBefore = 0
+            output.append(NSAttributedString(string: "\u{200B}\n", attributes: [
+                .paragraphStyle: spacer, .font: UIFont.systemFont(ofSize: 1),
+                .foregroundColor: UIColor.clear,
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): UIColor.clear.cgColor,
+            ]))
         }
         return output
     }

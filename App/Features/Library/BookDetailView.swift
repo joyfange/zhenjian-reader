@@ -20,6 +20,8 @@ struct BookDetailView: View {
     @State private var editAuthor = ""
     @State private var photoItem: PhotosPickerItem?
     @State private var confirmDelete = false
+    @State private var exported: ExportedFile?
+    @State private var exporting = false
 
     init(book: Book) {
         self.book = book
@@ -88,6 +90,12 @@ struct BookDetailView: View {
                             restoreCover()
                         } label: { Label("恢复原封面", systemImage: "arrow.uturn.backward") }
                     }
+                    if !["pdf", "cbz"].contains(book.format) {
+                        Button {
+                            exportText()
+                        } label: { Label(exporting ? "正在导出…" : "导出为 TXT", systemImage: "square.and.arrow.up") }
+                        .disabled(exporting)
+                    }
                     Button {
                         BookActions.setFinished(book, !ShelfFilter.finished.contains(book))
                     } label: {
@@ -99,6 +107,9 @@ struct BookDetailView: View {
                     Image(systemName: "ellipsis.circle")
                 }
             }
+        }
+        .sheet(item: $exported) { file in
+            ActivitySheet(items: [file.url]).presentationDetents([.medium, .large])
         }
         .alert("编辑书籍信息", isPresented: $editing) {
             TextField("书名", text: $editTitle)
@@ -312,5 +323,17 @@ struct AnnotationRow: View {
             Spacer(minLength: 0)
         }
         .contentShape(Rectangle())
+    }
+}
+
+extension BookDetailView {
+    /// 整本导出为 TXT（替换净化、繁简转换按当前设置），用系统分享面板存到文件或发给别的 App
+    fileprivate func exportText() {
+        exporting = true
+        Task { @MainActor in
+            let url = await BookTextExporter.export(bookID: book.id, title: book.title, conversion: settings.chineseConversion)
+            exporting = false
+            if let url { exported = ExportedFile(url: url) }
+        }
     }
 }

@@ -4,6 +4,7 @@ import SwiftData
 @main
 struct ZhenjianReaderApp: App {
     @StateObject private var settings = ReaderSettings()
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     init() {
         FontStore.registerAll()

@@ -213,15 +213,15 @@ class ReaderPagerController: UIViewController {
             vm.select(annotation, chapter: target.chapter)
             return
         }
-        let x = recognizer.location(in: view).x
-        let width = max(view.bounds.width, 1)
-        // 竖排从右往左读：点左侧下一页、右侧上一页
-        if x < width * 0.3 {
-            turn(forward: vm.isVertical)
-        } else if x > width * 0.7 {
-            turn(forward: !vm.isVertical)
-        } else {
-            vm.showMenu = true
+        // 九宫格点击区域（我的 › 阅读设置 › 点击区域）；竖排左右两列对调
+        let point = recognizer.location(in: view)
+        switch TapZoneStore.shared.action(x: point.x, y: point.y, size: view.bounds.size, vertical: vm.isVertical) {
+        case .previous: turn(forward: false)
+        case .next: turn(forward: true)
+        case .menu: vm.showMenu = true
+        case .bookmark: vm.toggleBookmark()
+        case .readAloud: vm.speech.togglePlay(with: vm)
+        case .none: break
         }
     }
 

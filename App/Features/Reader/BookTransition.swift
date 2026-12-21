@@ -296,6 +296,7 @@ enum BookOpener {
             if let shelf = snapshot(of: window, rect: bounds) {
                 center.shelfSnapshot = shelf
                 let shelfView = UIImageView(image: shelf)
+                shelfView.preferredImageDynamicRange = .standard
                 shelfView.frame = root.view.bounds
                 root.view.insertSubview(shelfView, at: 0)
             }
@@ -345,6 +346,8 @@ enum BookOpener {
         guard rect.width > 1, rect.height > 1, view.bounds.width > 1 else { return nil }
         let format = UIGraphicsImageRendererFormat()
         format.scale = view.window?.screen.scale ?? UIScreen.main.scale
+        // 用标准动态范围截图：扩展范围（HDR）的截图在支持高亮度的屏幕上会比实际界面更亮或更暗
+        format.preferredRange = .standard
         return UIGraphicsImageRenderer(size: rect.size, format: format).image { _ in
             view.drawHierarchy(in: CGRect(x: -rect.minX, y: -rect.minY, width: view.bounds.width, height: view.bounds.height),
                                afterScreenUpdates: true)
@@ -474,6 +477,7 @@ struct ReaderCloseGesture: UIViewControllerRepresentable {
             container.backgroundColor = .systemBackground
             if let shelf = BookTransitionCenter.shared.shelfSnapshot {
                 let imageView = UIImageView(image: shelf)
+                imageView.preferredImageDynamicRange = .standard
                 imageView.frame = container.bounds
                 container.addSubview(imageView)
             }

@@ -4,6 +4,8 @@ import SwiftUI
 struct AddBookSheet: View {
     /// 选文件：由书架收起这一页后再弹出文件选择器
     let onPickFiles: () -> Void
+    /// 导入整个文件夹
+    var onPickFolder: () -> Void = {}
     /// 网址导入下载好的文件交给书架导入
     let onImport: ([URL]) -> Void
 
@@ -20,7 +22,7 @@ struct AddBookSheet: View {
                 .pickerStyle(.segmented)
                 .padding()
                 if tab == 0 {
-                    AddBookFileTab(onPickFiles: onPickFiles)
+                    AddBookFileTab(onPickFiles: onPickFiles, onPickFolder: onPickFolder)
                 } else {
                     AddBookURLTab(onImport: onImport)
                 }
@@ -66,6 +68,7 @@ private struct AddBookHintCard: View {
 
 private struct AddBookFileTab: View {
     let onPickFiles: () -> Void
+    let onPickFolder: () -> Void
 
     var body: some View {
         ScrollView {
@@ -95,6 +98,18 @@ private struct AddBookFileTab: View {
                     .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                Button(action: onPickFolder) {
+                    Label("导入整个文件夹", systemImage: "folder")
+                        .font(.themed(.subheadline).weight(.medium))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.tint)
+                .glassPanel(in: RoundedRectangle(cornerRadius: 14, style: .continuous), interactive: true)
+                Text("会导入文件夹和子文件夹里所有支持的书，一次最多 300 本。")
+                    .font(.themed(.caption)).foregroundStyle(.secondary)
             }
             .padding()
         }

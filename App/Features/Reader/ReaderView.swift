@@ -1,12 +1,16 @@
 import SwiftUI
 import UIKit
 import SwiftData
+import Combine
 
 struct ReaderView: View {
     @ObservedObject var settings: ReaderSettings
     @StateObject private var vm: ReaderViewModel
     @ObservedObject private var replaceRules = ReplaceRuleStore.shared
     @ObservedObject private var titleStyles = ReaderTitleStyleStore.shared
+    @AppStorage(ReaderOrientation.key) private var orientationRaw = 0
+    /// 标题样式拖滑块时不每一下都重排整章：停 0.2 秒再排
+    @State private var appliedTitleConfig: ReaderTitleStyleConfig? = ReaderTitleStyleStore.shared.layoutConfig
     @ObservedObject private var highlightRules = ReaderHighlightStore.shared
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.modelContext) private var modelContext
@@ -53,7 +57,7 @@ struct ReaderView: View {
                 showFooter: settings.showFooter,
                 tips: settings.tipConfig)
             let style = settings.layoutStyle(systemDark: systemDark, replaceRevision: replaceRules.revision,
-                                             titleStyle: titleStyles.config.advanced ? titleStyles.config.forLayout : nil,
+                                             titleStyle: appliedTitleConfig,
                                              highlightRules: highlightRules.activeRules)
             ZStack {
                 Color(uiColor: palette.backgroundColor).ignoresSafeArea()
@@ -133,7 +137,8 @@ struct ReaderView: View {
             vm.speech.setReaderVisible(true)
             ReadingStatsStore.shared.resetListeningMark()
             ReadingStatsStore.shared.beginReading(vm.book.id)
-            applyScreenSettings()
+            applyScreenSettings(animated: true)
+            OrientationLock.apply(ReaderOrientation.current.mask)
             consumeJump()
         }
         .onDisappear {
@@ -142,7 +147,9 @@ struct ReaderView: View {
             vm.stopAutoPage()
             ReadingStatsStore.shared.endReading()
             restoreScreenSettings()
+            OrientationLock.apply(.portrait)
         }
+        .onChange(of: orientationRaw) { _, _ in OrientationLock.apply(ReaderOrientation.current.mask) }
         .onChange(of: vm.isConfigured) { _, configured in
             if configured { consumeJump() }
         }
@@ -152,6 +159,10 @@ struct ReaderView: View {
             } else {
                 ReadingStatsStore.shared.endReading()
             }
+        }
+        .onReceive(titleStyles.$config.map { $0.advanced ? $0.forLayout : nil }.removeDuplicates()
+            .debounce(for: .milliseconds(200), scheduler: RunLoop.main)) { value in
+            if value != appliedTitleConfig { appliedTitleConfig = value }
         }
         .onReceive(NotificationCenter.default.publisher(for: BookCloser.willClose)) { _ in
             // 合书动画一开始就把亮度慢慢调回系统值，免得回到书架后才突然变亮
@@ -199,7 +210,7 @@ struct ReaderView: View {
 
     private var screen: UIScreen? { BookOpener.keyWindow()?.windowScene?.screen }
 
-    private func applyScreenSettings() {
+    private func applyScreenSettings(animated: Bool = false) {
         UIApplication.shared.isIdleTimerDisabled = settings.keepScreenOn || (vm.speech.isActive && vm.speech.wakeLock)
         guard let screen else { return }
         if settings.useSystemBrightness {
@@ -209,7 +220,8 @@ struct ReaderView: View {
             }
         } else {
             if originalBrightness == nil { originalBrightness = screen.brightness }
-            BrightnessRamp.set(CGFloat(min(max(settings.brightness, 0.02), 1)), on: screen, duration: 0)
+            // 打开书时跟着翻开动画慢慢变，不在动画中途突然跳
+            BrightnessRamp.set(CGFloat(min(max(settings.brightness, 0.02), 1)), on: screen, duration: animated ? 0.6 : 0)
         }
     }
 
@@ -1273,6 +1285,7 @@ struct TOCView: View {
 
 struct SelectionBar: View {
     @ObservedObject var vm: ReaderViewModel
+    @State private var lookup: DictionaryLookup?
 
     var body: some View {
         if let selection = vm.selection {
@@ -1292,9 +1305,15 @@ struct SelectionBar: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    Spacer(minLength: 4)
+                }
+                // 操作按钮单独一行，按钮多了也不挤
+                HStack(spacing: 0) {
                     barButton("笔记", icon: "square.and.pencil") { vm.noteForSelection() }
                     barButton("复制", icon: "doc.on.doc") { vm.copySelection() }
+                    barButton("查词", icon: "character.book.closed") {
+                        let term = selection.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !term.isEmpty { lookup = DictionaryLookup(term: String(term.prefix(40))) }
+                    }
                     barButton("净化", icon: "wand.and.stars") { vm.replaceSelection() }
                     if selection.annotationID != nil {
                         barButton("删除", icon: "trash") { vm.deleteSelectionAnnotation() }
@@ -1305,6 +1324,9 @@ struct SelectionBar: View {
             .glassPanel(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
             .padding(.horizontal, 12)
             .padding(.bottom, 10)
+            .sheet(item: $lookup) { item in
+                DictionaryView(term: item.term).ignoresSafeArea()
+            }
         }
     }
 
@@ -1314,7 +1336,7 @@ struct SelectionBar: View {
                 Image(systemName: icon).font(.system(size: 16))
                 Text(title).font(.caption2)
             }
-            .frame(minWidth: 36)
+            .frame(maxWidth: .infinity, minHeight: 40)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

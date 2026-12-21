@@ -20,6 +20,16 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
         presenter.present(picker, animated: true)
     }
 
+    /// 选一个文件夹（不复制，返回带访问权限的地址）
+    func presentFolder(completion: @escaping (URL) -> Void) {
+        guard let presenter = Self.topViewController() else { return }
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        picker.allowsMultipleSelection = false
+        picker.delegate = self
+        self.completion = { urls in if let first = urls.first { completion(first) } }
+        presenter.present(picker, animated: true)
+    }
+
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         let handler = completion
         completion = nil

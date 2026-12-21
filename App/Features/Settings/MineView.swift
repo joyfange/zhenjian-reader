@@ -274,6 +274,8 @@ struct ReadingSettingsHub: View {
     @ObservedObject var settings: ReaderSettings
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var titleStore = ReaderTitleStyleStore.shared
+    @ObservedObject private var tapZones = TapZoneStore.shared
+    @AppStorage(ReaderOrientation.key) private var orientationRaw = 0
     @State private var confirmsReset = false
 
     private var dark: Bool { colorScheme == .dark }
@@ -300,6 +302,14 @@ struct ReadingSettingsHub: View {
                 }
                 row("页眉页脚", "书名、章节、时间、电量、进度的位置与边距", icon: "rectangle.topthird.inset.filled") {
                     ReaderTipSettingsPage(settings: settings, systemDark: dark).themePage(.settings)
+                }
+                row("点击区域", tapZones.isDefault ? "左侧上一页、中间菜单、右侧下一页" : "已自定义", icon: "square.grid.3x3") {
+                    TapZoneSettingsPage().themePage(.settings)
+                }
+                if UIDevice.current.userInterfaceIdiom == .phone {
+                    PopoverPickerRow(title: "屏幕方向",
+                                     options: ReaderOrientation.allCases.map { (value: $0.rawValue, title: $0.title) },
+                                     selection: $orientationRaw, minHeight: 50)
                 }
                 Toggle("阅读时屏幕常亮", isOn: $settings.keepScreenOn)
             }

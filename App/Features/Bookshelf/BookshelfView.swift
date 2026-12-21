@@ -202,6 +202,22 @@ struct BookshelfView: View {
                             presentImporter()
                         }
                     },
+                    onPickFolder: {
+                        showAddBook = false
+                        Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 450_000_000)
+                            DocumentPicker.shared.presentFolder { folder in
+                                Task { @MainActor in
+                                    let urls = await Task.detached { FolderImport.collectBooks(in: folder) }.value
+                                    if urls.isEmpty {
+                                        showError("这个文件夹里没有找到支持的书籍文件。")
+                                    } else {
+                                        importFiles(urls)
+                                    }
+                                }
+                            }
+                        }
+                    },
                     onImport: { urls in
                         showAddBook = false
                         importFiles(urls)
