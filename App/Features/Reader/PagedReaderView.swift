@@ -86,6 +86,21 @@ class ReaderPagerController: UIViewController {
             }
     }
 
+    /// 打开全书插图浏览，从这张图开始；不在全书插图里的（如标题头图）单独看
+    func openImageViewer(path: String) {
+        let target = URL(fileURLWithPath: path).standardizedFileURL.path
+        var items = vm.bookImages()
+        var start = items.firstIndex { $0.path == target }
+        if start == nil {
+            items = [BookImageItem(path: path, chapter: nil)]
+            start = 0
+        }
+        let viewer = BookImageViewer(items: items, index: start ?? 0) { [weak self] item in
+            self?.vm.locateImage(item) ?? false
+        }
+        present(viewer, animated: true)
+    }
+
     /// 当前屏幕上的页（滚动模式会有好几页）
     func visiblePages() -> [(content: PageContent, textView: CoreTextPageView)] {
         hitPage(at: CGPoint(x: view.bounds.midX, y: view.bounds.midY)).map { [$0] } ?? []
@@ -170,6 +185,14 @@ class ReaderPagerController: UIViewController {
             // 按在手柄上不动：交给手柄，不重新选
             if isOnSelectionHandle(recognizer.location(in: view)) { return }
             if vm.showMenu { vm.showMenu = false }
+            // 长按插图：打开全书插图浏览（不选文字）
+            if let hit = hitPage(at: recognizer.location(in: view)),
+               let path = hit.textView.imagePath(at: hit.textView.convert(recognizer.location(in: view), from: view)),
+               FileManager.default.fileExists(atPath: path) {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                openImageViewer(path: path)
+                return
+            }
             guard let target = stringIndex(at: recognizer.location(in: view)) else { return }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             if let annotation = vm.annotation(at: target.index, chapter: target.chapter) {
@@ -310,10 +333,8 @@ class ReaderPagerController: UIViewController {
         let middle = tapX > view.bounds.width * 0.3 && tapX < view.bounds.width * 0.7
         if middle, let hit = hitPage(at: recognizer.location(in: view)) {
             let local = hit.textView.convert(recognizer.location(in: view), from: view)
-            if let path = hit.textView.imagePath(at: local), let image = UIImage(contentsOfFile: path) {
-                let origin = hit.textView.imageRect(for: path).map { hit.textView.convert($0, to: nil) }
-                let preview = ImagePreviewController(image: image, sourceRect: origin)
-                present(preview, animated: false)
+            if let path = hit.textView.imagePath(at: local), FileManager.default.fileExists(atPath: path) {
+                openImageViewer(path: path)
                 return
             }
         }
@@ -985,7 +1006,7 @@ private final class ScrollPageCell: UITableViewCell {
     let pageView = CoreTextPageView(frame: .zero)
     private(set) var content: PageContent?
     private let chapterImage = UIImageView()
-    private let bleedImage = UIImageView()
+    private var bleedViews: [UIImageView] = []
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -995,10 +1016,6 @@ private final class ScrollPageCell: UITableViewCell {
         chapterImage.contentMode = .scaleAspectFill
         chapterImage.clipsToBounds = true
         contentView.addSubview(chapterImage)
-        bleedImage.contentMode = .scaleAspectFill
-        bleedImage.clipsToBounds = true
-        bleedImage.isHidden = true
-        contentView.addSubview(bleedImage)
         contentView.addSubview(pageView)
     }
 
@@ -1012,13 +1029,18 @@ private final class ScrollPageCell: UITableViewCell {
         pageView.range = content.range
         pageView.highlights = content.highlights
         pageView.setNeedsDisplay()
-        if let bleed = pageView.bleedImages().first, let image = ReaderImageCache.image(at: bleed.path) {
-            bleedImage.image = image
-            bleedImage.frame = CGRect(x: 0, y: 0, width: contentView.bounds.width, height: max(bleed.rect.maxY, 1))
-            bleedImage.isHidden = false
-        } else {
-            bleedImage.image = nil
-            bleedImage.isHidden = true
+        bleedViews.forEach { $0.removeFromSuperview() }
+        bleedViews = []
+        for item in pageView.bleedImages() {
+            guard let image = ReaderImageCache.image(at: item.path) else { continue }
+            let imageView = UIImageView(image: image)
+            imageView.contentMode = .scaleAspectFill
+            imageView.clipsToBounds = true
+            let top = item.rect.minY < 2 ? 0 : item.rect.minY
+            let pageWidth = max(contentView.bounds.width, textFrame.maxX + textFrame.minX)
+            imageView.frame = CGRect(x: 0, y: top, width: pageWidth, height: max(item.rect.maxY - top, 1))
+            contentView.insertSubview(imageView, belowSubview: pageView)
+            bleedViews.append(imageView)
         }
         if let path = content.backgroundImagePath, let image = ReaderImageCache.image(at: path) {
             chapterImage.image = image
@@ -1077,15 +1099,20 @@ final class PageContentViewController: UIViewController {
         textView.range = content.range
         textView.highlights = content.highlights
         textView.vertical = content.vertical
-        // 贴顶出血的章节头图：从屏幕顶边铺到占位底部，左右铺满（垫在文字下面）
-        let bleed = textView.bleedImages().first
-        if let bleed, let image = ReaderImageCache.image(at: bleed.path) {
-            let bottom = frame.minY + bleed.rect.maxY
+        // 铺满的图（贴顶出血的头图、占满正文宽度的书内插图）：左右铺到屏幕边；
+        // 在这一页最上面的再往上铺到屏幕顶边（垫在文字下面）
+        var bleed: CGRect?
+        for item in textView.bleedImages() {
+            guard let image = ReaderImageCache.image(at: item.path) else { continue }
+            let atTop = item.rect.minY < 2
+            let top = atTop ? 0 : frame.minY + item.rect.minY
+            let bottom = frame.minY + item.rect.maxY
             let imageView = UIImageView(image: image)
             imageView.contentMode = .scaleAspectFill
             imageView.clipsToBounds = true
-            imageView.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: max(bottom, 1))
+            imageView.frame = CGRect(x: 0, y: top, width: view.bounds.width, height: max(bottom - top, 1))
             view.addSubview(imageView)
+            if atTop { bleed = imageView.frame }
         }
         view.addSubview(textView)
         self.textView = textView

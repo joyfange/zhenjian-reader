@@ -228,6 +228,9 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
     ]
     private static let hiddenTags: Set<String> = ["head", "style", "script", "title", "rt", "rp", "noscript", "link", "meta"]
 
+    /// 整页宽度：占满正文宽度的插图改为铺满屏幕左右（参照 Reeden）；0 = 不铺满
+    private var bleedWidth: CGFloat = 0
+
     private init(style: LayoutStyle, fileURL: URL, maxImageSize: CGSize, sheet: CSSStyleSheet) {
         self.style = style
         self.fileURL = fileURL
@@ -237,13 +240,14 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
 
     // MARK: - 入口
 
-    static func convert(fileURL: URL, style: LayoutStyle, maxImageSize: CGSize) -> EPUBChapterContent {
+    static func convert(fileURL: URL, style: LayoutStyle, maxImageSize: CGSize, bleedWidth: CGFloat = 0) -> EPUBChapterContent {
         guard let data = try? Data(contentsOf: fileURL) else {
             return EPUBChapterContent(text: NSAttributedString(), backgroundImagePath: nil)
         }
         let safeData = HTMLEntities.xmlSafe(data)
         let sheet = stylesheet(for: safeData, fileURL: fileURL)
         let converter = HTMLAttributedConverter(style: style, fileURL: fileURL, maxImageSize: maxImageSize, sheet: sheet)
+        converter.bleedWidth = style.vertical ? 0 : bleedWidth
         let parser = XMLParser(data: safeData)
         parser.delegate = converter
         parser.shouldResolveExternalEntities = false
@@ -896,9 +900,15 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         let size = imageSize(image.size, style: computed, fitPage: fitPage)
 
         let inline = !atParagraphStart && size.height < baseSize * 2
+        // 占满正文宽度的插图：铺满屏幕左右，高度按整页宽度等比放大（放不下一页就照旧）
+        var bleedHeight: CGFloat?
+        if !inline, bleedWidth > size.width, size.width >= max(maxImageSize.width - 2, 20) - 1 {
+            let height = floor(size.height * bleedWidth / size.width)
+            if height <= maxImageSize.height * 0.94 { bleedHeight = height }
+        }
         if !inline { breakParagraph() }
         let start = output.length
-        output.append(imageString(path: url.path, size: size, inline: inline, computed: computed))
+        output.append(imageString(path: url.path, size: size, inline: inline, computed: computed, bleedHeight: bleedHeight))
         imageCount += 1
         lastImage = (url.path, NSRange(location: start, length: 1))
         atParagraphStart = false
@@ -933,7 +943,8 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
         return CGSize(width: max(floor(width), 1), height: max(floor(height), 1))
     }
 
-    private func imageString(path: String, size: CGSize, inline: Bool, computed: ComputedStyle) -> NSAttributedString {
+    private func imageString(path: String, size: CGSize, inline: Bool, computed: ComputedStyle,
+                             bleedHeight: CGFloat? = nil) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = inline ? (currentBlock?.style.align ?? .justified) : .center
         paragraph.paragraphSpacing = CGFloat(style.paragraphSpacing)
@@ -942,9 +953,10 @@ final class HTMLAttributedConverter: NSObject, XMLParserDelegate {
             .paragraphStyle: paragraph,
             .font: font(for: computed),
         ]
+        if bleedHeight != nil { attrs[.readerImageBleed] = NSNumber(value: true) }
         // 竖排：沿列方向占图片的高，列宽方向占图片的宽
         let delegate = style.vertical ? ImageRun.delegate(width: size.height, height: size.width)
-                                      : ImageRun.delegate(width: size.width, height: size.height)
+                                      : ImageRun.delegate(width: size.width, height: bleedHeight ?? size.height)
         if let delegate {
             attrs[NSAttributedString.Key(kCTRunDelegateAttributeName as String)] = delegate
         }

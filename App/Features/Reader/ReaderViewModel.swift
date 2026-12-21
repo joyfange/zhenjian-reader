@@ -276,7 +276,8 @@ final class ReaderViewModel: ObservableObject {
         if isEPUB {
             if let href = chapter.href {
                 let converted = HTMLAttributedConverter.convert(fileURL: contentRoot.appending(path: href), style: style,
-                                                                maxImageSize: geometry.textFrame.size)
+                                                                maxImageSize: geometry.textFrame.size,
+                                                                bleedWidth: geometry.size.width)
                 var base: NSAttributedString = converted.text
                 anchors = converted.anchors
                 // 组合标题样式：把章首的 h1–h3 换成标题样式排出的标题（和 TXT 一样）；在替换净化之前做，位置才准
@@ -400,6 +401,68 @@ final class ReaderViewModel: ObservableObject {
         selection = nil
         didShow(PagePosition(chapter: index, page: 0))
         reloadToken += 1
+    }
+
+    // MARK: - 全书插图
+
+    private var cachedBookImages: [BookImageItem]?
+
+    /// 全书插图（封面在最前，然后按章节顺序）：给插图浏览用
+    func bookImages() -> [BookImageItem] {
+        if let cachedBookImages { return cachedBookImages }
+        var result: [BookImageItem] = []
+        var seen = Set<String>()
+        if let cover = BookStorage.coverURL(relativePath: book.coverPath)?.standardizedFileURL.path,
+           FileManager.default.fileExists(atPath: cover) {
+            result.append(BookImageItem(path: cover, chapter: nil))
+            seen.insert(cover)
+        }
+        if isEPUB {
+            let pattern = try? NSRegularExpression(
+                pattern: "<(?:img|image)\\b[^>]*?(?:src|xlink:href|href)\\s*=\\s*[\"']([^\"']+)[\"']",
+                options: [.caseInsensitive])
+            for (index, chapter) in chapters.enumerated() {
+                guard let href = chapter.href else { continue }
+                let file = contentRoot.appending(path: href)
+                guard let html = try? String(contentsOf: file, encoding: .utf8), let pattern else { continue }
+                let range = NSRange(html.startIndex..., in: html)
+                for match in pattern.matches(in: html, range: range) {
+                    guard let srcRange = Range(match.range(at: 1), in: html) else { continue }
+                    var src = String(html[srcRange])
+                    if let hash = src.firstIndex(of: "#") { src = String(src[..<hash]) }
+                    src = src.removingPercentEncoding ?? src
+                    guard !src.isEmpty, !src.hasPrefix("data:"), !src.hasPrefix("http") else { continue }
+                    let path = URL(fileURLWithPath: src, relativeTo: file.deletingLastPathComponent())
+                        .standardizedFileURL.path
+                    guard FileManager.default.fileExists(atPath: path), !seen.contains(path) else { continue }
+                    seen.insert(path)
+                    result.append(BookImageItem(path: path, chapter: index))
+                }
+            }
+        }
+        cachedBookImages = result
+        return result
+    }
+
+    /// 定位原文：跳到这张插图所在的页；找不到返回 false
+    func locateImage(_ item: BookImageItem) -> Bool {
+        let target = URL(fileURLWithPath: item.path).standardizedFileURL.path
+        let candidates: [Int] = item.chapter.map { [$0] } ?? []
+        for chapter in candidates where chapters.indices.contains(chapter) {
+            let text = layout(for: chapter).text
+            var found: Int?
+            text.enumerateAttribute(.readerImagePath, in: NSRange(location: 0, length: text.length)) { value, range, stop in
+                if let path = value as? String, URL(fileURLWithPath: path).standardizedFileURL.path == target {
+                    found = range.location
+                    stop.pointee = true
+                }
+            }
+            if let found {
+                jump(toChapter: chapter, offset: found)
+                return true
+            }
+        }
+        return false
     }
 
     /// 跳到章节里某个位置所在的页
