@@ -899,7 +899,9 @@ enum TitleParser {
         switch cleanup.conversion {
         case 1: text = ChineseConverter.shared.convert(text, mode: .toSimplified)
         case 2: text = ChineseConverter.shared.convert(text, mode: .toTraditional)
-        default: break
+        default:
+            // 跟随阅读设置：EPUB 的标题在繁简转换之前就画成了图，这里要自己转（TXT 的标题已转过，再转一次结果不变）
+            if readerConversion != .off { text = ChineseConverter.shared.convert(text, mode: readerConversion) }
         }
         if !cleanup.removeRegex.isEmpty, let expression = regex(cleanup.removeRegex) {
             text = expression.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: "")

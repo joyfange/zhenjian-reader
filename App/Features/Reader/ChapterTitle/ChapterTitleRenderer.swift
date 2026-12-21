@@ -117,7 +117,12 @@ enum TitleRenderCache {
     }
 
     /// 按内容键缓存一张图：同样的样式、标题、尺寸只画一次
-    static func path(key: String, make: () -> UIImage?) -> (path: String, image: UIImage)? {
+    /// persist = false：只要图片（样式库缩略图），不写文件、不进阅读页缓存，省掉 PNG 编码和写盘
+    static func path(key: String, persist: Bool = true, make: () -> UIImage?) -> (path: String, image: UIImage)? {
+        if !persist {
+            guard let image = make() else { return nil }
+            return (path: "", image: image)
+        }
         let url = directory.appendingPathComponent(digest(key) + ".png")
         lock.lock()
         if !prepared {
@@ -392,7 +397,7 @@ enum ChapterTitleRenderer {
 
     /// 画一章标题。fullPage：卷首页等独占一页
     static func render(parts: TitleDisplayParts, style: ChapterTitleStyle, env: TitleEnvironment,
-                       includeHeader: Bool) -> TitleRenderResult? {
+                       includeHeader: Bool, persist: Bool = true) -> TitleRenderResult? {
         let autoDark = style.autoDark
         let align = style.layout.align.nsAlignment
         let fullPage = style.layout.fullPage || (parts.kind == .volume && style.volume.fullPage)
@@ -432,8 +437,12 @@ enum ChapterTitleRenderer {
         // 头像：取头图（或纹理图）里的主体
         var avatarImage: (UIImage, String)?
         if box.enabled, box.avatar {
+            // 头像是卡片的一部分：即使本章不画头图（EPUB 章首已有插图而跳过），头像也照样取头图主体，和预览一致
             if let headerSource { avatarImage = headerSource }
-            else if box.texture.enabled, let source = box.texture.source(for: env.chapterIndex), let image = TitleAssets.image(source) {
+            else if style.header.image.enabled, let source = style.header.image.source(for: env.chapterIndex),
+                    let image = TitleAssets.image(source) {
+                avatarImage = (image, source)
+            } else if box.texture.enabled, let source = box.texture.source(for: env.chapterIndex), let image = TitleAssets.image(source) {
                 avatarImage = (image, source)
             }
         }
@@ -536,8 +545,8 @@ enum ChapterTitleRenderer {
                                 width: avatarDiameter, height: avatarDiameter)
 
         let cardSize = CGSize(width: canvasWidth, height: max(ceil(imageHeight), 4))
-        let cacheKey = "card|" + json(style) + "|\(parts.plain)|\(parts.kind)|\(env.signature)|\(env.chapterIndex)|\(fullPage)|\(headerSource?.1 ?? "")"
-        guard let card = TitleRenderCache.path(key: cacheKey, make: {
+        let cacheKey = "card|" + json(style) + "|\(parts.plain)|\(parts.kind)|\(env.signature)|\(env.chapterIndex)|\(fullPage)|\(headerSource?.1 ?? "")|\(avatarImage?.1 ?? "")"
+        guard let card = TitleRenderCache.path(key: cacheKey, persist: persist, make: {
             drawCard(size: cardSize, items: items, style: style, env: env, boxRect: boxRect, contentRect: contentRect,
                      avatar: avatarImage, avatarRect: avatarRect, parts: parts, gap: gap, ornamentHeight: ornamentHeight,
                      ornamentWidth: min(ornamentWidth, contentRect.width))
@@ -548,9 +557,9 @@ enum ChapterTitleRenderer {
             let (source, name) = headerSource
             // 出血：画成「屏幕宽 × (正文区上方 + 头图高)」，页面按比例铺满时不变形
             let canvas = bleed ? CGSize(width: headerSize.width, height: headerSize.height + env.topInset) : headerSize
-            let headerKey = "header|\(name)|\(canvas)|\(bleed)|\(env.theme.isDark)|\(RGBAColor(env.theme.background).hexString)|"
+            let headerKey = "header|\(name)|\(canvas)|\(bleed)|\(env.theme.isDark)|\(RGBAColor(env.theme.background).hexString)|\(RGBAColor(env.theme.accent).hexString)|"
                 + json(style.header)
-            if let drawn = TitleRenderCache.path(key: headerKey, make: {
+            if let drawn = TitleRenderCache.path(key: headerKey, persist: persist, make: {
                 drawHeader(source, key: name, spec: style.header, size: canvas, bleed: bleed, theme: env.theme)
             }) {
                 header = (drawn.image, drawn.path, headerSize, headerLine, bleed)
@@ -1277,7 +1286,7 @@ enum ChapterTitleRenderer {
         copy.layout.fullPage = false
         copy.volume.fullPage = false
         let parts = TitleDisplayParts.make(title: title, subtitle: subtitle, style: copy, readerConversion: layout.conversion)
-        guard let result = render(parts: parts, style: copy, env: env, includeHeader: true) else { return nil }
+        guard let result = render(parts: parts, style: copy, env: env, includeHeader: true, persist: false) else { return nil }
         let headerHeight = result.header.map { max($0.size.height, $0.lineHeight) } ?? 0
         let cardTop = result.header?.lineHeight ?? 0
         let overflow = max((result.cardSize.height - result.lineHeight) / 2, 0)
@@ -1426,29 +1435,48 @@ enum ChapterTitleTypesetter {
         return (replaced, delta)
     }
 
-    /// 标题后面紧跟着插图（章首图）
+    /// 标题前后紧挨着真正的插图（章首图）。
+    /// 只认带图片路径、尺寸像插图的占位；书内样式产生的盒子占位行（边框、内边距）、<hr> 分隔线、
+    /// 小图标都不算——v0.60.0 把它们也当成了插图，导致带边框标题或分隔线的 EPUB 章节把头图（连同头像）跳过了
     static func chapterOpensWithImage(_ text: NSAttributedString, titleRange: NSRange) -> Bool {
         let string = text.string as NSString
         let length = string.length
-        var index = min(NSMaxRange(titleRange), length)
         let blanks = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{3000}\u{2028}\u{2029}"))
-        // 标题前面就是图
+        /// nil：空白或非插图占位，继续往外找；true：插图；false：碰到正文
+        func classify(_ index: Int) -> Bool? {
+            let char = string.character(at: index)
+            if char == 0xFFFC {
+                guard let path = text.attribute(.readerImagePath, at: index, effectiveRange: nil) as? String else { return nil }
+                if text.attribute(.readerTitleCard, at: index, effectiveRange: nil) != nil { return nil }
+                return isIllustration(path)
+            }
+            if let scalar = UnicodeScalar(char), blanks.contains(scalar) { return nil }
+            return false
+        }
         if titleRange.location > 0 {
-            var back = titleRange.location - 1
+            var back = min(titleRange.location, length) - 1
             while back >= 0 {
-                let char = string.character(at: back)
-                if char == 0xFFFC { return true }
-                guard let scalar = UnicodeScalar(char), blanks.contains(scalar) else { break }
+                if let found = classify(back) {
+                    if found { return true }
+                    break
+                }
                 back -= 1
             }
         }
+        var index = min(NSMaxRange(titleRange), length)
         while index < length {
-            let char = string.character(at: index)
-            if char == 0xFFFC, text.attribute(.readerImagePath, at: index, effectiveRange: nil) != nil { return true }
-            guard let scalar = UnicodeScalar(char), blanks.contains(scalar) else { return false }
+            if let found = classify(index) { return found }
             index += 1
         }
         return false
+    }
+
+    /// 图片文件够大才算插图（装饰小花、图标不算）
+    private static func isIllustration(_ path: String) -> Bool {
+        guard let image = ReaderImageCache.image(at: path) else { return false }
+        let pixelWidth = image.size.width * image.scale
+        let pixelHeight = image.size.height * image.scale
+        return pixelWidth >= 160 && pixelHeight >= 100
     }
 
     /// 替换后：原文里在 location 之后的块装饰（背景、边框）跟着挪

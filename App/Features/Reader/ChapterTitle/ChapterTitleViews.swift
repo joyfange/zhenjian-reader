@@ -19,6 +19,20 @@ struct TitlePagePreview: UIViewRepresentable {
     }
 }
 
+/// 最新一次排版的编号：后台排好时如果已经有更新的请求，就丢掉旧结果（拖滑块时只画最后一次）
+final class TitlePreviewRenderGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    func next() -> Int { lock.lock(); defer { lock.unlock() }; value += 1; return value }
+    func isLatest(_ token: Int) -> Bool { lock.lock(); defer { lock.unlock() }; return value == token }
+}
+
+/// 后台画好的结果交回主线程用（CoreText / UIKit 对象本身没有标 Sendable）
+final class TitleRenderBox<Value>: @unchecked Sendable {
+    let value: Value
+    init(_ value: Value) { self.value = value }
+}
+
 final class TitlePreviewCanvas: UIView {
     private let backgroundView = UIImageView()
     private let pageView = CoreTextPageView(frame: .zero)
@@ -59,6 +73,9 @@ final class TitlePreviewCanvas: UIView {
         render()
     }
 
+    private let gate = TitlePreviewRenderGate()
+    private var renderTask: Task<Void, Never>?
+
     private func render() {
         var layout = layoutStyle
         layout.chapterTitle = style
@@ -75,13 +92,31 @@ final class TitlePreviewCanvas: UIView {
         let geometry = PageGeometry(size: bounds.size, insets: .zero, margin: margin, verticalMargin: 8,
                                     showHeader: false, showFooter: false)
         let frame = geometry.textFrame
-        let text = ChapterTypesetter.make(title: title, raw: bodyText, style: layout, width: frame.width, chapterIndex: 11,
-                                          geometry: geometry)
-        let framesetter = CTFramesetterCreateWithAttributedString(text as CFAttributedString)
-        let pages = Paginator.paginate(framesetter, length: text.length, size: frame.size)
+        let renderLayout = layout
+        let title = self.title
+        let body = bodyText
+        let gate = self.gate
+        let token = gate.next()
+        // 排版和画标题图放到后台：滑块拖动、页面滚动时主线程不卡；旧的结果在新结果出来前继续显示
+        renderTask?.cancel()
+        renderTask = Task { [weak self] in
+            let made = await Task.detached(priority: .userInitiated) { () -> TitleRenderBox<(CTFramesetter, NSRange)>? in
+                guard gate.isLatest(token) else { return nil }
+                let text = ChapterTypesetter.make(title: title, raw: body, style: renderLayout, width: frame.width, chapterIndex: 11,
+                                                  geometry: geometry)
+                let framesetter = CTFramesetterCreateWithAttributedString(text as CFAttributedString)
+                let pages = Paginator.paginate(framesetter, length: text.length, size: frame.size)
+                return TitleRenderBox((framesetter, pages.first ?? NSRange(location: 0, length: 0)))
+            }.value
+            guard let self, let made, !Task.isCancelled, gate.isLatest(token) else { return }
+            self.apply(framesetter: made.value.0, range: made.value.1, frame: frame)
+        }
+    }
+
+    private func apply(framesetter: CTFramesetter, range: NSRange, frame: CGRect) {
         pageView.frame = frame
         pageView.framesetter = framesetter
-        pageView.range = pages.first ?? NSRange(location: 0, length: 0)
+        pageView.range = range
         pageView.highlights = []
         pageView.vertical = false
         pageView.setNeedsDisplay()
@@ -118,12 +153,21 @@ struct TitleThumbnail: View {
     var title = "第十二章 灯塔来信"
     @State private var image: UIImage?
 
+    /// 缓存键：样式、配色、字号、标题。
+    /// v0.60.0 用 JSON 的 Data.hashValue 当键，而 Data 只按前 80 个字节算哈希，改了后面的参数缩略图不更新；现在按整个样式算
     private var key: String {
-        let data = (try? JSONEncoder().encode(style)) ?? Data()
-        return "\(data.hashValue)|\(layout.palette.hashValue)|\(layout.fontSize)|\(title)"
+        var hasher = Hasher()
+        hasher.combine(style)
+        hasher.combine(layout.palette)
+        hasher.combine(layout.fontDesign)
+        hasher.combine(layout.customFontName)
+        hasher.combine(layout.conversion)
+        hasher.combine(title)
+        return String(hasher.finalize())
     }
 
     var body: some View {
+        let key = self.key
         ZStack {
             Color(uiColor: layout.palette.backgroundColor)
             if let image {
@@ -141,9 +185,16 @@ struct TitleThumbnail: View {
                 image = cached
                 return
             }
+            // 在后台画：滚动样式库时主线程不再被一张张缩略图卡住
             var copy = layout
             copy.fontSize = 17
-            let made = ChapterTitleRenderer.previewImage(style: style, title: title, layout: copy, width: 300)
+            let thumbLayout = copy
+            let thumbStyle = style
+            let thumbTitle = title
+            let made = await Task.detached(priority: .userInitiated) { () -> TitleRenderBox<UIImage?> in
+                TitleRenderBox(ChapterTitleRenderer.previewImage(style: thumbStyle, title: thumbTitle, layout: thumbLayout, width: 300))
+            }.value.value
+            guard !Task.isCancelled else { return }
             if let made { TitleThumbnailCache.cache.setObject(made, forKey: key as NSString) }
             image = made
         }
@@ -356,14 +407,15 @@ struct ChapterTitleHomePage: View {
     }
 
     private var myStylesSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let layout = self.layout
+        return VStack(alignment: .leading, spacing: 10) {
             ForEach(groupNames, id: \.self) { group in
                 let items = library.styles.filter { $0.group == group }
                 if !items.isEmpty {
                     Text(group.isEmpty ? "我的样式" : group)
                         .font(.footnote.weight(.semibold)).foregroundStyle(.secondary).padding(.leading, 6)
                     LazyVGrid(columns: columns, spacing: 10) {
-                        ForEach(items) { style in card(style, mine: true) }
+                        ForEach(items) { style in card(style, mine: true, layout: layout) }
                     }
                 }
             }
@@ -371,17 +423,18 @@ struct ChapterTitleHomePage: View {
     }
 
     private var presetsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let layout = self.layout
+        return VStack(alignment: .leading, spacing: 10) {
             Text("内置样式").font(.footnote.weight(.semibold)).foregroundStyle(.secondary).padding(.leading, 6)
             LazyVGrid(columns: columns, spacing: 10) {
-                ForEach(library.presets) { style in card(style, mine: false) }
+                ForEach(library.presets) { style in card(style, mine: false, layout: layout) }
             }
             Text("长按样式可以复制、编辑、分享。内置样式编辑时会自动存成「我的样式」。")
                 .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 6)
         }
     }
 
-    private func card(_ style: ChapterTitleStyle, mine: Bool) -> some View {
+    private func card(_ style: ChapterTitleStyle, mine: Bool, layout: LayoutStyle) -> some View {
         let selected = currentID == style.id
         return Button {
             apply(style.id)

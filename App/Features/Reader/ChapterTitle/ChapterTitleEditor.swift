@@ -103,7 +103,8 @@ struct ChapterTitleEditorPage: View {
         .toolbar { toolbar }
         .onAppear {
             guard !loaded else { return }
-            ignoreValue = original
+            // 只有真的会改动 draft 时才设「忽略这次修改」，否则它会残留下来，吞掉之后某一次撤销 / 修改的记录
+            if draft != original { ignoreValue = original }
             draft = original
             loaded = true
             night = isNight(systemDark)
@@ -441,6 +442,14 @@ struct TitleColorEditor: View {
                       text: RGBAColor(theme.isDark ? theme.text : UIColor(white: 0.82, alpha: 1)))
     }
 
+    private func applyHex() {
+        let cleaned = hex.trimmingCharacters(in: .whitespaces)
+        let digits = cleaned.replacingOccurrences(of: "#", with: "")
+        guard digits.count == 6, UInt64(digits, radix: 16) != nil else { return }
+        let parsed = RGBAColor.hex(digits)
+        if parsed.hexString != color.color.hexString { color.color = parsed }
+    }
+
     private var customSection: some View {
         SettingsCard(title: "自定义颜色") {
             ColorPicker("取色器", selection: Binding(get: { color.color.color }, set: {
@@ -455,10 +464,9 @@ struct TitleColorEditor: View {
                     .multilineTextAlignment(.trailing)
                     .textInputAutocapitalization(.characters)
                     .autocorrectionDisabled()
-                    .onSubmit {
-                        let cleaned = hex.trimmingCharacters(in: .whitespaces)
-                        if cleaned.replacingOccurrences(of: "#", with: "").count == 6 { color.color = RGBAColor.hex(cleaned) }
-                    }
+                    .onSubmit { applyHex() }
+                    // 输入满 6 位就生效，不必按回车（以前只在按回车时生效，直接返回就丢了）
+                    .onChange(of: hex) { _, _ in applyHex() }
             }
             VStack(alignment: .leading, spacing: 8) {
                 Text("常用").font(.caption).foregroundStyle(.secondary)
@@ -996,6 +1004,11 @@ struct TitleBoxTab: View {
                 }
                 TitleSlider(title: "圆角", value: $style.box.radius, range: 0...40, step: 1, unit: "pt")
                 Toggle("左侧圆形头像（取头图主体）", isOn: $style.box.avatar)
+                if style.box.avatar, !style.header.image.enabled || style.header.image.sources.isEmpty,
+                   !style.box.texture.enabled || style.box.texture.sources.isEmpty {
+                    Text("头像取自头图（没有头图时取纹理图）。现在两者都没有图，头像不会显示。")
+                        .font(.caption).foregroundStyle(.secondary).cardFootnote()
+                }
             }
         }
         if style.box.enabled {
@@ -1060,8 +1073,14 @@ struct TitleDecorTab: View {
                 }
                 TitleSlider(title: "长度", value: Binding(get: { style.ornament.width * 100 }, set: { style.ornament.width = $0 / 100 }),
                             range: 5...100, step: 1, unit: "%")
-                TitleSlider(title: "线粗", value: $style.ornament.thickness, range: 0.3...6, step: 0.1, digits: 1, unit: "pt")
-                TitleSlider(title: "符号大小", value: $style.ornament.size, range: 6...40, step: 1, unit: "pt")
+                // 只显示当前花饰真正用到的参数：线条类不用「符号大小」，纯符号类不用「线粗」
+                if ![.stars, .custom].contains(style.ornament.kind) {
+                    TitleSlider(title: "线粗", value: $style.ornament.thickness, range: 0.3...6, step: 0.1, digits: 1, unit: "pt")
+                }
+                if ![.line, .doubleLine, .dashed, .dotted].contains(style.ornament.kind) {
+                    TitleSlider(title: style.ornament.kind == .dots ? "点间距" : "符号大小", value: $style.ornament.size,
+                                range: 6...40, step: 1, unit: "pt")
+                }
                 TitleSlider(title: "与文字距离", value: $style.ornament.spacing, range: 0...40, step: 1, unit: "pt")
                 TitleColorRow(title: "颜色", color: $style.ornament.color, theme: theme)
             }
@@ -1069,8 +1088,13 @@ struct TitleDecorTab: View {
         SettingsCard(title: "角花") {
             TitleMenuPicker(title: "样式", selection: $style.corners.kind, options: TitleCorners.Kind.allCases.map { ($0, $0.name) })
             if style.corners.kind != .none {
-                TitleSlider(title: "大小", value: $style.corners.size, range: 4...40, step: 1, unit: "pt")
-                TitleSlider(title: "线粗", value: $style.corners.thickness, range: 0.3...5, step: 0.1, digits: 1, unit: "pt")
+                if style.corners.kind != .dots {
+                    TitleSlider(title: "大小", value: $style.corners.size, range: 4...40, step: 1, unit: "pt")
+                }
+                if style.corners.kind != .floral {
+                    TitleSlider(title: style.corners.kind == .dots ? "圆点大小" : "线粗", value: $style.corners.thickness,
+                                range: 0.3...5, step: 0.1, digits: 1, unit: "pt")
+                }
                 TitleSlider(title: "内缩", value: $style.corners.inset, range: -6...30, step: 1, unit: "pt")
                 TitleColorRow(title: "颜色", color: $style.corners.color, theme: theme)
                 Text("有卡片时画在卡片四角，没有卡片时画在文字四周").font(.caption).foregroundStyle(.secondary).cardFootnote()
@@ -1145,6 +1169,9 @@ struct TitleLayoutTab: View {
     var body: some View {
         SettingsCard(title: "位置与留白") {
             TitleSlider(title: "上方留白", value: $style.layout.topMargin, range: 0...200, step: 2, unit: "pt")
+            if style.header.image.enabled, style.header.bleed {
+                Text("头图出血时贴着屏幕顶边，上方留白不生效。").font(.caption).foregroundStyle(.secondary).cardFootnote()
+            }
             TitleSlider(title: "与正文距离", value: $style.layout.bottomSpacing, range: 0...120, step: 2, unit: "pt")
             TitleSlider(title: "标题区高度", value: $style.layout.minHeight, range: 0...500, step: 5, unit: "pt")
             if style.layout.minHeight > 0 {
