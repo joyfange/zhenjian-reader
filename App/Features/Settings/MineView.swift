@@ -11,6 +11,7 @@ struct MineView: View {
     @ObservedObject private var highlight = ReaderHighlightStore.shared
     @Environment(\.appTheme) private var appTheme
     @AppStorage(WebDAVConfig.autoKey) private var autoBackup = false
+    @AppStorage(AppLock.key) private var appLockOn = false
 
     @State private var storage = 0
 
@@ -56,6 +57,7 @@ struct MineView: View {
                                 value: ByteCountFormatter.string(fromByteCount: Int64(storage), countStyle: .file)) { CacheManagerView() }
                     }
                     section("其他") {
+                        linkRow("隐私锁", icon: "lock", value: appLockOn ? "已开启" : nil) { AppLockSettingsView() }
                         linkRow("通用设置", icon: "gearshape", value: nil) { OtherSettingsView() }
                         linkRow("关于枕简", icon: "info.circle", value: AboutView.version) { AboutView() }
                     }

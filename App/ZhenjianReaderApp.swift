@@ -8,6 +8,7 @@ struct ZhenjianReaderApp: App {
 
     init() {
         FontStore.registerAll()
+        AppLock.shared.start()
     }
 
     var body: some Scene {

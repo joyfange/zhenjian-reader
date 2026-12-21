@@ -69,6 +69,14 @@ struct ReaderView: View {
                             DispatchQueue.main.async { BookTransitionCenter.shared.readerReady = true }
                         }
                 }
+                // 阅读亮度：只给书页盖一层暗色，不改系统屏幕亮度
+                // （改系统亮度会让开书时整块屏幕先暗一下、合书回书架时再亮回来）
+                if !settings.useSystemBrightness, settings.brightness < 0.999 {
+                    Color.black
+                        .opacity(0.85 * (1 - min(max(settings.brightness, 0.02), 1)))
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                }
                 ReaderMenu(vm: vm, settings: settings, systemDark: systemDark) { close() }
                     .allowsHitTesting(vm.showMenu)
                 ReadAloudCapsule(vm: vm, speech: vm.speech, barsVisible: vm.showMenu)
@@ -210,27 +218,13 @@ struct ReaderView: View {
 
     private var screen: UIScreen? { BookOpener.keyWindow()?.windowScene?.screen }
 
+    /// 只管常亮；阅读亮度用书页上的暗色层实现，不再改系统屏幕亮度
     private func applyScreenSettings(animated: Bool = false) {
         UIApplication.shared.isIdleTimerDisabled = settings.keepScreenOn || (vm.speech.isActive && vm.speech.wakeLock)
-        guard let screen else { return }
-        if settings.useSystemBrightness {
-            if let original = originalBrightness {
-                BrightnessRamp.set(original, on: screen)
-                originalBrightness = nil
-            }
-        } else {
-            if originalBrightness == nil { originalBrightness = screen.brightness }
-            // 打开书时跟着翻开动画慢慢变，不在动画中途突然跳
-            BrightnessRamp.set(CGFloat(min(max(settings.brightness, 0.02), 1)), on: screen, duration: animated ? 0.6 : 0)
-        }
     }
 
     private func restoreScreenSettings() {
         UIApplication.shared.isIdleTimerDisabled = false
-        if let original = originalBrightness, let screen {
-            BrightnessRamp.set(original, on: screen)
-        }
-        originalBrightness = nil
     }
 }
 

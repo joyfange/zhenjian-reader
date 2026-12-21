@@ -565,6 +565,25 @@ enum ReaderTitleRenderer {
                     UIColor.black.withAlphaComponent(CGFloat(1 - spec.brightness)).setFill()
                     context.fill(CGRect(origin: .zero, size: size))
                 }
+                // 渐隐蒙版：把边缘擦成透明，图片自然融进纸色
+                if spec.fade > 0,
+                   let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                             colors: [UIColor(white: 0, alpha: 0).cgColor, UIColor.black.cgColor] as CFArray,
+                                             locations: [0, 1]) {
+                    let cg = context.cgContext
+                    cg.setBlendMode(.destinationOut)
+                    let band = height * 0.42
+                    cg.drawLinearGradient(gradient, start: CGPoint(x: 0, y: height - band), end: CGPoint(x: 0, y: height), options: [])
+                    if spec.fade >= 2 {
+                        cg.drawLinearGradient(gradient, start: CGPoint(x: 0, y: band * 0.7), end: .zero, options: [])
+                    }
+                    if spec.fade >= 3 {
+                        let side = width * 0.16
+                        cg.drawLinearGradient(gradient, start: CGPoint(x: side, y: 0), end: .zero, options: [])
+                        cg.drawLinearGradient(gradient, start: CGPoint(x: width - side, y: 0), end: CGPoint(x: width, y: 0), options: [])
+                    }
+                    cg.setBlendMode(.normal)
+                }
             }
         case .image:
             guard let image = ReaderTitleStyleStore.assetImage(element.imageName) else { return nil }
@@ -785,6 +804,8 @@ struct HeaderSpec {
     var brightness = 1.0
     var widthRatio = 1.0
     var skipExisting = true
+    /// 渐隐蒙版：0 无 · 1 底部 · 2 上下 · 3 四周（让图片边缘融进纸色）
+    var fade = 0
 
     init(_ raw: String) {
         let parts = raw.split(separator: ";", omittingEmptySubsequences: false).map(String.init)
@@ -793,14 +814,15 @@ struct HeaderSpec {
         if parts.count > 2, let value = Double(parts[2]) { brightness = min(max(value, 0.3), 1) }
         if parts.count > 3, let value = Double(parts[3]) { widthRatio = min(max(value, 0.3), 1) }
         if parts.count > 4 { skipExisting = parts[4] != "0" }
+        if parts.count > 5, let value = Int(parts[5]) { fade = min(max(value, 0), 3) }
     }
 
-    init(mode: String, crop: Int, brightness: Double, widthRatio: Double, skipExisting: Bool) {
+    init(mode: String, crop: Int, brightness: Double, widthRatio: Double, skipExisting: Bool, fade: Int = 0) {
         self.mode = mode; self.crop = crop; self.brightness = brightness
-        self.widthRatio = widthRatio; self.skipExisting = skipExisting
+        self.widthRatio = widthRatio; self.skipExisting = skipExisting; self.fade = fade
     }
 
-    var raw: String { "\(mode);\(crop);\(brightness);\(widthRatio);\(skipExisting ? 1 : 0)" }
+    var raw: String { "\(mode);\(crop);\(brightness);\(widthRatio);\(skipExisting ? 1 : 0);\(fade)" }
 }
 
 extension ReaderTitleRenderer {

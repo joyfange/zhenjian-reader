@@ -80,11 +80,13 @@ struct TitleDesign: Codable, Hashable, Identifiable {
     var headerWidth = 1.0
     var headerGap = 18.0
     var headerSkipExisting = true
+    /// 渐隐蒙版 0 无 · 1 底部 · 2 上下 · 3 四周
+    var headerFade = 0
 
     private enum CodingKeys: String, CodingKey {
         case id, name, layout, align, decoration, nameScale, nameWeight, nameSpacing, numberScale, numberOpacity,
              topSpacing, gap, bottomSpacing, headerEnabled, headerImages, headerMode, headerHeight,
-             headerCrop, headerBrightness, headerWidth, headerGap, headerSkipExisting
+             headerCrop, headerBrightness, headerWidth, headerGap, headerSkipExisting, headerFade
     }
 
     init(id: String = "custom", name: String = "自定义", layout: Layout = .numberAbove, align: Int = 1,
@@ -111,6 +113,7 @@ struct TitleDesign: Codable, Hashable, Identifiable {
         headerHeight = v(.headerHeight, headerHeight); headerCrop = v(.headerCrop, headerCrop)
         headerBrightness = v(.headerBrightness, headerBrightness); headerWidth = v(.headerWidth, headerWidth)
         headerGap = v(.headerGap, headerGap); headerSkipExisting = v(.headerSkipExisting, headerSkipExisting)
+        headerFade = v(.headerFade, headerFade)
     }
 
     /// 生成排版用的元素组合
@@ -182,7 +185,7 @@ struct TitleDesign: Codable, Hashable, Identifiable {
             header.imageName = headerImages.joined(separator: "|")
             header.text = HeaderSpec(mode: headerMode == 2 ? "random" : (headerMode == 1 ? "rotate" : "fixed"),
                                      crop: headerCrop, brightness: headerBrightness, widthRatio: headerWidth,
-                                     skipExisting: headerSkipExisting).raw
+                                     skipExisting: headerSkipExisting, fade: headerFade).raw
             header.width = 1000
             header.height = headerHeight
             header.cornerRadius = 10
@@ -536,6 +539,10 @@ struct ReaderTitleStylePage: View {
                 MinePageDivider()
                 GlassSegmented(options: [(value: 0, title: "靠上"), (value: 1, title: "居中"), (value: 2, title: "靠下")],
                                selection: binding(\.headerCrop), icons: ["arrow.up.to.line", "arrow.up.and.down", "arrow.down.to.line"])
+                    .padding(.vertical, 6)
+                MinePageDivider()
+                GlassSegmented(options: [(value: 0, title: "不渐隐"), (value: 1, title: "底部"), (value: 2, title: "上下"), (value: 3, title: "四周")],
+                               selection: binding(\.headerFade))
                     .padding(.vertical, 6)
                 MinePageDivider()
                 ValueSlider(title: "高度", value: binding(\.headerHeight), range: 60...320, step: 10,
