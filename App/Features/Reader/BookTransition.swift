@@ -241,6 +241,8 @@ final class BookFlipStage: UIView {
 private final class RevealGate {
     var animationDone = false
     var contentReady = false
+    /// 阅读页截图已经贴到纸面上
+    var pageCaptured = false
 }
 
 @MainActor
@@ -313,6 +315,17 @@ enum BookOpener {
                 waited += 1
             }
             try? await Task.sleep(nanoseconds: 50_000_000)
+            // 把排好的阅读页截下来贴到翻开的纸面上：动画结束时纸面和真正的阅读页一模一样，
+            // 直接撤掉动画层，不会出现「先一片纯色、再淡入文字」的闪烁
+            if token == generation, overlay === host, let page = snapshot(of: window, rect: bounds) {
+                let pageView = UIImageView(image: page)
+                pageView.preferredImageDynamicRange = .standard
+                pageView.frame = paper.bounds
+                pageView.alpha = 0
+                paper.addSubview(pageView)
+                UIView.animate(withDuration: gate.animationDone ? 0 : 0.12) { pageView.alpha = 1 }
+                gate.pageCaptured = true
+            }
             gate.contentReady = true
             reveal(gate, host: host, token: token)
         }
@@ -320,7 +333,7 @@ enum BookOpener {
 
     private static func reveal(_ gate: RevealGate, host: UIWindow, token: Int) {
         guard gate.animationDone, gate.contentReady, token == generation, overlay === host else { return }
-        UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut]) {
+        UIView.animate(withDuration: gate.pageCaptured ? 0.05 : 0.16, delay: 0, options: [.curveEaseOut]) {
             host.alpha = 0
         } completion: { _ in
             MainActor.assumeIsolated {

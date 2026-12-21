@@ -1,0 +1,468 @@
+import SwiftUI
+import UIKit
+
+// 标题样式（新版）：参照 Reeden 的思路，「选一张样式卡片 → 少量参数微调」。
+// 一套样式只有几个直观的参数（布局、对齐、装饰、字号字重、间距），由它生成元素组合交给原来的排版代码，
+// 阅读页、预览、TXT、EPUB 用同一份渲染。
+
+// MARK: - 模型
+
+struct TitleDesign: Codable, Hashable, Identifiable {
+    enum Layout: Int, Codable, CaseIterable {
+        case single, numberAbove, nameAbove
+
+        var title: String {
+            switch self {
+            case .single: return "单行"
+            case .numberAbove: return "序号在上"
+            case .nameAbove: return "章名在上"
+            }
+        }
+    }
+
+    enum Decoration: Int, Codable, CaseIterable {
+        case none, shortLine, doubleLine, sideBar, diamond, dots, block
+
+        var title: String {
+            switch self {
+            case .none: return "无"
+            case .shortLine: return "短线"
+            case .doubleLine: return "上下线"
+            case .sideBar: return "竖条"
+            case .diamond: return "菱形"
+            case .dots: return "花饰"
+            case .block: return "色块"
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .none: return "nosign"
+            case .shortLine: return "minus"
+            case .doubleLine: return "equal"
+            case .sideBar: return "text.quote"
+            case .diamond: return "suit.diamond"
+            case .dots: return "sparkles"
+            case .block: return "rectangle.fill"
+            }
+        }
+    }
+
+    var id = "custom"
+    var name = "自定义"
+    var layout = Layout.numberAbove
+    /// 0 左 · 1 中 · 2 右
+    var align = 1
+    var decoration = Decoration.shortLine
+    /// 章节名字号（正文的倍数）、字重、字距
+    var nameScale = 1.35
+    var nameWeight = 600
+    var nameSpacing = 0.0
+    /// 章节序号字号、不透明度
+    var numberScale = 0.72
+    var numberOpacity = 0.5
+    /// 标题上方、序号与章名之间、与正文之间（pt）
+    var topSpacing = 20.0
+    var gap = 6.0
+    var bottomSpacing = 26.0
+
+    /// 生成排版用的元素组合
+    var template: ReaderTitleTemplate {
+        func make(_ kind: ReaderTitleElementKind, _ key: String) -> ReaderTitleElement {
+            var element = ReaderTitleElement(kind: kind)
+            element.id = "td-" + key
+            element.align = align
+            element.marginTop = 0
+            element.marginBottom = 0
+            return element
+        }
+        var name = make(.chapterName, "name")
+        name.fontScale = nameScale
+        name.weight = nameWeight
+        name.letterSpacing = nameSpacing
+        name.fullTitle = layout == .single
+        name.leadingBar = decoration == .sideBar
+        var number = make(.chapterNumber, "number")
+        number.fontScale = numberScale
+        number.opacity = numberOpacity
+        number.letterSpacing = 2
+        number.weight = 400
+
+        var texts: [ReaderTitleElement]
+        switch layout {
+        case .single:
+            texts = [name]
+        case .numberAbove:
+            number.marginBottom = gap
+            texts = [number, name]
+        case .nameAbove:
+            name.marginBottom = gap
+            texts = [name, number]
+        }
+
+        var elements: [ReaderTitleElement]
+        switch decoration {
+        case .none, .sideBar:
+            elements = texts
+        case .shortLine:
+            var line = make(.line, "line")
+            line.width = 36; line.height = 1.5; line.opacity = 0.4; line.marginTop = 12
+            elements = texts + [line]
+        case .doubleLine:
+            var top = make(.line, "line-top")
+            top.width = 150; top.height = 1; top.opacity = 0.22; top.marginBottom = 12
+            var bottom = make(.line, "line-bottom")
+            bottom.width = 150; bottom.height = 1; bottom.opacity = 0.22; bottom.marginTop = 12
+            elements = [top] + texts + [bottom]
+        case .diamond:
+            var ornament = make(.ornament, "ornament")
+            ornament.width = 110; ornament.height = 1; ornament.opacity = 0.45; ornament.marginBottom = 10
+            elements = [ornament] + texts
+        case .dots:
+            var dots = make(.text, "dots")
+            dots.text = "◇ ◆ ◇"; dots.fontScale = 0.7; dots.opacity = 0.3; dots.letterSpacing = 6; dots.marginBottom = 8
+            elements = [dots] + texts
+        case .block:
+            var block = make(.block, "block")
+            block.width = 28; block.height = 4; block.cornerRadius = 2; block.opacity = 0.6; block.marginBottom = 12
+            elements = [block] + texts
+        }
+        return ReaderTitleTemplate(elements: elements, topSpacing: topSpacing, bottomSpacing: bottomSpacing)
+    }
+
+    /// 内置样式
+    static let presets: [TitleDesign] = [
+        TitleDesign(id: "d-simple", name: "简约居中", layout: .nameAbove, align: 1, decoration: .dots,
+                    nameScale: 1.3, nameWeight: 500, topSpacing: 16, gap: 4, bottomSpacing: 24),
+        TitleDesign(id: "d-ink", name: "水墨留白", layout: .numberAbove, align: 1, decoration: .shortLine,
+                    nameScale: 1.45, nameWeight: 300, nameSpacing: 3, numberOpacity: 0.45, topSpacing: 40, gap: 10, bottomSpacing: 36),
+        TitleDesign(id: "d-quote", name: "竖线引用", layout: .numberAbove, align: 0, decoration: .sideBar,
+                    nameScale: 1.3, nameWeight: 600, topSpacing: 18, gap: 4, bottomSpacing: 26),
+        TitleDesign(id: "d-divider", name: "上下分隔", layout: .nameAbove, align: 1, decoration: .doubleLine,
+                    nameScale: 1.25, nameWeight: 500, topSpacing: 18, gap: 4, bottomSpacing: 24),
+        TitleDesign(id: "d-right", name: "右对齐", layout: .numberAbove, align: 2, decoration: .shortLine,
+                    nameScale: 1.35, nameWeight: 600, topSpacing: 20, gap: 4, bottomSpacing: 26),
+        TitleDesign(id: "d-diamond", name: "菱形装饰", layout: .nameAbove, align: 1, decoration: .diamond,
+                    nameScale: 1.35, nameWeight: 600, topSpacing: 20, gap: 6, bottomSpacing: 26),
+        TitleDesign(id: "d-single", name: "单行粗体", layout: .single, align: 1, decoration: .none,
+                    nameScale: 1.3, nameWeight: 700, topSpacing: 16, gap: 0, bottomSpacing: 24),
+        TitleDesign(id: "d-block", name: "色块标记", layout: .numberAbove, align: 0, decoration: .block,
+                    nameScale: 1.3, nameWeight: 600, topSpacing: 20, gap: 4, bottomSpacing: 26),
+    ]
+}
+
+extension ReaderTitleStyleStore {
+    /// 用一套样式（同时写入浅色、深色）
+    func apply(_ design: TitleDesign) {
+        update { config in
+            config.advanced = true
+            config.design = design
+            config.presetID = design.id
+            config.light = design.template
+            config.dark = design.template
+        }
+    }
+}
+
+// MARK: - 设置页
+
+struct ReaderTitleStylePage: View {
+    @ObservedObject var settings: ReaderSettings
+    let systemDark: Bool
+    /// 预览用的章节名：从阅读页进来时是当前章，否则用示例
+    var sampleTitle: String? = nil
+
+    @ObservedObject private var store = ReaderTitleStyleStore.shared
+    @State private var fonts: [ImportedFont] = []
+    @State private var naming = false
+    @State private var newName = ""
+
+    private var config: ReaderTitleStyleConfig { store.config }
+    private var previewTitle: String {
+        let value = sampleTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return value.isEmpty ? "第一章 江湖夜雨" : value
+    }
+    /// 正在用的样式参数（旧版元素组合时按「简约居中」编辑）
+    private var design: TitleDesign { config.design ?? TitleDesign.presets[0] }
+    private var palette: ReaderPalette { settings.effectivePalette(systemDark: systemDark) }
+
+    var body: some View {
+        MinePage(title: "标题样式") {
+            preview
+            MinePageSection(title: "样式", footer: "点卡片直接用上。长按「我的样式」可以删除。") {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                    originalCard
+                    ForEach(TitleDesign.presets) { item in card(item, removable: false) }
+                    ForEach(config.myDesigns) { item in card(item, removable: true) }
+                }
+                .padding(.vertical, 8)
+            }
+            if config.advanced {
+                adjustSections
+            } else {
+                simpleSection
+            }
+        }
+        .onAppear { fonts = FontStore.list() }
+        .alert("保存为我的样式", isPresented: $naming) {
+            TextField("样式名称", text: $newName)
+            Button("取消", role: .cancel) {}
+            Button("保存") {
+                let name = newName.trimmingCharacters(in: .whitespaces)
+                guard !name.isEmpty else { return }
+                var saved = design
+                saved.id = "my-" + UUID().uuidString.prefix(8).lowercased()
+                saved.name = String(name.prefix(12))
+                store.update { $0.myDesigns.append(saved) }
+                store.apply(saved)
+            }
+        }
+    }
+
+    // MARK: 预览
+
+    private func rendered(_ title: String, template: ReaderTitleTemplate, fontSize: CGFloat) -> NSAttributedString {
+        let style = settings.layoutStyle(systemDark: systemDark)
+        let context = ReaderTitleRenderContext(
+            config: config, template: template, fontSize: fontSize, foreground: palette.textColor,
+            readingFont: { size, weight in style.font(size: Double(size), weight: weight) })
+        return ReaderTitleRenderer.attributedTitle(title, context: context)
+    }
+
+    private var preview: some View {
+        let style = settings.layoutStyle(systemDark: systemDark)
+        let text: NSAttributedString
+        if config.advanced {
+            text = rendered(previewTitle, template: config.template(dark: palette.isDark), fontSize: CGFloat(settings.fontSize))
+        } else {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.alignment = settings.titleCentered ? .center : .natural
+            text = NSAttributedString(string: previewTitle, attributes: [
+                .font: style.font(size: settings.fontSize + settings.titleSizeDelta, weight: settings.titleBold ? .bold : style.bodyWeight),
+                .foregroundColor: palette.textColor, .paragraphStyle: paragraph,
+            ])
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            ReaderTitlePreview(text: text, background: palette.backgroundColor)
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(0..<3, id: \.self) { index in
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(Color(uiColor: palette.textColor).opacity(0.16))
+                        .frame(height: 6)
+                        .padding(.trailing, index == 2 ? 80 : 0)
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+        .frame(height: 210, alignment: .top)
+        .clipped()
+        .background(Color(uiColor: palette.backgroundColor), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
+    }
+
+    // MARK: 卡片
+
+    private func cardShell<Content: View>(selected: Bool, @ViewBuilder content: () -> Content) -> some View {
+        content()
+            .padding(10)
+            .frame(maxWidth: .infinity)
+            .frame(height: 104, alignment: .top)
+            .clipped()
+            .background(Color(uiColor: palette.backgroundColor), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.1), lineWidth: selected ? 2 : 1))
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private var originalCard: some View {
+        let selected = !config.advanced
+        return Button {
+            store.update { $0.advanced = false }
+        } label: {
+            cardShell(selected: selected) {
+                VStack(spacing: 6) {
+                    Text("第一章 江湖夜雨")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color(uiColor: palette.textColor))
+                        .frame(maxWidth: .infinity, minHeight: 58)
+                    cardLabel("原书标题", selected: selected)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func card(_ item: TitleDesign, removable: Bool) -> some View {
+        let selected = config.advanced && config.presetID == item.id
+        let sample = item.template
+        let mini = ReaderTitleTemplate(elements: sample.elements, topSpacing: 0, bottomSpacing: 0)
+        return Button {
+            store.apply(item)
+        } label: {
+            cardShell(selected: selected) {
+                VStack(spacing: 6) {
+                    ReaderTitlePreview(text: rendered("第一章 江湖夜雨", template: mini, fontSize: 12),
+                                       background: palette.backgroundColor)
+                        .frame(height: 58)
+                        .allowsHitTesting(false)
+                    cardLabel(item.name, selected: selected)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            if removable {
+                Button(role: .destructive) {
+                    store.update { config in
+                        config.myDesigns.removeAll { $0.id == item.id }
+                        if config.presetID == item.id { config.presetID = "custom" }
+                    }
+                } label: { Label("删除样式", systemImage: "trash") }
+            }
+        }
+    }
+
+    private func cardLabel(_ title: String, selected: Bool) -> some View {
+        HStack(spacing: 4) {
+            if selected { Image(systemName: "checkmark.circle.fill").font(.caption) }
+            Text(title).font(.caption.weight(selected ? .semibold : .regular)).lineLimit(1)
+        }
+        .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(Color(uiColor: palette.textColor).opacity(0.7)))
+    }
+
+    // MARK: 调整
+
+    private func change(_ edit: (inout TitleDesign) -> Void) {
+        var value = design
+        edit(&value)
+        // 改了内置或我的样式：变成「自定义」，原样式不动
+        if value != design, !value.id.hasPrefix("custom") {
+            value.id = "custom"
+            value.name = "自定义"
+        }
+        store.apply(value)
+    }
+
+    private func binding<T>(_ key: WritableKeyPath<TitleDesign, T>) -> Binding<T> {
+        Binding(get: { design[keyPath: key] }, set: { value in change { $0[keyPath: key] = value } })
+    }
+
+    @ViewBuilder
+    private var adjustSections: some View {
+        MinePageSection(title: "布局") {
+            GlassSegmented(options: TitleDesign.Layout.allCases.map { (value: $0, title: $0.title) }, selection: binding(\.layout))
+                .padding(.vertical, 6)
+            MinePageDivider()
+            GlassSegmented(options: [(value: 0, title: "靠左"), (value: 1, title: "居中"), (value: 2, title: "靠右")],
+                           selection: binding(\.align), icons: ["text.alignleft", "text.aligncenter", "text.alignright"])
+                .padding(.vertical, 6)
+        }
+        MinePageSection(title: "装饰") {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(TitleDesign.Decoration.allCases, id: \.self) { item in
+                        let selected = design.decoration == item
+                        Button {
+                            change { $0.decoration = item }
+                        } label: {
+                            VStack(spacing: 5) {
+                                Image(systemName: item.icon).font(.system(size: 17, weight: .medium))
+                                Text(item.title).font(.caption2)
+                            }
+                            .frame(width: 58, height: 56)
+                            .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                            .background(selected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05),
+                                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 8)
+            }
+        }
+        MinePageSection(title: "章名") {
+            ValueSlider(title: "字号", value: binding(\.nameScale), range: 1...2, step: 0.05,
+                        format: { String(format: "%.2f", $0) }, unit: "×")
+            MinePageDivider()
+            GlassSegmented(options: [(value: 300, title: "细"), (value: 500, title: "常规"), (value: 700, title: "粗")],
+                           selection: Binding(get: { design.nameWeight <= 400 ? 300 : (design.nameWeight >= 650 ? 700 : 500) },
+                                              set: { value in change { $0.nameWeight = value } }))
+                .padding(.vertical, 6)
+            MinePageDivider()
+            ValueSlider(title: "字距", value: binding(\.nameSpacing), range: 0...10, step: 0.5,
+                        format: { String(format: "%.1f", $0) }, unit: "pt")
+        }
+        if design.layout != .single {
+            MinePageSection(title: "章节序号", footer: "「第几章」这部分。标题里没有序号时这一行不显示。") {
+                ValueSlider(title: "字号", value: binding(\.numberScale), range: 0.5...1.2, step: 0.02,
+                            format: { String(format: "%.2f", $0) }, unit: "×")
+                MinePageDivider()
+                ValueSlider(title: "不透明度", value: binding(\.numberOpacity), range: 0.2...1, step: 0.05,
+                            format: { "\(Int(($0 * 100).rounded()))" }, unit: "%")
+            }
+        }
+        MinePageSection(title: "间距") {
+            ValueSlider(title: "标题上方", value: binding(\.topSpacing), range: 0...120, step: 2,
+                        format: { "\(Int($0))" }, unit: "pt")
+            if design.layout != .single {
+                MinePageDivider()
+                ValueSlider(title: "序号与章名", value: binding(\.gap), range: 0...30, step: 1,
+                            format: { "\(Int($0))" }, unit: "pt")
+            }
+            MinePageDivider()
+            ValueSlider(title: "与正文", value: binding(\.bottomSpacing), range: 0...120, step: 2,
+                        format: { "\(Int($0))" }, unit: "pt")
+        }
+        MinePageSection(title: "更多") {
+            PopoverPickerRow(title: "章名字体", options: fontOptions,
+                             selection: Binding(get: { config.nameFont }, set: { value in store.update { $0.nameFont = value } }))
+            MinePageDivider()
+            PopoverPickerRow(title: "序号字体", options: fontOptions,
+                             selection: Binding(get: { config.numberFont }, set: { value in store.update { $0.numberFont = value } }))
+            MinePageDivider()
+            PopoverPickerRow(title: "用于", options: [(value: 0, title: "全部书"), (value: 1, title: "仅 TXT"), (value: 2, title: "仅 EPUB、MOBI")],
+                             selection: Binding(get: { config.scope }, set: { value in store.update { $0.scope = value } }))
+            MinePageDivider()
+            NavigationLink {
+                ReaderTitleRegexEditor(regex: config.numberRegex) { value in store.update { $0.numberRegex = value } }
+            } label: {
+                HStack {
+                    Text("序号识别规则").foregroundStyle(.primary)
+                    Spacer()
+                    Text(config.numberRegex == ReaderTitleStyleConfig.defaultRegex ? "默认" : "自定义").foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                }
+                .frame(minHeight: 50)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        MinePageSection(title: nil) {
+            Button {
+                newName = ""
+                naming = true
+            } label: {
+                Label("保存为我的样式", systemImage: "square.and.arrow.down").frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.tint)
+        }
+    }
+
+    private var fontOptions: [(value: String, title: String)] {
+        [("reading", "跟随正文"), ("system", "系统字体"), ("serif", "宋体")] + fonts.map { ($0.postScriptName, $0.displayName) }
+    }
+
+    private var simpleSection: some View {
+        MinePageSection(title: "原书标题", footer: "EPUB、MOBI 保留书里自带的标题；TXT 按这里的字号、居中、加粗显示。") {
+            ValueSlider(title: "TXT 标题字号（比正文大）", value: $settings.titleSizeDelta, range: 0...16, step: 1,
+                        format: { "+" + ValueSlider.integer($0) }, unit: "pt")
+            MinePageDivider()
+            Toggle("标题居中", isOn: $settings.titleCentered).frame(minHeight: 50)
+            MinePageDivider()
+            Toggle("标题加粗", isOn: $settings.titleBold).frame(minHeight: 50)
+        }
+    }
+}

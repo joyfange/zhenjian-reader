@@ -289,7 +289,7 @@ struct ReadingSettingsHub: View {
                 row("字体管理", "导入、删除自己的字体", icon: "character.textbox") {
                     FontManagerView(settings: settings)
                 }
-                row("标题样式", titleStore.config.advanced ? "组合样式" : "章节标题的字号、对齐、预设", icon: "textformat") {
+                row("标题样式", titleStore.config.advanced ? (titleStore.config.design?.name ?? "自定义") : "原书标题", icon: "textformat") {
                     ReaderTitleStylePage(settings: settings, systemDark: dark).themePage(.settings)
                 }
                 row("背景与配色", "阅读背景、文字颜色、浅色和深色主题", icon: "circle.lefthalf.filled") {

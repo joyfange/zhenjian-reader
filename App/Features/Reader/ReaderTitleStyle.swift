@@ -75,6 +75,8 @@ struct ReaderTitleElement: Codable, Identifiable, Hashable {
     var leadingBar = false
     /// 图片资源文件名
     var imageName = ""
+    /// 章节名元素显示整个标题（「单行」布局）
+    var fullTitle = false
 
     init(kind: ReaderTitleElementKind) {
         self.kind = kind
@@ -99,7 +101,7 @@ struct ReaderTitleElement: Codable, Identifiable, Hashable {
     private enum CodingKeys: String, CodingKey {
         case id, kind, text, hidden, align, fontScale, weight, italic, colorHex, opacity, letterSpacing,
              marginTop, marginBottom, underline, strokeWidth, strokeHex, cornerRadius, width, height,
-             backgroundHex, leadingBar, imageName
+             backgroundHex, leadingBar, imageName, fullTitle
     }
 
     /// 缺字段时取默认值（也能读 主流阅读软件 导出的标题样式）
@@ -116,7 +118,7 @@ struct ReaderTitleElement: Codable, Identifiable, Hashable {
         strokeWidth = v(.strokeWidth, strokeWidth); strokeHex = v(.strokeHex, strokeHex)
         cornerRadius = v(.cornerRadius, cornerRadius); width = v(.width, width); height = v(.height, height)
         backgroundHex = v(.backgroundHex, backgroundHex); leadingBar = v(.leadingBar, leadingBar)
-        imageName = v(.imageName, imageName)
+        imageName = v(.imageName, imageName); fullTitle = v(.fullTitle, fullTitle)
     }
 
     var layerTitle: String {
@@ -169,6 +171,12 @@ struct ReaderTitleStyleConfig: Codable, Hashable {
     /// 章节数识别正则：第一个捕获组是章节数，第二个是章节名
     var numberRegex = ReaderTitleStyleConfig.defaultRegex
     var myPresets: [ReaderTitleMyPreset] = []
+    /// 新版标题样式：一套参数生成标题（nil = 旧版元素组合）
+    var design: TitleDesign? = nil
+    /// 我的样式
+    var myDesigns: [TitleDesign] = []
+    /// 生效范围：0 全部书 · 1 只用于 TXT 等纯文本 · 2 只用于 EPUB 等精排书
+    var scope = 0
 
     static let defaultRegex = "^\\s*(第\\s*[0-9零〇一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]+\\s*[章节回卷集部篇话幕])\\s*[:：、.·\\-—]?\\s*(.*)$"
 
@@ -178,7 +186,7 @@ struct ReaderTitleStyleConfig: Codable, Hashable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case advanced, presetID, light, dark, numberFont, nameFont, numberRegex, myPresets
+        case advanced, presetID, light, dark, numberFont, nameFont, numberRegex, myPresets, design, myDesigns, scope
     }
 
     init(from decoder: Decoder) throws {
@@ -189,6 +197,17 @@ struct ReaderTitleStyleConfig: Codable, Hashable {
         light = v(.light, light); dark = v(.dark, dark)
         numberFont = v(.numberFont, numberFont); nameFont = v(.nameFont, nameFont)
         numberRegex = v(.numberRegex, numberRegex); myPresets = v(.myPresets, myPresets)
+        design = v(.design, design); myDesigns = v(.myDesigns, myDesigns); scope = v(.scope, scope)
+    }
+
+    /// 这本书（按格式）用不用标题样式
+    func applies(toFormat format: String) -> Bool {
+        let rich = ["epub", "mobi"].contains(format)
+        switch scope {
+        case 1: return !rich
+        case 2: return rich
+        default: return true
+        }
     }
 
     func template(dark: Bool) -> ReaderTitleTemplate { dark ? self.dark : light }
@@ -201,6 +220,7 @@ struct ReaderTitleStyleConfig: Codable, Hashable {
     var forLayout: ReaderTitleStyleConfig {
         var copy = self
         copy.myPresets = []
+        copy.myDesigns = []
         return copy
     }
 }
@@ -574,7 +594,7 @@ enum ReaderTitleRenderer {
                 let text: String
                 switch element.kind {
                 case .chapterNumber: text = parts.number
-                case .chapterName: text = parts.name.isEmpty ? title : parts.name
+                case .chapterName: text = element.fullTitle || parts.name.isEmpty ? title : parts.name
                 default: text = element.text
                 }
                 // 标题里没有「第几章」时章节数这一行不画，免得多出空行
@@ -687,7 +707,7 @@ enum TitleImageFiles {
 
 // MARK: - 预览
 
-private struct ReaderTitlePreview: UIViewRepresentable {
+struct ReaderTitlePreview: UIViewRepresentable {
     let text: NSAttributedString
     let background: UIColor
 
@@ -712,7 +732,7 @@ private struct ReaderTitlePreview: UIViewRepresentable {
 
 // MARK: - 设置页
 
-struct ReaderTitleStylePage: View {
+struct ReaderTitleStyleLegacyPage: View {
     @ObservedObject var settings: ReaderSettings
     let systemDark: Bool
     /// 预览用的章节名：从阅读页进来时是当前章，否则用示例
@@ -1293,7 +1313,7 @@ private struct ReaderTitleElementEditor: View {
 
 // MARK: - 章节数识别正则
 
-private struct ReaderTitleRegexEditor: View {
+struct ReaderTitleRegexEditor: View {
     @State var regex: String
     let onSave: (String) -> Void
     @State private var sample = "第一百二十三章 江湖夜雨"

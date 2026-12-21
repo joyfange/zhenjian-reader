@@ -57,7 +57,7 @@ struct ReaderView: View {
                 showFooter: settings.showFooter,
                 tips: settings.tipConfig)
             let style = settings.layoutStyle(systemDark: systemDark, replaceRevision: replaceRules.revision,
-                                             titleStyle: appliedTitleConfig,
+                                             titleStyle: appliedTitleConfig.flatMap { $0.applies(toFormat: vm.book.format) ? $0 : nil },
                                              highlightRules: highlightRules.activeRules)
             ZStack {
                 Color(uiColor: palette.backgroundColor).ignoresSafeArea()

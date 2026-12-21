@@ -263,7 +263,7 @@ struct ReaderSettingsSheet: View {
             NavigationLink {
                 ReaderTitleStylePage(settings: settings, systemDark: systemDark, sampleTitle: sampleTitle)
             } label: {
-                navLine("标题样式", detail: ReaderTitleStyleStore.shared.config.advanced ? "组合样式" : "简单样式")
+                navLine("标题样式", detail: ReaderTitleStyleStore.shared.config.advanced ? (ReaderTitleStyleStore.shared.config.design?.name ?? "自定义") : "原书标题")
             }
             .buttonStyle(.plain)
             ValueSlider(title: "标题字号（比正文大）", value: $settings.titleSizeDelta, range: 0...16, step: 1,
