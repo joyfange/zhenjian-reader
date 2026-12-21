@@ -1022,11 +1022,11 @@ final class CSSTextView: UITextView {
         cssStorage.beginEditing()
         cssStorage.setAttributes([.font: Self.codeFont, .foregroundColor: UIColor.label], range: full)
         func paint(_ pattern: NSRegularExpression?, group: Int = 0, _ color: UIColor) {
-            pattern?.enumerateMatches(in: source, range: full) { match, _, _ in
-                guard let match else { return }
+            guard let pattern else { return }
+            for match in pattern.matches(in: source, range: full) {
                 let range = match.range(at: group)
-                guard range.location != NSNotFound else { return }
-                self.cssStorage.addAttribute(.foregroundColor, value: color, range: range)
+                guard range.location != NSNotFound else { continue }
+                cssStorage.addAttribute(.foregroundColor, value: color, range: range)
             }
         }
         paint(Self.numberPattern, Self.numberColor)
@@ -1037,21 +1037,24 @@ final class CSSTextView: UITextView {
         paint(Self.commentPattern, Self.commentColor)
         // 颜色：前面留出色块的位置
         var found: [(range: NSRange, text: String, color: UIColor)] = []
-        Self.colorPattern?.enumerateMatches(in: source, range: full) { match, _, _ in
-            guard let match, match.range.location > 0 else { return }
+        let currentPalette = palette
+        for match in Self.colorPattern?.matches(in: source, range: full) ?? [] {
+            guard match.range.location > 0 else { continue }
             let text = string.substring(with: match.range)
-            let color: UIColor?
+            var color: UIColor?
             if text.hasPrefix("{") {
-                color = palette.flatMap { TitleCSS.titleColor(text)?.resolve($0) } ?? TitleCSS.titleColor(text).map { _ in UIColor.systemPurple }
+                if let parsed = TitleCSS.titleColor(text) {
+                    color = currentPalette.map { parsed.resolve($0) } ?? UIColor.systemPurple
+                }
             } else {
                 color = HTMLAttributedConverter.parseColor(text)
             }
-            guard let color else { return }
+            guard let color else { continue }
             let previous = string.character(at: match.range.location - 1)
             // 行首的颜色不加色块（没有前一个字可以留位置）
-            guard previous != 10 && previous != 13 else { return }
-            self.cssStorage.addAttribute(.kern, value: 16, range: NSRange(location: match.range.location - 1, length: 1))
-            found.append((match.range, text, color))
+            guard previous != 10 && previous != 13 else { continue }
+            cssStorage.addAttribute(.kern, value: 16, range: NSRange(location: match.range.location - 1, length: 1))
+            found.append((range: match.range, text: text, color: color))
         }
         cssStorage.endEditing()
         colors = found
