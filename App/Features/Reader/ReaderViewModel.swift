@@ -30,8 +30,10 @@ struct NavEntry: Identifiable {
 struct PageHighlight {
     let range: NSRange
     let color: UIColor
-    /// 有笔记：加下划线
+    /// 有笔记（想法）：荧光笔下面加虚线，其他样式在末尾加一个小圆点
     let underline: Bool
+    /// 划线样式（选区、朗读、搜索都是荧光笔式底色）
+    var style: HighlightStyle = .marker
 }
 
 /// 正在选中的文字（新选中，或点中已有的高亮）
@@ -589,24 +591,65 @@ final class ReaderViewModel: ObservableObject {
         return result
     }
 
+    /// 找划线在当前排版文字里的位置。换了字号、行距、主题只会重新分页，原文不变，第一步就能对上；
+    /// 改了繁简转换（等长替换）按「都转成简体再比」对上；改了净化规则等让原文稍有出入时，按开头、结尾各一小段就近找回
     static func locate(_ needle: String, near offset: Int, in text: NSString) -> NSRange? {
         let length = (needle as NSString).length
-        guard length > 0, text.length >= length else { return nil }
+        guard length > 0, text.length >= length else { return locateByEnds(needle, near: offset, in: text) }
         if offset >= 0, offset + length <= text.length, text.substring(with: NSRange(location: offset, length: length)) == needle {
             return NSRange(location: offset, length: length)
         }
         let windowStart = max(0, offset - 3000)
         let windowEnd = min(text.length, offset + length + 3000)
-        let nearby = text.range(of: needle, options: [], range: NSRange(location: windowStart, length: windowEnd - windowStart))
+        let window = NSRange(location: windowStart, length: windowEnd - windowStart)
+        let nearby = text.range(of: needle, options: [], range: window)
         if nearby.location != NSNotFound { return nearby }
+        // 繁简：转换前后长度相同，原位置上的文字转成简体后一致就算同一处
+        let converter = ChineseConverter.shared
+        let simplifiedNeedle = converter.convert(needle, mode: .toSimplified)
+        if offset >= 0, offset + length <= text.length,
+           converter.convert(text.substring(with: NSRange(location: offset, length: length)), mode: .toSimplified) == simplifiedNeedle {
+            return NSRange(location: offset, length: length)
+        }
+        for mode in [ChineseConversion.toTraditional, .toTaiwan, .toSimplified] {
+            let converted = converter.convert(needle, mode: mode)
+            guard converted != needle, (converted as NSString).length == length else { continue }
+            let found = text.range(of: converted, options: [], range: window)
+            if found.location != NSNotFound { return found }
+        }
         let anywhere = text.range(of: needle)
-        return anywhere.location != NSNotFound ? anywhere : nil
+        if anywhere.location != NSNotFound { return anywhere }
+        return locateByEnds(needle, near: offset, in: text)
+    }
+
+    /// 原文有出入时：开头 8 个字和结尾 8 个字都在附近找到、且间距合理，就把这一段当作划线
+    private static func locateByEnds(_ needle: String, near offset: Int, in text: NSString) -> NSRange? {
+        let source = needle as NSString
+        let piece = 8
+        guard source.length >= piece * 2 + 2 else { return nil }
+        let head = source.substring(to: piece)
+        let tail = source.substring(from: source.length - piece)
+        let windowStart = max(0, offset - 3000)
+        let windowEnd = min(text.length, offset + source.length + 3000)
+        guard windowEnd > windowStart else { return nil }
+        let headRange = text.range(of: head, options: [], range: NSRange(location: windowStart, length: windowEnd - windowStart))
+        guard headRange.location != NSNotFound else { return nil }
+        let searchStart = headRange.location + piece
+        let maxSpan = source.length * 3 / 2 + 20
+        let searchEnd = min(text.length, headRange.location + maxSpan)
+        guard searchEnd > searchStart else { return nil }
+        let tailRange = text.range(of: tail, options: [], range: NSRange(location: searchStart, length: searchEnd - searchStart))
+        guard tailRange.location != NSNotFound else { return nil }
+        let span = NSMaxRange(tailRange) - headRange.location
+        guard span >= source.length / 2 else { return nil }
+        return NSRange(location: headRange.location, length: span)
     }
 
     private func pageHighlights(chapter: Int) -> [PageHighlight] {
         var result = resolvedRanges(chapter: chapter).map { annotation, range in
-            PageHighlight(range: range, color: HighlightColors.color(annotation.colorIndex).withAlphaComponent(0.35),
-                          underline: !annotation.note.isEmpty)
+            PageHighlight(range: range,
+                          color: HighlightColors.color(annotation.colorIndex).withAlphaComponent(annotation.style == .marker ? 0.35 : 0.9),
+                          underline: annotation.hasNote, style: annotation.style)
         }
         // 朗读底色框：正在读的段落底下铺一层高亮色
         if let mark = speechMark, mark.chapter == chapter, let box = speech.boxHighlightColor(dark: style.palette.isDark) {
@@ -694,21 +737,54 @@ final class ReaderViewModel: ObservableObject {
         return range
     }
 
-    func highlightSelection(color: Int) {
+    /// 点颜色：新选区按这个颜色 + 选好的样式划线；已有划线改颜色。都会记住，下次默认用它
+    func highlightSelection(color: Int, style: HighlightStyle? = nil) {
         guard let selection, let context else { return }
+        HighlightStyle.lastColor = color
+        if let style { HighlightStyle.last = style }
         if let id = selection.annotationID, let existing = annotations.first(where: { $0.id == id }) {
             existing.colorIndex = color
+            if let style { existing.style = style }
+            existing.updatedAt = Date()
         } else {
             let annotation = Annotation(bookID: book.id, kind: AnnotationKind.highlight, chapterIndex: selection.chapter,
                                         offset: selection.range.location, length: selection.range.length,
                                         text: selection.text, chapterTitle: chapters[selection.chapter].title, colorIndex: color)
+            annotation.style = style ?? HighlightStyle.last
             context.insert(annotation)
         }
         self.selection = nil
         save()
     }
 
-    /// 写笔记：没有高亮先建一个
+    /// 点样式：已有划线直接改（选区留着，可以接着改颜色）；新选区只记下来，点颜色时一起用
+    func setSelectionStyle(_ style: HighlightStyle) {
+        HighlightStyle.last = style
+        guard let selection, let id = selection.annotationID,
+              let existing = annotations.first(where: { $0.id == id }), existing.style != style else { return }
+        existing.style = style
+        existing.updatedAt = Date()
+        save()
+    }
+
+    /// 所有书的想法里用过的 #标签，用得多的在前（笔记编辑页点一下插入）
+    var knownTags: [String] {
+        guard let context else { return [] }
+        let all = (try? context.fetch(FetchDescriptor<Annotation>())) ?? []
+        var counts: [String: Int] = [:]
+        for item in all where item.note.contains("#") || item.note.contains("＃") {
+            for tag in item.tags { counts[tag, default: 0] += 1 }
+        }
+        return counts.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.map(\.key)
+    }
+
+    /// 选中的是已有划线时，它现在的颜色和样式
+    var selectionAnnotation: Annotation? {
+        guard let id = selection?.annotationID else { return nil }
+        return annotations.first { $0.id == id }
+    }
+
+    /// 写笔记：没有高亮先建一个（用上次的颜色和样式）
     func noteForSelection() {
         guard let selection, let context else { return }
         if let id = selection.annotationID, let existing = annotations.first(where: { $0.id == id }) {
@@ -718,7 +794,9 @@ final class ReaderViewModel: ObservableObject {
         }
         let annotation = Annotation(bookID: book.id, kind: AnnotationKind.highlight, chapterIndex: selection.chapter,
                                     offset: selection.range.location, length: selection.range.length,
-                                    text: selection.text, chapterTitle: chapters[selection.chapter].title, colorIndex: 0)
+                                    text: selection.text, chapterTitle: chapters[selection.chapter].title,
+                                    colorIndex: HighlightStyle.lastColor)
+        annotation.style = HighlightStyle.last
         context.insert(annotation)
         self.selection = nil
         save()
@@ -727,6 +805,18 @@ final class ReaderViewModel: ObservableObject {
 
     func saveNote(_ annotation: Annotation, text: String) {
         annotation.note = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        annotation.updatedAt = Date()
+        save()
+    }
+
+    /// 笔记编辑页：想法、颜色、样式一起保存
+    func update(_ annotation: Annotation, note: String, color: Int, style: HighlightStyle) {
+        annotation.note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !annotation.isBookmark {
+            annotation.colorIndex = color
+            annotation.style = style
+        }
+        annotation.updatedAt = Date()
         save()
     }
 

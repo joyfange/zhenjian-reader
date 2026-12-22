@@ -621,7 +621,7 @@ extension TitleHeader {
         // 想保持所选比例，「最高占页面」至少要多少
         let needed = pageHeight > 1 ? Double(wanted / pageHeight) : Double(capFraction)
         return TitleHeaderMetrics(size: size, topExtra: extra, wantedHeight: wanted, capped: wanted > cap + 0.5,
-                                  neededMaxHeight: needed)
+                                  neededMaxHeight: needed, capHeight: cap, pageHeight: pageHeight)
     }
 }
 
@@ -637,6 +637,10 @@ struct TitleHeaderMetrics: Equatable {
     var capped: Bool
     /// 保持所选比例需要的「最高占页面」
     var neededMaxHeight: Double
+    /// 「最高占页面」换算出来的高度上限（pt）
+    var capHeight: CGFloat = 0
+    /// 正文区高度（「最高占页面」按它算百分比）
+    var pageHeight: CGFloat = 0
 
     /// 实际的宽高比（头图本身）
     var effectiveAspect: Double { Double(size.width / max(size.height, 1)) }

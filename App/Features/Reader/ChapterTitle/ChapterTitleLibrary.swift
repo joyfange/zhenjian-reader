@@ -17,6 +17,8 @@ struct ChapterTitleLibraryData: Codable {
     var recentColors: [RGBAColor] = []
     /// 我的颜色（手动收藏）
     var savedColors: [RGBAColor] = []
+    /// 收藏的样式（内置、我的都能收藏），在样式库最上面「收藏」里，按收藏先后排
+    var favorites: [String] = []
 }
 
 @MainActor
@@ -96,6 +98,26 @@ final class ChapterTitleLibrary: ObservableObject {
 
     func setScope(_ scope: Int) { update { $0.scope = scope } }
 
+    /// 所有书都用这个样式：设为全局、范围改成全部书、清掉每本书的单独设置
+    func applyToAllBooks(_ id: String?) {
+        update { data in
+            data.globalID = id
+            data.scope = 0
+            data.bookStyles = [:]
+        }
+    }
+
+    func isFavorite(_ id: String) -> Bool { data.favorites.contains(id) }
+
+    func toggleFavorite(_ id: String) {
+        update { data in
+            if let index = data.favorites.firstIndex(of: id) { data.favorites.remove(at: index) } else { data.favorites.append(id) }
+        }
+    }
+
+    /// 收藏的样式（已删除的跳过）
+    var favoriteStyles: [ChapterTitleStyle] { data.favorites.compactMap { style($0) } }
+
     /// 保存（新建或覆盖）；内置样式不能覆盖，自动存成副本
     @discardableResult
     func save(_ style: ChapterTitleStyle) -> ChapterTitleStyle {
@@ -142,6 +164,7 @@ final class ChapterTitleLibrary: ObservableObject {
     func delete(_ ids: Set<String>) {
         update { data in
             data.styles.removeAll { ids.contains($0.id) }
+            data.favorites.removeAll { ids.contains($0) }
             if let global = data.globalID, ids.contains(global) { data.globalID = nil }
             data.bookStyles = data.bookStyles.filter { !ids.contains($0.value) }
         }

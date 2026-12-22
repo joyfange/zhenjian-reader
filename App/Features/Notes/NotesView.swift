@@ -1,7 +1,8 @@
 import SwiftUI
 import SwiftData
 
-/// 笔记：所有书的划线、笔记、书签，按书分组；点一条回到原文；可导出 Markdown
+/// 笔记：所有书的划线、想法、书签，按书分组；可搜索、筛选（类型 / 颜色 / 笔 / #标签）、排序，
+/// 点一条回到原文，长按编辑、复制带出处、做书摘卡片；顶部「回顾」每天换一条以前划过的句子；可导出 Markdown / 纯文本
 struct NotesView: View {
     @EnvironmentObject private var settings: ReaderSettings
     @Environment(\.modelContext) private var context
@@ -9,38 +10,56 @@ struct NotesView: View {
     @Query(sort: [SortDescriptor(\Annotation.createdAt, order: .reverse)]) private var annotations: [Annotation]
     @Query private var books: [Book]
 
-    private enum Filter: String, CaseIterable, Identifiable {
-        case all = "全部", notes = "划线笔记", bookmarks = "书签"
+    private enum Kind: String, CaseIterable, Identifiable {
+        case all = "全部", highlights = "划线", thoughts = "想法", bookmarks = "书签"
         var id: String { rawValue }
     }
 
-    @State private var filter: Filter = .all
+    @State private var kind: Kind = .all
+    @State private var filter = NoteFilter()
+    @AppStorage(NoteSort.key) private var sortRaw = NoteSort.position.rawValue
+    @State private var bookFilter: UUID?
     @State private var keyword = ""
     @State private var isSelecting = false
     @State private var selection = Set<UUID>()
     @State private var confirmDelete = false
-    @State private var shareText: String?
+    @State private var exportFile: ExportedFile?
+    @State private var editing: Annotation?
+    @State private var excerpt: ExcerptCardRequest?
+    @State private var toast: String?
+    /// 「回顾」换一条时加一
+    @AppStorage("reader.notes.reviewShift") private var reviewShift = 0
+    @AppStorage("reader.notes.reviewHidden") private var reviewHidden = false
 
     private var bookMap: [UUID: Book] {
         Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
+    /// 书还在书架上的笔记
+    private var live: [Annotation] {
+        let map = bookMap
+        return annotations.filter { map[$0.bookID] != nil }
+    }
+
     private var shown: [Annotation] {
-        annotations.filter { annotation in
-            guard bookMap[annotation.bookID] != nil else { return false }
-            switch filter {
+        live.filter { annotation in
+            if let bookFilter, annotation.bookID != bookFilter { return false }
+            switch kind {
             case .all: break
-            case .notes: if annotation.isBookmark { return false }
+            case .highlights: if annotation.isBookmark { return false }
+            case .thoughts: if !annotation.hasNote { return false }
             case .bookmarks: if !annotation.isBookmark { return false }
             }
+            guard filter.matches(annotation) else { return false }
             guard !keyword.isEmpty else { return true }
             return annotation.text.localizedCaseInsensitiveContains(keyword)
                 || annotation.note.localizedCaseInsensitiveContains(keyword)
                 || annotation.chapterTitle.localizedCaseInsensitiveContains(keyword)
+                || (bookMap[annotation.bookID]?.title.localizedCaseInsensitiveContains(keyword) ?? false)
         }
     }
 
-    /// 按书分组，组的顺序按最近一条的时间
+    /// 按书分组；书的顺序按最近一条笔记的时间，书内按选的排序
     private var groups: [(book: Book, items: [Annotation])] {
         var order: [UUID] = []
         var grouped: [UUID: [Annotation]] = [:]
@@ -48,7 +67,18 @@ struct NotesView: View {
             if grouped[annotation.bookID] == nil { order.append(annotation.bookID) }
             grouped[annotation.bookID, default: []].append(annotation)
         }
-        return order.compactMap { id in bookMap[id].map { ($0, grouped[id] ?? []) } }
+        let sort = NoteSort(rawValue: sortRaw) ?? .position
+        return order.compactMap { id in bookMap[id].map { ($0, sort.sorted(grouped[id] ?? [])) } }
+    }
+
+    /// 回顾：每天固定一条（点「换一条」往后挪）
+    private var reviewItem: Annotation? {
+        let pool = live.filter { !$0.isBookmark && $0.text.count >= 6 }.sorted { $0.id.uuidString < $1.id.uuidString }
+        guard !pool.isEmpty else { return nil }
+        let day = Calendar.current.ordinality(of: .day, in: .era, for: Date()) ?? 0
+        // 打散：同一天换着看，不同天也不按顺序
+        let index = abs((day &* 7919) &+ reviewShift) % pool.count
+        return pool[index]
     }
 
     var body: some View {
@@ -58,7 +88,7 @@ struct NotesView: View {
                     ContentUnavailableView {
                         Label("还没有笔记", systemImage: "highlighter")
                     } description: {
-                        Text("阅读时长按文字可以划线、写笔记，下拉页面可以加书签，都会汇总在这里。")
+                        Text("阅读时长按文字，选一支笔（荧光笔、直线、波浪线、删除线）和颜色就能划线，点「想法」写批注；下拉页面可以加书签。都会汇总在这里。")
                     }
                 } else {
                     list
@@ -72,9 +102,10 @@ struct NotesView: View {
                     }
                     if !isSelecting {
                         ToolbarItem(placement: .topBarTrailing) {
-                            ShareLink(item: markdown(), preview: SharePreview("枕简笔记")) {
-                                Image(systemName: "square.and.arrow.up")
+                            PopoverMenu(items: exportItems) {
+                                Image(systemName: "square.and.arrow.up").foregroundStyle(.tint)
                             }
+                            .accessibilityLabel("导出笔记")
                         }
                     }
                 }
@@ -83,14 +114,25 @@ struct NotesView: View {
                 if isSelecting {
                     BatchSelectionBar(selection: $selection, all: shown.map(\.id), unit: "条", hint: "点笔记或书签选择", actions: [
                         BatchAction(title: "复制", icon: "doc.on.doc") {
-                            UIPasteboard.general.string = markdown(only: selection)
+                            UIPasteboard.general.string = citations(only: selection)
+                            show("已复制（带出处）")
                         },
                         BatchAction(title: "导出", icon: "square.and.arrow.up") {
-                            shareText = markdown(only: selection)
+                            export(.markdown, only: selection)
                         },
                         BatchAction(title: "删除", icon: "trash", destructive: true) { confirmDelete = true }
                     ])
                     .padding(.bottom, 64)
+                }
+            }
+            .overlay(alignment: .top) {
+                if let toast {
+                    Text(toast)
+                        .font(.footnote.weight(.medium))
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .glassPanel(in: Capsule())
+                        .padding(.top, 8)
+                        .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
             .confirmationDialog("删除选中的 \(selection.intersection(Set(shown.map(\.id))).count) 条？", isPresented: $confirmDelete,
@@ -105,89 +147,267 @@ struct NotesView: View {
             } message: {
                 Text("删除后无法恢复。")
             }
-            .sheet(isPresented: Binding(get: { shareText != nil }, set: { if !$0 { shareText = nil } })) {
-                if let shareText { ActivitySheet(items: [shareText]) }
+            .sheet(item: $exportFile) { file in
+                ActivitySheet(items: [file.url]).presentationDetents([.medium, .large])
             }
+            .sheet(item: $editing) { item in
+                NoteEditor(annotation: item, knownTags: noteTagList(live)) { note, color, style in
+                    item.note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !item.isBookmark {
+                        item.colorIndex = color
+                        item.style = style
+                    }
+                    item.updatedAt = Date()
+                    try? context.save()
+                }
+            }
+            .sheet(item: $excerpt) { item in ExcerptCardSheet(request: item) }
         } }
     }
 
     private var list: some View {
         List {
             Section {
-                GlassSegmented(options: Filter.allCases.map { (value: $0, title: $0.rawValue) }, selection: $filter)
+                summary
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 2, leading: 4, bottom: 2, trailing: 4))
+                if !reviewHidden, keyword.isEmpty, !isSelecting, let item = reviewItem, let book = bookMap[item.bookID] {
+                    reviewCard(item, book: book)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 6, trailing: 0))
+                }
+                GlassSegmented(options: Kind.allCases.map { (value: $0, title: $0.rawValue) }, selection: $kind)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                HStack(spacing: 6) {
+                    if let bookFilter, let book = bookMap[bookFilter] {
+                        Button { self.bookFilter = nil } label: {
+                            HStack(spacing: 4) {
+                                Text("《\(book.title)》").font(.caption).lineLimit(1)
+                                Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 9).padding(.vertical, 6)
+                            .background(Color.accentColor.opacity(0.12), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("不再只看这本书")
+                    }
+                    NoteFilterBar(filter: $filter, sortRaw: $sortRaw, tags: noteTagList(live),
+                                  count: filter.isActive || bookFilter != nil || kind != .all || !keyword.isEmpty ? shown.count : nil)
+                }
                 .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                .listRowInsets(EdgeInsets(top: 2, leading: 4, bottom: 2, trailing: 4))
             }
             if groups.isEmpty {
-                Text(keyword.isEmpty ? "这个分类里还没有内容" : "没有找到相关的笔记")
+                Text(keyword.isEmpty ? "没有符合条件的笔记" : "没有找到「\(keyword)」相关的笔记")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)
                     .listRowBackground(Color.clear)
             }
             ForEach(groups, id: \.book.id) { group in
                 Section {
-                    ForEach(group.items) { annotation in
-                        SelectableRow(id: annotation.id, isSelecting: isSelecting, selection: $selection) {
-                            Button {
-                                AppRouter.shared.open(group.book, paperColor: settings.paperColor(for: colorScheme),
-                                                      jump: .annotation(annotation.id), fromCover: false)
-                            } label: {
-                                AnnotationRow(annotation: annotation)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .swipeActions {
-                            Button(role: .destructive) {
-                                context.delete(annotation)
-                                try? context.save()
-                            } label: {
-                                Label("删除", systemImage: "trash")
-                            }
-                        }
-                        .glassListRow()
-                    }
+                    ForEach(group.items) { annotation in row(annotation, book: group.book) }
                 } header: {
-                    HStack(spacing: 10) {
-                        BookCoverView(title: group.book.title, author: group.book.author, coverPath: group.book.coverPath)
-                            .frame(width: 26, height: 36)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(group.book.title).font(.themed(.subheadline).weight(.semibold)).foregroundStyle(.primary)
-                            Text("\(group.items.count) 条").font(.themed(.caption2)).foregroundStyle(.secondary)
-                        }
-                    }
-                    .textCase(nil)
-                    .padding(.vertical, 4)
+                    bookHeader(group.book, count: group.items.count)
                 }
             }
         }
         .scrollContentBackground(.hidden)
-        .searchable(text: $keyword, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索笔记")
+        .searchable(text: $keyword, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索原文、想法、#标签、书名")
+        .animation(.easeOut(duration: 0.2), value: toast)
     }
 
-    /// 导出成 Markdown：每本书一节，划线用引用，笔记跟在后面
-    private func markdown(only ids: Set<UUID>? = nil) -> String {
-        var lines = ["# 枕简笔记", ""]
-        for whole in groups {
-            let group = (book: whole.book, items: ids.map { set in whole.items.filter { set.contains($0.id) } } ?? whole.items)
-            if group.items.isEmpty { continue }
-            lines.append("## 《\(group.book.title)》" + (group.book.author.isEmpty ? "" : " \(group.book.author)"))
-            lines.append("")
-            var chapter = ""
-            for annotation in group.items.sorted(by: { ($0.chapterIndex, $0.offset) < ($1.chapterIndex, $1.offset) }) {
-                if annotation.chapterTitle != chapter {
-                    chapter = annotation.chapterTitle
-                    lines.append("### \(chapter)")
-                    lines.append("")
-                }
-                let text = annotation.text.replacingOccurrences(of: "\n", with: " ")
-                lines.append(annotation.isBookmark ? "- 🔖 \(text)" : "> \(text)")
-                if !annotation.note.isEmpty {
-                    lines.append("")
-                    lines.append(annotation.note)
-                }
-                lines.append("")
-            }
+    // MARK: 顶部
+
+    private var summary: some View {
+        let items = live
+        let bookCount = Set(items.map(\.bookID)).count
+        let highlights = items.filter { !$0.isBookmark }.count
+        let thoughts = items.filter(\.hasNote).count
+        let bookmarks = items.filter(\.isBookmark).count
+        return HStack(spacing: 0) {
+            stat("\(bookCount)", "本书")
+            stat("\(highlights)", "划线")
+            stat("\(thoughts)", "想法")
+            stat("\(bookmarks)", "书签")
         }
-        return lines.joined(separator: "\n")
+        .padding(.vertical, 4)
+    }
+
+    private func stat(_ value: String, _ title: String) -> some View {
+        VStack(spacing: 1) {
+            Text(value).font(.system(.title3, design: .rounded).weight(.semibold).monospacedDigit())
+            Text(title).font(.caption2).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func reviewCard(_ item: Annotation, book: Book) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles").font(.caption).foregroundStyle(.tint)
+                Text("今日回顾").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    withAnimation(.easeOut(duration: 0.2)) { reviewShift &+= 1 }
+                } label: {
+                    Label("换一条", systemImage: "shuffle").font(.caption)
+                }
+                .buttonStyle(.borderless)
+                PopoverMenu(items: [PopoverMenuItem(title: "隐藏回顾", icon: "eye.slash") { reviewHidden = true }]) {
+                    Image(systemName: "ellipsis").font(.caption).foregroundStyle(.secondary).frame(width: 24, height: 20)
+                }
+            }
+            Button {
+                open(item, book: book)
+            } label: {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(item.text)
+                        .font(.system(.body, design: .serif))
+                        .lineSpacing(4)
+                        .lineLimit(6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if item.hasNote {
+                        Text(item.note).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
+                    }
+                    HStack(spacing: 8) {
+                        BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
+                            .frame(width: 18, height: 26)
+                        Text("《\(book.title)》" + (item.chapterTitle.isEmpty ? "" : " · \(item.chapterTitle)"))
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .contextMenu { menu(item, book: book) }
+        }
+        .padding(14)
+        .glassPanel(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private func bookHeader(_ book: Book, count: Int) -> some View {
+        Button {
+            bookFilter = bookFilter == book.id ? nil : book.id
+        } label: {
+            HStack(spacing: 10) {
+                BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
+                    .frame(width: 26, height: 36)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(book.title).font(.themed(.subheadline).weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                    Text("\(count) 条" + (bookFilter == book.id ? "" : " · 点这里只看这本")).font(.themed(.caption2)).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isSelecting)
+        .textCase(nil)
+        .padding(.vertical, 4)
+    }
+
+    // MARK: 一条
+
+    private func row(_ annotation: Annotation, book: Book) -> some View {
+        SelectableRow(id: annotation.id, isSelecting: isSelecting, selection: $selection) {
+            Button {
+                open(annotation, book: book)
+            } label: {
+                NoteItemRow(annotation: annotation)
+            }
+            .buttonStyle(.plain)
+        }
+        .swipeActions {
+            Button(role: .destructive) {
+                context.delete(annotation)
+                try? context.save()
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+            Button { editing = annotation } label: { Label("想法", systemImage: "square.and.pencil") }
+                .tint(Color.accentColor)
+        }
+        .contextMenu { menu(annotation, book: book) }
+        .glassListRow()
+    }
+
+    @ViewBuilder
+    private func menu(_ annotation: Annotation, book: Book) -> some View {
+        Button { open(annotation, book: book) } label: { Label("回到原文", systemImage: "book") }
+        Button { editing = annotation } label: {
+            Label(annotation.isBookmark ? "书签备注" : (annotation.hasNote ? "编辑想法、颜色和样式" : "写想法、改颜色和样式"),
+                  systemImage: "square.and.pencil")
+        }
+        Button {
+            UIPasteboard.general.string = annotation.text
+            show("已复制原文")
+        } label: { Label("复制原文", systemImage: "doc.on.doc") }
+        Button {
+            UIPasteboard.general.string = annotation.citation(bookTitle: book.title, author: book.author)
+            show("已复制（带出处）")
+        } label: { Label("复制（带出处）", systemImage: "quote.opening") }
+        if !annotation.isBookmark {
+            Button {
+                excerpt = ExcerptCardRequest(text: String(annotation.text.prefix(600)), bookTitle: book.title, author: book.author,
+                                             chapter: annotation.chapterTitle, note: annotation.note, coverPath: book.coverPath)
+            } label: { Label("书摘卡片", systemImage: "photo.artframe") }
+        }
+        Divider()
+        Button(role: .destructive) {
+            context.delete(annotation)
+            try? context.save()
+        } label: { Label("删除", systemImage: "trash") }
+    }
+
+    private func open(_ annotation: Annotation, book: Book) {
+        AppRouter.shared.open(book, paperColor: settings.paperColor(for: colorScheme),
+                              jump: .annotation(annotation.id), fromCover: false)
+    }
+
+    private func show(_ text: String) {
+        toast = text
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.6))
+            if toast == text { toast = nil }
+        }
+    }
+
+    // MARK: 导出
+
+    private var exportItems: [PopoverMenuItem] {
+        var items = NotesExporter.Format.allCases.map { format in
+            PopoverMenuItem(title: "导出\(bookFilter == nil ? "" : "这本书的")笔记（\(format.rawValue)）", subtitle: "按现在的筛选，存成文件或发给其他 App",
+                            icon: "square.and.arrow.up", afterDismiss: true) { export(format) }
+        }
+        items.append(PopoverMenuItem(title: "复制为 Markdown", icon: "doc.on.doc") {
+            UIPasteboard.general.string = NotesExporter.export(exportGroups(), format: .markdown)
+            show("已复制")
+        })
+        if reviewHidden {
+            items.append(PopoverMenuItem(title: "显示今日回顾", icon: "sparkles") { reviewHidden = false })
+        }
+        return items
+    }
+
+    private func exportGroups(only ids: Set<UUID>? = nil) -> [(title: String, author: String, items: [Annotation])] {
+        groups.map { group in
+            (title: group.book.title, author: group.book.author,
+             items: ids.map { set in group.items.filter { set.contains($0.id) } } ?? group.items)
+        }
+    }
+
+    private func export(_ format: NotesExporter.Format, only ids: Set<UUID>? = nil) {
+        let text = NotesExporter.export(exportGroups(only: ids), format: format)
+        let name: String
+        if let bookFilter, let book = bookMap[bookFilter] { name = "《\(book.title)》笔记" } else { name = "枕简笔记" }
+        if let url = NotesExporter.file(text, name: name, format: format) { exportFile = ExportedFile(url: url) }
+    }
+
+    private func citations(only ids: Set<UUID>) -> String {
+        groups.flatMap { group in
+            group.items.filter { ids.contains($0.id) }.map { $0.citation(bookTitle: group.book.title, author: group.book.author) }
+        }
+        .joined(separator: "\n\n")
     }
 }

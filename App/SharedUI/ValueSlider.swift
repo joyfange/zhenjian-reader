@@ -25,6 +25,8 @@ struct ValueSlider: View {
     var compact = false
     /// 开始 / 结束拖动滑块（标题样式编辑页用它在手指上方浮出示意图）
     var onEditingChanged: ((Bool) -> Void)? = nil
+    /// 默认值：有它时，双击名称恢复默认；点数值输入时也多一个「恢复默认」按钮
+    var defaultValue: Double? = nil
 
     @State private var editing = false
     @State private var input = ""
@@ -52,15 +54,37 @@ struct ValueSlider: View {
                 let cleaned = input.filter { "0123456789.-".contains($0) }
                 if let number = Double(cleaned) { value = snap(number / inputScale) }
             }
+            if let defaultValue {
+                Button("恢复默认 \(label(snap(defaultValue)))") { resetToDefault() }
+            }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("范围 \(format(range.lowerBound)) - \(format(range.upperBound))\(unit.map { " " + $0 } ?? "")")
+            Text("范围 \(format(range.lowerBound)) - \(format(range.upperBound))\(unit.map { " " + $0 } ?? "")"
+                 + (defaultValue == nil ? "" : "\n双击左边的名称也能恢复默认"))
         }
+    }
+
+    /// 恢复默认值（双击名称或在输入框里点）
+    private func resetToDefault() {
+        guard let defaultValue else { return }
+        let target = snap(defaultValue)
+        guard target != value else { return }
+        value = target
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    }
+
+    /// 名称：有默认值时双击恢复默认
+    private var titleLabel: some View {
+        Text(title)
+            .foregroundStyle(.primary)
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) { resetToDefault() }
+            .accessibilityAction(named: "恢复默认") { resetToDefault() }
     }
 
     private var compactBody: some View {
         HStack(spacing: 8) {
-            Text(title).foregroundStyle(.primary).lineLimit(1).frame(minWidth: 64, alignment: .leading)
+            titleLabel.lineLimit(1).frame(minWidth: 64, alignment: .leading)
             stepButton("minus", delta: -step)
             Slider(value: Binding(get: { shownValue }, set: { drag($0) }), in: range,
                    onEditingChanged: { isEditing in
@@ -93,7 +117,7 @@ struct ValueSlider: View {
     private var fullBody: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text(title).foregroundStyle(.primary)
+                titleLabel
                 Spacer(minLength: 8)
                 Button {
                     input = format(value)

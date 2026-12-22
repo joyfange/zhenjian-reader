@@ -135,6 +135,9 @@ struct BackupManifest: Codable {
         var colorIndex: Int
         var chapterTitle: String
         var createdAt: Date
+        /// v0.60.5 起：划线样式、修改时间（旧备份没有这两项，读出来是 nil）
+        var styleRaw: String? = nil
+        var updatedAt: Date? = nil
     }
 
     var version = 1
@@ -184,7 +187,7 @@ enum BackupManager {
         manifest.annotations = annotations.map {
             .init(id: $0.id, bookID: $0.bookID, kind: $0.kind, chapterIndex: $0.chapterIndex, offset: $0.offset,
                   length: $0.length, text: $0.text, note: $0.note, colorIndex: $0.colorIndex,
-                  chapterTitle: $0.chapterTitle, createdAt: $0.createdAt)
+                  chapterTitle: $0.chapterTitle, createdAt: $0.createdAt, styleRaw: $0.styleRaw, updatedAt: $0.updatedAt)
         }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -296,6 +299,8 @@ enum BackupManager {
             note.colorIndex = record.colorIndex
             note.chapterTitle = record.chapterTitle
             note.createdAt = record.createdAt
+            note.styleRaw = record.styleRaw
+            note.updatedAt = record.updatedAt
         }
         try? context.save()
 

@@ -208,7 +208,9 @@ struct ReaderView: View {
             .glassSheetBackground()
         }
         .sheet(item: $vm.noteEditing) { annotation in
-            NoteEditor(annotation: annotation) { text in vm.saveNote(annotation, text: text) }
+            NoteEditor(annotation: annotation, knownTags: vm.knownTags) { note, color, style in
+                vm.update(annotation, note: note, color: color, style: style)
+            }
                 .presentationDetents([.medium])
                 .glassSheetBackground()
         }
@@ -219,7 +221,7 @@ struct ReaderView: View {
         .sheet(isPresented: $vm.showSettings) {
             ReaderSettingsSheet(settings: settings, isEPUB: ["epub", "mobi"].contains(vm.book.format), systemDark: systemDark,
                                 focus: vm.settingsFocus, sampleTitle: vm.currentChapterTitle, bookID: vm.book.id.uuidString,
-                                sampleBody: vm.currentChapterSample)
+                                sampleBody: vm.currentChapterSample, bookChapters: vm.chapters.map(\.title))
                 .readerHalfSheet()
         }
     }
@@ -1026,6 +1028,11 @@ struct TOCView: View {
     @State private var isSelecting = false
     @State private var selection = Set<UUID>()
     @State private var confirmDelete = false
+    @State private var noteFilter = NoteFilter()
+    @AppStorage(NoteSort.key) private var noteSortRaw = NoteSort.position.rawValue
+    @State private var excerpt: ExcerptCardRequest?
+    @State private var exportURL: ExportedFile?
+    @State private var editingNote: Annotation?
 
     private var bookmarks: [Annotation] { vm.annotations.filter(\.isBookmark) }
     private var highlights: [Annotation] { vm.annotations.filter { !$0.isBookmark } }
@@ -1073,6 +1080,18 @@ struct TOCView: View {
                         Button("目录规则") { showRules = true }
                     }
                 }
+                if tab != 0, !vm.annotations.isEmpty, !isSelecting {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        PopoverMenu(items: NotesExporter.Format.allCases.map { format in
+                            PopoverMenuItem(title: "导出本书笔记（\(format.rawValue)）", icon: "square.and.arrow.up", afterDismiss: true) {
+                                exportThisBook(format)
+                            }
+                        }) {
+                            Image(systemName: "square.and.arrow.up").foregroundStyle(.tint)
+                        }
+                        .accessibilityLabel("导出本书笔记")
+                    }
+                }
             }
             .safeAreaInset(edge: .bottom) {
                 if isSelecting, tab != 0 {
@@ -1080,7 +1099,7 @@ struct TOCView: View {
                     BatchSelectionBar(selection: $selection, all: items.map(\.id), unit: "条", actions: [
                         BatchAction(title: "复制", icon: "doc.on.doc") {
                             UIPasteboard.general.string = items.filter { selection.contains($0.id) }
-                                .map { $0.note.isEmpty ? $0.text : "\($0.text)\n\($0.note)" }
+                                .map { $0.citation(bookTitle: vm.book.title, author: vm.book.author) }
                                 .joined(separator: "\n\n")
                         },
                         BatchAction(title: "删除", icon: "trash", destructive: true) { confirmDelete = true }
@@ -1094,6 +1113,9 @@ struct TOCView: View {
                     isSelecting = false
                 }
                 Button("取消", role: .cancel) {}
+            }
+            .sheet(item: $exportURL) { file in
+                ActivitySheet(items: [file.url]).presentationDetents([.medium, .large])
             }
             .sheet(isPresented: $showRules) {
                 TOCRulePicker(vm: vm) { dismiss() }
@@ -1246,44 +1268,106 @@ struct TOCView: View {
         .scrollContentBackground(.hidden)
     }
 
+    /// 笔记：可按位置 / 时间排，按颜色、样式、想法、#标签筛选；按位置排时按章分组
+    private var shownHighlights: [Annotation] {
+        (NoteSort(rawValue: noteSortRaw) ?? .position).sorted(highlights.filter { noteFilter.matches($0) })
+    }
+
+    private var highlightGroups: [(chapter: Int, items: [Annotation])] {
+        var order: [Int] = []
+        var grouped: [Int: [Annotation]] = [:]
+        for item in shownHighlights {
+            if grouped[item.chapterIndex] == nil { order.append(item.chapterIndex) }
+            grouped[item.chapterIndex, default: []].append(item)
+        }
+        return order.map { (chapter: $0, items: grouped[$0] ?? []) }
+    }
+
+    private func chapterName(_ index: Int, fallback: String) -> String {
+        vm.chapters.indices.contains(index) ? vm.chapters[index].title : fallback
+    }
+
     private var highlightList: some View {
-        List {
+        let byPosition = (NoteSort(rawValue: noteSortRaw) ?? .position) == .position
+        return List {
             if highlights.isEmpty {
-                emptyRow("还没有高亮和笔记", detail: "长按正文选中一句，再选颜色或写笔记")
+                emptyRow("还没有划线和想法", detail: "长按正文选中一句，选一支笔（荧光笔、直线、波浪线、删除线）和颜色就划上了；点「想法」可以写批注。")
+            } else {
+                NoteFilterBar(filter: $noteFilter, sortRaw: $noteSortRaw, tags: noteTagList(highlights),
+                              count: noteFilter.isActive ? shownHighlights.count : nil)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                if shownHighlights.isEmpty {
+                    emptyRow("没有符合条件的笔记", detail: "换个筛选条件试试")
+                }
             }
-            ForEach(highlights) { item in
-                SelectableRow(id: item.id, isSelecting: isSelecting, selection: $selection) {
-                Button {
-                    vm.open(item)
-                    dismiss()
-                } label: {
-                    HStack(alignment: .top, spacing: 10) {
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(Color(uiColor: HighlightColors.color(item.colorIndex)))
-                            .frame(width: 4)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(item.text).font(.subheadline).lineLimit(3)
-                            if !item.note.isEmpty {
-                                Text(item.note).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
-                            }
-                            Text(item.chapterTitle).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+            if byPosition {
+                ForEach(highlightGroups, id: \.chapter) { group in
+                    Section {
+                        ForEach(group.items) { item in highlightRow(item, showsChapter: false) }
+                    } header: {
+                        HStack(spacing: 6) {
+                            Text(chapterName(group.chapter, fallback: group.items.first?.chapterTitle ?? ""))
+                                .font(.footnote.weight(.semibold))
+                                .lineLimit(1)
+                            Spacer()
+                            Text("\(group.items.count)").font(.caption.monospacedDigit())
                         }
+                        .foregroundStyle(.secondary)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                }
-                .listRowBackground(Color.clear)
-                .swipeActions {
-                    Button(role: .destructive) { vm.delete(item) } label: { Label("删除", systemImage: "trash") }
-                    Button { vm.noteEditing = item } label: { Label("笔记", systemImage: "square.and.pencil") }
-                        .tint(Color.accentColor)
-                }
+            } else {
+                ForEach(shownHighlights) { item in highlightRow(item, showsChapter: true) }
             }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .sheet(item: $excerpt) { item in ExcerptCardSheet(request: item) }
+        .sheet(item: $editingNote) { item in
+            NoteEditor(annotation: item, knownTags: vm.knownTags) { note, color, style in
+                vm.update(item, note: note, color: color, style: style)
+            }
+        }
+    }
+
+    private func highlightRow(_ item: Annotation, showsChapter: Bool) -> some View {
+        SelectableRow(id: item.id, isSelecting: isSelecting, selection: $selection) {
+            Button {
+                vm.open(item)
+                dismiss()
+            } label: {
+                NoteItemRow(annotation: item, showsChapter: showsChapter)
+            }
+            .buttonStyle(.plain)
+        }
+        .listRowBackground(Color.clear)
+        .swipeActions {
+            Button(role: .destructive) { vm.delete(item) } label: { Label("删除", systemImage: "trash") }
+            Button { editingNote = item } label: { Label("想法", systemImage: "square.and.pencil") }
+                .tint(Color.accentColor)
+        }
+        .contextMenu {
+            Button { editingNote = item } label: {
+                Label(item.hasNote ? "编辑想法、颜色和样式" : "写想法、改颜色和样式", systemImage: "square.and.pencil")
+            }
+            Button { UIPasteboard.general.string = item.text } label: { Label("复制原文", systemImage: "doc.on.doc") }
+            Button {
+                UIPasteboard.general.string = item.citation(bookTitle: vm.book.title, author: vm.book.author)
+            } label: { Label("复制（带出处）", systemImage: "quote.opening") }
+            Button {
+                excerpt = ExcerptCardRequest(text: String(item.text.prefix(600)), bookTitle: vm.book.title, author: vm.book.author,
+                                             chapter: item.chapterTitle, note: item.note, coverPath: vm.book.coverPath)
+            } label: { Label("书摘卡片", systemImage: "photo.artframe") }
+            Divider()
+            Button(role: .destructive) { vm.delete(item) } label: { Label("删除", systemImage: "trash") }
+        }
+    }
+
+    /// 导出这本书的划线、想法、书签
+    private func exportThisBook(_ format: NotesExporter.Format) {
+        let text = NotesExporter.export([(title: vm.book.title, author: vm.book.author, items: vm.annotations)], format: format)
+        if let url = NotesExporter.file(text, name: "《\(vm.book.title)》笔记", format: format) { exportURL = ExportedFile(url: url) }
     }
 
     private func emptyRow(_ title: String, detail: String) -> some View {
@@ -1304,6 +1388,8 @@ struct SelectionBar: View {
     @ObservedObject var vm: ReaderViewModel
     @State private var lookup: DictionaryLookup?
     @State private var excerpt: ExcerptCardRequest?
+    /// 新选区要用的笔（记住上次选的）
+    @State private var pendingStyle = HighlightStyle.last
 
     var body: some View {
         if let selection = vm.selection {
@@ -1312,21 +1398,20 @@ struct SelectionBar: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
-                HStack(spacing: 12) {
-                    ForEach(HighlightColors.all.indices, id: \.self) { index in
-                        Button {
-                            vm.highlightSelection(color: index)
-                        } label: {
-                            Circle()
-                                .fill(Color(uiColor: HighlightColors.color(index)))
-                                .frame(width: 26, height: 26)
-                        }
-                        .buttonStyle(.plain)
-                    }
+                // 划线：先选笔（荧光笔 / 直线 / 波浪线 / 删除线），再点颜色划上；点中已有划线时两样都能直接改
+                let existing = vm.selectionAnnotation
+                let shownStyle = existing?.style ?? pendingStyle
+                HighlightStylePicker(selected: shownStyle,
+                                     color: HighlightColors.color(existing?.colorIndex ?? HighlightStyle.lastColor)) { style in
+                    pendingStyle = style
+                    vm.setSelectionStyle(style)
+                }
+                HighlightColorPicker(selected: existing?.colorIndex) { index in
+                    vm.highlightSelection(color: index, style: existing == nil ? pendingStyle : nil)
                 }
                 // 操作按钮单独一行，按钮多了也不挤
                 HStack(spacing: 0) {
-                    barButton("笔记", icon: "square.and.pencil") { vm.noteForSelection() }
+                    barButton("想法", icon: "square.and.pencil") { vm.noteForSelection() }
                     barButton("复制", icon: "doc.on.doc") { vm.copySelection() }
                     barButton("查词", icon: "character.book.closed") {
                         let term = selection.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1336,7 +1421,9 @@ struct SelectionBar: View {
                         let text = selection.text.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !text.isEmpty else { return }
                         excerpt = ExcerptCardRequest(text: String(text.prefix(600)), bookTitle: vm.book.title,
-                                                     author: vm.book.author, chapter: vm.currentChapterTitle)
+                                                     author: vm.book.author,
+                                                     chapter: vm.chapters.indices.contains(selection.chapter) ? vm.chapters[selection.chapter].title : vm.currentChapterTitle,
+                                                     note: vm.selectionAnnotation?.note ?? "", coverPath: vm.book.coverPath)
                     }
                     barButton("净化", icon: "wand.and.stars") { vm.replaceSelection() }
                     if selection.annotationID != nil {
@@ -1367,49 +1454,6 @@ struct SelectionBar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-}
-
-// MARK: - 笔记编辑
-
-struct NoteEditor: View {
-    let annotation: Annotation
-    let onSave: (String) -> Void
-    @State private var text = ""
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(annotation.text)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(4)
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .glassPanel(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                TextEditor(text: $text)
-                    .scrollContentBackground(.hidden)
-                    .padding(8)
-                    .glassPanel(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            }
-            .padding(16)
-            .navigationTitle("笔记")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("取消") { dismiss() }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("保存") {
-                        onSave(text)
-                        dismiss()
-                    }
-                    .fontWeight(.semibold)
-                }
-            }
-            .onAppear { text = annotation.note }
-        }
     }
 }
 

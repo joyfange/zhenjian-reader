@@ -246,17 +246,21 @@ final class CoreTextPageView: UIView {
         context.scaleBy(x: 1, y: -1)
         let frame = makeFrame(framesetter)
         if vertical {
-            PageDecorationPainter.drawVerticalHighlights(highlights, in: frame, context: context)
+            PageDecorationPainter.drawVerticalHighlights(highlights.filter { $0.style != .strike }, in: frame, context: context)
             CTFrameDraw(frame, context)
+            // 删除线压在字上面
+            PageDecorationPainter.drawVerticalHighlights(highlights.filter { $0.style == .strike }, in: frame, context: context)
             drawImages(in: frame, context: context)
             return
         }
         drawImages(in: frame, context: context, anchoredOnly: true)
         PageDecorationPainter.drawBackgrounds(in: frame, pageRange: range, bounds: bounds, context: context)
-        PageDecorationPainter.drawHighlights(highlights, in: frame, context: context)
+        PageDecorationPainter.drawHighlights(highlights.filter { $0.style != .strike }, in: frame, context: context)
         drawTextEffects(in: frame, context: context, beforeText: true)
         CTFrameDraw(frame, context)
         drawTextEffects(in: frame, context: context, beforeText: false)
+        // 删除线压在字上面（荧光笔、直线、波浪线在字下面）
+        PageDecorationPainter.drawHighlights(highlights.filter { $0.style == .strike }, in: frame, context: context)
         drawImages(in: frame, context: context)
     }
 
@@ -612,20 +616,73 @@ enum PageDecorationPainter {
                 let overlap = NSIntersectionRange(lineRange, highlight.range)
                 guard overlap.length > 0,
                       let rect = VerticalText.rect(of: overlap, line: line, origin: origins[index]) else { continue }
-                context.setFillColor(highlight.color.cgColor)
-                context.addPath(UIBezierPath(roundedRect: rect, cornerRadius: 2).cgPath)
-                context.fillPath()
-                if highlight.underline {
-                    context.setStrokeColor(highlight.color.withAlphaComponent(1).cgColor)
-                    context.setLineWidth(1.2)
-                    context.setLineDash(phase: 0, lengths: [3, 2])
-                    context.move(to: CGPoint(x: rect.minX, y: rect.minY))
-                    context.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-                    context.strokePath()
-                    context.setLineDash(phase: 0, lengths: [])
+                let isEnd = NSMaxRange(overlap) == NSMaxRange(highlight.range)
+                switch highlight.style {
+                case .marker:
+                    context.setFillColor(highlight.color.cgColor)
+                    context.addPath(UIBezierPath(roundedRect: rect, cornerRadius: 2).cgPath)
+                    context.fillPath()
+                    if highlight.underline {
+                        context.setStrokeColor(highlight.color.withAlphaComponent(1).cgColor)
+                        context.setLineWidth(1.2)
+                        context.setLineDash(phase: 0, lengths: [3, 2])
+                        context.move(to: CGPoint(x: rect.minX, y: rect.minY))
+                        context.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+                        context.strokePath()
+                        context.setLineDash(phase: 0, lengths: [])
+                    }
+                case .underline, .wavy, .strike:
+                    // 竖排：线画在字的右侧（直线、波浪线）或正中（删除线），沿列从上到下
+                    let x = highlight.style == .strike ? rect.midX : rect.maxX + 1
+                    strokeLine(from: CGPoint(x: x, y: rect.maxY), to: CGPoint(x: x, y: rect.minY),
+                               wavy: highlight.style == .wavy, color: highlight.color, context: context)
+                    if highlight.underline, isEnd {
+                        noteDot(at: CGPoint(x: rect.maxX + 1, y: rect.minY - 3), color: highlight.color, context: context)
+                    }
                 }
             }
         }
+    }
+
+    /// 直线 / 波浪线：笔画两端圆头，粗细随字号略变；波浪线按 6pt 一个周期画正弦
+    static func strokeLine(from start: CGPoint, to end: CGPoint, wavy: Bool, color: UIColor, context: CGContext, width: CGFloat = 1.4) {
+        let dx = end.x - start.x, dy = end.y - start.y
+        let length = hypot(dx, dy)
+        guard length > 0.5 else { return }
+        context.saveGState()
+        context.setStrokeColor(color.cgColor)
+        context.setLineWidth(width)
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        context.setLineDash(phase: 0, lengths: [])
+        let path = CGMutablePath()
+        if wavy {
+            // 单位方向和法线
+            let ux = dx / length, uy = dy / length
+            let nx = -uy, ny = ux
+            let amplitude: CGFloat = 1.6, period: CGFloat = 6
+            let steps = max(Int(length / 1.5), 2)
+            for step in 0...steps {
+                let t = length * CGFloat(step) / CGFloat(steps)
+                let offset = amplitude * sin(t / period * 2 * .pi)
+                let point = CGPoint(x: start.x + ux * t + nx * offset, y: start.y + uy * t + ny * offset)
+                if step == 0 { path.move(to: point) } else { path.addLine(to: point) }
+            }
+        } else {
+            path.move(to: start)
+            path.addLine(to: end)
+        }
+        context.addPath(path)
+        context.strokePath()
+        context.restoreGState()
+    }
+
+    /// 有想法的直线 / 波浪线 / 删除线：在末尾画一个小圆点
+    static func noteDot(at center: CGPoint, color: UIColor, context: CGContext) {
+        context.saveGState()
+        context.setFillColor(color.withAlphaComponent(1).cgColor)
+        context.fillEllipse(in: CGRect(x: center.x - 2.2, y: center.y - 2.2, width: 4.4, height: 4.4))
+        context.restoreGState()
     }
 
     /// 高亮：每行里被选中的部分画一块底色，有笔记的再加虚线下划线
@@ -649,17 +706,37 @@ enum PageDecorationPainter {
                 let endX = CTLineGetOffsetForStringIndex(line, NSMaxRange(overlap), nil)
                 guard endX > startX else { continue }
                 let rect = CGRect(x: origin.x + startX, y: origin.y - descent - 1, width: endX - startX, height: ascent + descent + 2)
-                context.setFillColor(highlight.color.cgColor)
-                context.addPath(UIBezierPath(roundedRect: rect, cornerRadius: 2).cgPath)
-                context.fillPath()
-                if highlight.underline {
-                    context.setStrokeColor(highlight.color.withAlphaComponent(1).cgColor)
-                    context.setLineWidth(1.2)
-                    context.setLineDash(phase: 0, lengths: [3, 2])
-                    context.move(to: CGPoint(x: rect.minX, y: rect.minY))
-                    context.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
-                    context.strokePath()
-                    context.setLineDash(phase: 0, lengths: [])
+                let isEnd = NSMaxRange(overlap) == NSMaxRange(highlight.range)
+                switch highlight.style {
+                case .marker:
+                    context.setFillColor(highlight.color.cgColor)
+                    context.addPath(UIBezierPath(roundedRect: rect, cornerRadius: 2).cgPath)
+                    context.fillPath()
+                    if highlight.underline {
+                        context.setStrokeColor(highlight.color.withAlphaComponent(1).cgColor)
+                        context.setLineWidth(1.2)
+                        context.setLineDash(phase: 0, lengths: [3, 2])
+                        context.move(to: CGPoint(x: rect.minX, y: rect.minY))
+                        context.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+                        context.strokePath()
+                        context.setLineDash(phase: 0, lengths: [])
+                    }
+                case .underline, .wavy:
+                    // 线在基线下面一点（CoreText 坐标 y 向上），不压到下一行
+                    let y = origin.y - min(max(descent * 0.55, 1.5), 4)
+                    strokeLine(from: CGPoint(x: rect.minX, y: y), to: CGPoint(x: rect.maxX, y: y),
+                               wavy: highlight.style == .wavy, color: highlight.color, context: context)
+                    if highlight.underline, isEnd {
+                        noteDot(at: CGPoint(x: rect.maxX + 1, y: origin.y + ascent - 1), color: highlight.color, context: context)
+                    }
+                case .strike:
+                    // 中文字身的正中（汉字在 ascent 和 descent 之间居中）
+                    let y = origin.y + (ascent - descent) / 2
+                    strokeLine(from: CGPoint(x: rect.minX, y: y), to: CGPoint(x: rect.maxX, y: y),
+                               wavy: false, color: highlight.color, context: context, width: 1.3)
+                    if highlight.underline, isEnd {
+                        noteDot(at: CGPoint(x: rect.maxX + 1, y: origin.y + ascent - 1), color: highlight.color, context: context)
+                    }
                 }
             }
         }

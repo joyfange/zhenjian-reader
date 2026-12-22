@@ -11,20 +11,37 @@ final class TitlePreviewSession: ObservableObject {
 
     @Published var style: ChapterTitleStyle
     @Published var night: Bool
+    /// 示例标题：-1 当前章节 · -2 本书里挑的一章（chosenTitle）· 0… 内置示例
     @Published var sampleIndex = -1
+    @Published var chosenTitle: String?
+    /// 按住「对比」时预览显示打开编辑器时的样子
+    @Published var comparing = false
     let settings: ReaderSettings
     let systemDark: Bool
     let sampleTitle: String?
     let sampleBody: String?
+    /// 打开编辑器时的样式（对比用）
+    let original: ChapterTitleStyle
+    /// 当前书的章节名（预览可以换成本书任意一章）
+    let bookChapters: [String]
 
-    init(style: ChapterTitleStyle, settings: ReaderSettings, systemDark: Bool, sampleTitle: String?, sampleBody: String?) {
+    init(style: ChapterTitleStyle, settings: ReaderSettings, systemDark: Bool, sampleTitle: String?, sampleBody: String?,
+         bookChapters: [String] = []) {
         self.style = style
+        self.original = style
         self.settings = settings
         self.systemDark = systemDark
         self.sampleTitle = sampleTitle
         self.sampleBody = sampleBody
+        var seen = Set<String>()
+        self.bookChapters = bookChapters
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
         night = settings.effectivePalette(systemDark: systemDark).isDark
     }
+
+    /// 预览实际画的样式：按住对比时是打开时的样子
+    var shownStyle: ChapterTitleStyle { comparing ? original : style }
 
     var palette: ReaderPalette {
         settings.palette(for: night ? settings.nightTheme : settings.dayTheme)
@@ -44,6 +61,7 @@ final class TitlePreviewSession: ObservableObject {
     var tips: ReaderTipConfig? { settings.showHeader ? settings.tipConfig : nil }
 
     var previewTitle: String {
+        if sampleIndex == -2, let chosenTitle { return chosenTitle }
         if sampleIndex >= 0, sampleIndex < TitleSamples.titles.count { return TitleSamples.titles[sampleIndex].0 }
         let title = sampleTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return title.isEmpty ? TitleSamples.titles[0].0 : title
@@ -51,7 +69,7 @@ final class TitlePreviewSession: ObservableObject {
 
     var previewBody: String {
         let body = sampleBody?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return sampleIndex < 0 && !body.isEmpty ? body : TitleSamples.body
+        return sampleIndex == -1 && !body.isEmpty ? body : TitleSamples.body
     }
 
     /// 阅读页的页面几何（按当前窗口和阅读设置算，和阅读页一样）：编辑页算头图实际大小、取景框比例用
@@ -82,6 +100,7 @@ struct TitlePreviewDock: View {
     @AppStorage(TitlePreviewSize.key) private var sizeRaw = TitlePreviewSize.regular.rawValue
     /// 键盘弹出时暂时收起（不改记住的大小），输入框不会被挤到看不见
     @State private var keyboardShown = false
+    @State private var pickingChapter = false
 
     private var size: TitlePreviewSize {
         keyboardShown ? .collapsed : (TitlePreviewSize(rawValue: sizeRaw) ?? .regular)
@@ -97,7 +116,7 @@ struct TitlePreviewDock: View {
         VStack(spacing: 0) {
             header
             if size != .collapsed {
-                TitlePagePreview(style: session.style, layout: session.layout, title: session.previewTitle,
+                TitlePagePreview(style: session.shownStyle, layout: session.layout, title: session.previewTitle,
                                  body: session.previewBody, margin: session.margin, tips: session.tips,
                                  reader: session.readerGeometry)
                     .frame(height: previewHeight)
@@ -122,14 +141,26 @@ struct TitlePreviewDock: View {
         .animation(.easeOut(duration: 0.2), value: keyboardShown)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardShown = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardShown = false }
+        .sheet(isPresented: $pickingChapter) {
+            TitleChapterPickerSheet(chapters: session.bookChapters, current: session.sampleIndex == -2 ? session.chosenTitle : nil) { title in
+                session.chosenTitle = title
+                session.sampleIndex = -2
+            }
+        }
     }
 
     /// 示例标题：当前章节 + 几种典型写法
     private var sampleItems: [PopoverMenuItem] {
         let session = self.session
-        var items = [PopoverMenuItem(title: "当前章节", subtitle: session.sampleTitle, checked: session.sampleIndex < 0) {
+        var items = [PopoverMenuItem(title: "当前章节", subtitle: session.sampleTitle, checked: session.sampleIndex == -1) {
             session.sampleIndex = -1
         }]
+        if !session.bookChapters.isEmpty {
+            items.append(PopoverMenuItem(title: "本书的其他章节…", subtitle: session.sampleIndex == -2 ? session.chosenTitle : "从目录里挑一章看效果",
+                                         checked: session.sampleIndex == -2, afterDismiss: true) {
+                pickingChapter = true
+            })
+        }
         for index in TitleSamples.titles.indices {
             let sample = TitleSamples.titles[index]
             items.append(PopoverMenuItem(title: sample.1, subtitle: sample.0, checked: session.sampleIndex == index) {
@@ -151,7 +182,7 @@ struct TitlePreviewDock: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "eye").font(.footnote)
-                    Text("预览").font(.subheadline.weight(.semibold))
+                    Text(session.comparing ? "修改前" : "预览").font(.subheadline.weight(.semibold))
                     Image(systemName: "chevron.up")
                         .font(.caption.weight(.bold))
                         .rotationEffect(.degrees(size == .collapsed ? 0 : 180))
@@ -168,6 +199,20 @@ struct TitlePreviewDock: View {
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("示例标题")
+            }
+            if session.style != session.original {
+                // 按住看打开编辑器时的样子，松手回到现在的
+                Image(systemName: session.comparing ? "square.split.2x1.fill" : "square.split.2x1")
+                    .font(.subheadline)
+                    .foregroundStyle(.tint)
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+                    .onLongPressGesture(minimumDuration: 0.05, maximumDistance: 40, perform: {}, onPressingChanged: { pressing in
+                        session.comparing = pressing
+                        if pressing { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+                    })
+                    .accessibilityLabel("按住对比修改前")
+                    .accessibilityAddTraits(.isButton)
             }
             Button { session.night.toggle() } label: {
                 Image(systemName: session.night ? "moon.fill" : "sun.max").font(.subheadline)
@@ -223,7 +268,7 @@ struct ChapterTitleEditorPage: View {
     var applyBookID: String? = nil
 
     init(original: ChapterTitleStyle, isNew: Bool, settings: ReaderSettings, systemDark: Bool,
-         sampleTitle: String? = nil, sampleBody: String? = nil, applyBookID: String? = nil) {
+         sampleTitle: String? = nil, sampleBody: String? = nil, applyBookID: String? = nil, bookChapters: [String] = []) {
         self.original = original
         self.isNew = isNew
         self.settings = settings
@@ -232,7 +277,8 @@ struct ChapterTitleEditorPage: View {
         self.sampleBody = sampleBody
         self.applyBookID = applyBookID
         _session = StateObject(wrappedValue: TitlePreviewSession(style: original, settings: settings, systemDark: systemDark,
-                                                                 sampleTitle: sampleTitle, sampleBody: sampleBody))
+                                                                 sampleTitle: sampleTitle, sampleBody: sampleBody,
+                                                                 bookChapters: bookChapters))
     }
 
     enum Tab: String, CaseIterable, Identifiable {
@@ -486,6 +532,52 @@ struct ChapterTitleEditorPage: View {
     }
 }
 
+// MARK: - 预览：从本书目录里挑一章
+
+struct TitleChapterPickerSheet: View {
+    let chapters: [String]
+    let current: String?
+    let onPick: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+
+    private var shown: [String] {
+        let words = query.lowercased().split(whereSeparator: { $0 == " " || $0 == "\u{3000}" }).map(String.init)
+        guard !words.isEmpty else { return chapters }
+        return chapters.filter { title in words.allSatisfy { title.lowercased().contains($0) } }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List(shown, id: \.self) { title in
+                Button {
+                    onPick(title)
+                    dismiss()
+                } label: {
+                    HStack {
+                        Text(title).foregroundStyle(.primary).lineLimit(2)
+                        Spacer()
+                        if title == current { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .listStyle(.plain)
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索章节名")
+            .navigationTitle("用哪一章预览")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { Button("完成") { dismiss() } }
+            }
+            .overlay {
+                if shown.isEmpty { ContentUnavailableView.search(text: query) }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
 // MARK: - 通用控件
 
 /// 菜单式选择。
@@ -524,6 +616,8 @@ struct TitleSlider: View {
     let title: String
     @Binding var value: Double
     let range: ClosedRange<Double>
+    /// 默认值（双击名称恢复）。和各分区「恢复默认」一样取模型的默认值
+    var reset: Double? = nil
     var step: Double = 1
     var digits = 0
     var unit: String? = nil
@@ -536,7 +630,8 @@ struct TitleSlider: View {
                     onEditingChanged: { editing in
                         guard callout != nil else { return }
                         withAnimation(.easeOut(duration: 0.15)) { dragging = editing }
-                    })
+                    },
+                    defaultValue: reset)
         .overlay(alignment: .top) {
             if dragging, let callout {
                 callout()
@@ -665,7 +760,7 @@ struct TitleColorEditor: View {
                     }
                 }
                 TitleSlider(title: "不透明度", value: Binding(get: { color.opacity * 100 }, set: { color.opacity = $0 / 100 }),
-                            range: 0...100, step: 1, unit: "%")
+                            range: 0...100, reset: 100, step: 1, unit: "%")
             }
         }
         .onAppear { hex = color.color.hexString }
@@ -795,7 +890,7 @@ struct TitleFillEditor: View {
             TitleColorRow(title: "结束色", color: $fill.color2, theme: theme, role: role)
         }
         if fill.kind == .linear {
-            TitleSlider(title: "渐变角度", value: $fill.angle, range: 0...360, step: 15, unit: "°")
+            TitleSlider(title: "渐变角度", value: $fill.angle, range: 0...360, reset: TitleFill().angle, step: 15, unit: "°")
         }
     }
 }
@@ -1038,7 +1133,7 @@ struct TitleImageEditor: View {
             if !image.sources.isEmpty {
                 TitleFramingEditor(image: $image, frameAspect: frameAspect)
             }
-            TitleSlider(title: "放大", value: $image.zoom, range: 1...3, step: 0.05, digits: 2, unit: "×",
+            TitleSlider(title: "放大", value: $image.zoom, range: 1...3, reset: TitleImage().zoom, step: 0.05, digits: 2, unit: "×",
                         callout: cropCallout)
         }
         if image.fit == .fit || image.fit == .original {
@@ -1046,21 +1141,21 @@ struct TitleImageEditor: View {
         }
         if image.fit == .nineSlice || image.fit == .nineSliceTile {
             NineSliceGuide(image: $image)
-            TitleSlider(title: "上边", value: percent($image.sliceTop), range: 0...49, step: 1, unit: "%", callout: sliceCallout(.top))
-            TitleSlider(title: "下边", value: percent($image.sliceBottom), range: 0...49, step: 1, unit: "%", callout: sliceCallout(.bottom))
-            TitleSlider(title: "左边", value: percent($image.sliceLeft), range: 0...49, step: 1, unit: "%", callout: sliceCallout(.left))
-            TitleSlider(title: "右边", value: percent($image.sliceRight), range: 0...49, step: 1, unit: "%", callout: sliceCallout(.right))
+            TitleSlider(title: "上边", value: percent($image.sliceTop), range: 0...49, reset: TitleImage().sliceTop * 100, step: 1, unit: "%", callout: sliceCallout(.top))
+            TitleSlider(title: "下边", value: percent($image.sliceBottom), range: 0...49, reset: TitleImage().sliceBottom * 100, step: 1, unit: "%", callout: sliceCallout(.bottom))
+            TitleSlider(title: "左边", value: percent($image.sliceLeft), range: 0...49, reset: TitleImage().sliceLeft * 100, step: 1, unit: "%", callout: sliceCallout(.left))
+            TitleSlider(title: "右边", value: percent($image.sliceRight), range: 0...49, reset: TitleImage().sliceRight * 100, step: 1, unit: "%", callout: sliceCallout(.right))
         }
         if image.fit == .nineSlice || image.fit == .nineSliceTile || image.fit == .tile || image.fit == .original {
-            TitleSlider(title: "缩放", value: $image.scale, range: 0.1...4, step: 0.05, digits: 2, unit: "×",
+            TitleSlider(title: "缩放", value: $image.scale, range: 0.1...4, reset: TitleImage().scale, step: 0.05, digits: 2, unit: "×",
                         callout: image.fit == .nineSlice || image.fit == .nineSliceTile ? sliceCallout(nil) : nil)
         }
-        TitleSlider(title: "不透明度", value: percent($image.opacity), range: 0...100, step: 1, unit: "%")
-        TitleSlider(title: "模糊", value: $image.blur, range: 0...30, step: 0.5, digits: 1, unit: "pt")
-        TitleSlider(title: "亮度", value: percent($image.brightness), range: 30...150, step: 1, unit: "%")
+        TitleSlider(title: "不透明度", value: percent($image.opacity), range: 0...100, reset: TitleImage().opacity * 100, step: 1, unit: "%")
+        TitleSlider(title: "模糊", value: $image.blur, range: 0...30, reset: TitleImage().blur, step: 0.5, digits: 1, unit: "pt")
+        TitleSlider(title: "亮度", value: percent($image.brightness), range: 30...150, reset: TitleImage().brightness * 100, step: 1, unit: "%")
         TitleColorRow(title: "着色", color: $image.tint, theme: theme, role: .fill)
-        TitleSlider(title: "着色强度", value: percent($image.tintStrength), range: 0...100, step: 1, unit: "%")
-        TitleSlider(title: "夜间压暗", value: percent($image.nightDim), range: 0...80, step: 1, unit: "%")
+        TitleSlider(title: "着色强度", value: percent($image.tintStrength), range: 0...100, reset: TitleImage().tintStrength * 100, step: 1, unit: "%")
+        TitleSlider(title: "夜间压暗", value: percent($image.nightDim), range: 0...80, reset: TitleImage().nightDim * 100, step: 1, unit: "%")
     }
 
     static func fitNote(_ fit: TitleImage.Fit) -> String {
@@ -1397,6 +1492,8 @@ struct TitleTextStyleEditor: View {
     let title: String
     @Binding var style: TitleTextStyle
     let theme: TitleThemeColors
+    /// 这一段文字的默认样式（双击滑块名称恢复用）：章名、序号、卷名、副标题各不相同
+    var defaults = TitleTextStyle()
 
     var body: some View {
         SettingsCard(title: "\(title) · 字体") {
@@ -1408,16 +1505,16 @@ struct TitleTextStyleEditor: View {
                 style.relativeSize = relative
             }))
             if style.relativeSize {
-                TitleSlider(title: "字号", value: $style.size, range: 0.4...4, step: 0.05, digits: 2, unit: "×")
+                TitleSlider(title: "字号", value: $style.size, range: 0.4...4, reset: defaults.relativeSize ? defaults.size : max(defaults.size / 19, 0.4), step: 0.05, digits: 2, unit: "×")
             } else {
-                TitleSlider(title: "字号", value: $style.size, range: 8...80, step: 1, unit: "pt")
+                TitleSlider(title: "字号", value: $style.size, range: 8...80, reset: defaults.relativeSize ? (defaults.size * 19).rounded() : defaults.size, step: 1, unit: "pt")
             }
             TitleSlider(title: "字重", value: Binding(get: { Double(style.weight) }, set: { style.weight = Int($0) }),
-                        range: 100...900, step: 100)
+                        range: 100...900, reset: Double(defaults.weight), step: 100)
             Toggle("斜体", isOn: $style.italic)
             Toggle("英文大写", isOn: $style.uppercase)
-            TitleSlider(title: "字距", value: $style.letterSpacing, range: -0.1...1, step: 0.01, digits: 2, unit: "em")
-            TitleSlider(title: "行高", value: $style.lineHeight, range: 0.7...2.5, step: 0.05, digits: 2, unit: "×")
+            TitleSlider(title: "字距", value: $style.letterSpacing, range: -0.1...1, reset: defaults.letterSpacing, step: 0.01, digits: 2, unit: "em")
+            TitleSlider(title: "行高", value: $style.lineHeight, range: 0.7...2.5, reset: defaults.lineHeight, step: 0.05, digits: 2, unit: "×")
             TitleMenuPicker(title: "段落缩进", selection: Binding(get: { Int(style.indent.rounded()) }, set: { style.indent = Double($0) }),
                             options: [(0, "无"), (1, "一字"), (2, "两字"), (3, "三字"), (4, "四字")])
             if style.indent > 0.01 {
@@ -1426,7 +1523,7 @@ struct TitleTextStyleEditor: View {
         }
         SettingsCard(title: "\(title) · 颜色") {
             TitleFillEditor(title: "填充", fill: $style.fill, theme: theme)
-            TitleSlider(title: "描边", value: $style.stroke.width, range: 0...4, step: 0.1, digits: 1, unit: "pt")
+            TitleSlider(title: "描边", value: $style.stroke.width, range: 0...4, reset: defaults.stroke.width, step: 0.1, digits: 1, unit: "pt")
             if style.stroke.width > 0.01 {
                 TitleColorRow(title: "描边颜色", color: $style.stroke.color, theme: theme)
             }
@@ -1435,9 +1532,9 @@ struct TitleTextStyleEditor: View {
             Toggle("文字阴影", isOn: $style.shadow.enabled)
             if style.shadow.enabled {
                 TitleColorRow(title: "阴影颜色", color: $style.shadow.color, theme: theme)
-                TitleSlider(title: "横向", value: $style.shadow.x, range: -10...10, step: 0.5, digits: 1, unit: "pt")
-                TitleSlider(title: "纵向", value: $style.shadow.y, range: -10...10, step: 0.5, digits: 1, unit: "pt")
-                TitleSlider(title: "模糊", value: $style.shadow.blur, range: 0...20, step: 0.5, digits: 1, unit: "pt")
+                TitleSlider(title: "横向", value: $style.shadow.x, range: -10...10, reset: defaults.shadow.x, step: 0.5, digits: 1, unit: "pt")
+                TitleSlider(title: "纵向", value: $style.shadow.y, range: -10...10, reset: defaults.shadow.y, step: 0.5, digits: 1, unit: "pt")
+                TitleSlider(title: "模糊", value: $style.shadow.blur, range: 0...20, reset: defaults.shadow.blur, step: 0.5, digits: 1, unit: "pt")
                 Text("横纵都为 0、模糊调大就是发光效果").font(.caption).foregroundStyle(.secondary).cardFootnote()
             }
         }
@@ -1445,13 +1542,13 @@ struct TitleTextStyleEditor: View {
             TitleMenuPicker(title: "标记", selection: $style.marker.kind, options: TitleMarker.Kind.allCases.map { ($0, $0.name) })
             if style.marker.kind != .none {
                 TitleColorRow(title: "标记颜色", color: $style.marker.color, theme: theme, role: .fill)
-                TitleSlider(title: "左右留白", value: $style.marker.paddingX, range: 0...30, step: 1, unit: "pt")
-                TitleSlider(title: "上下留白", value: $style.marker.paddingY, range: -4...20, step: 1, unit: "pt")
+                TitleSlider(title: "左右留白", value: $style.marker.paddingX, range: 0...30, reset: defaults.marker.paddingX, step: 1, unit: "pt")
+                TitleSlider(title: "上下留白", value: $style.marker.paddingY, range: -4...20, reset: defaults.marker.paddingY, step: 1, unit: "pt")
                 if style.marker.kind == .box || style.marker.kind == .highlight {
-                    TitleSlider(title: "圆角", value: $style.marker.radius, range: 0...20, step: 1, unit: "pt")
+                    TitleSlider(title: "圆角", value: $style.marker.radius, range: 0...20, reset: defaults.marker.radius, step: 1, unit: "pt")
                 }
                 if [.underline, .doubleUnderline, .wavy].contains(style.marker.kind) {
-                    TitleSlider(title: "线粗", value: $style.marker.thickness, range: 0.5...6, step: 0.5, digits: 1, unit: "pt")
+                    TitleSlider(title: "线粗", value: $style.marker.thickness, range: 0.5...6, reset: defaults.marker.thickness, step: 0.5, digits: 1, unit: "pt")
                 }
             }
         }
@@ -1507,7 +1604,7 @@ struct TitleStructureTab: View {
                     TextField("分隔", text: $style.layout.separator).multilineTextAlignment(.trailing)
                 }
             }
-            TitleSlider(title: "行间距", value: $style.layout.gap, range: 0...40, step: 1, unit: "pt")
+            TitleSlider(title: "行间距", value: $style.layout.gap, range: 0...40, reset: TitleLayout().gap, step: 1, unit: "pt")
         }
         SettingsCard(title: "章节序号") {
             TitleMenuPicker(title: "数字写法", selection: $style.numbering.numeral, options: TitleNumeral.allCases.map { ($0, $0.name) })
@@ -1532,7 +1629,7 @@ struct TitleStructureTab: View {
                     .font(.caption).foregroundStyle(.secondary).cardFootnote()
                 if style.numbering.numeral == .arabic {
                     TitleSlider(title: "补零到几位", value: Binding(get: { Double(style.numbering.padDigits) }, set: { style.numbering.padDigits = Int($0) }),
-                                range: 0...4, step: 1)
+                                range: 0...4, reset: Double(TitleNumbering().padDigits), step: 1)
                 }
             }
             Toggle("序章、楔子、番外当作序号显示", isOn: $style.numbering.specialAsNumber)
@@ -1592,9 +1689,9 @@ struct TitleTextTab: View {
             Label(note, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 6)
         }
         switch target {
-        case 1: TitleTextStyleEditor(title: "序号", style: $style.numberText, theme: theme)
-        case 2: TitleTextStyleEditor(title: "卷名", style: $style.volume.text, theme: theme)
-        case 3: TitleTextStyleEditor(title: "副标题", style: $style.subtitleText, theme: theme)
+        case 1: TitleTextStyleEditor(title: "序号", style: $style.numberText, theme: theme, defaults: ChapterTitleStyle().numberText)
+        case 2: TitleTextStyleEditor(title: "卷名", style: $style.volume.text, theme: theme, defaults: TitleVolume().text)
+        case 3: TitleTextStyleEditor(title: "副标题", style: $style.subtitleText, theme: theme, defaults: ChapterTitleStyle().subtitleText)
         default: TitleTextStyleEditor(title: "章名", style: $style.nameText, theme: theme)
         }
         TitleSectionResetButton(title: "恢复这段文字的默认样式") {
@@ -1642,9 +1739,9 @@ struct TitleBoxTab: View {
                 TitleMenuPicker(title: "宽度", selection: $style.box.width, options: TitleBox.Width.allCases.map { ($0, $0.name) })
                 if style.box.width == .percent {
                     TitleSlider(title: "宽度比例", value: Binding(get: { style.box.widthPercent * 100 }, set: { style.box.widthPercent = $0 / 100 }),
-                                range: 20...100, step: 1, unit: "%")
+                                range: 20...100, reset: TitleBox().widthPercent * 100, step: 1, unit: "%")
                 }
-                TitleSlider(title: "圆角", value: $style.box.radius, range: 0...40, step: 1, unit: "pt")
+                TitleSlider(title: "圆角", value: $style.box.radius, range: 0...40, reset: TitleBox().radius, step: 1, unit: "pt")
                 Toggle("左侧圆形头像（取头图主体）", isOn: $style.box.avatar)
                 if style.box.avatar, !style.header.image.enabled || style.header.image.sources.isEmpty,
                    !style.box.texture.enabled || style.box.texture.sources.isEmpty {
@@ -1658,16 +1755,16 @@ struct TitleBoxTab: View {
                 TitleFillEditor(title: "填充", fill: $style.box.fill, theme: theme, role: .fill)
             }
             SettingsCard(title: "内边距") {
-                TitleSlider(title: "上", value: $style.box.paddingTop, range: 0...80, step: 1, unit: "pt")
-                TitleSlider(title: "下", value: $style.box.paddingBottom, range: 0...80, step: 1, unit: "pt")
-                TitleSlider(title: "左", value: $style.box.paddingLeft, range: 0...80, step: 1, unit: "pt")
-                TitleSlider(title: "右", value: $style.box.paddingRight, range: 0...80, step: 1, unit: "pt")
+                TitleSlider(title: "上", value: $style.box.paddingTop, range: 0...80, reset: TitleBox().paddingTop, step: 1, unit: "pt")
+                TitleSlider(title: "下", value: $style.box.paddingBottom, range: 0...80, reset: TitleBox().paddingBottom, step: 1, unit: "pt")
+                TitleSlider(title: "左", value: $style.box.paddingLeft, range: 0...80, reset: TitleBox().paddingLeft, step: 1, unit: "pt")
+                TitleSlider(title: "右", value: $style.box.paddingRight, range: 0...80, reset: TitleBox().paddingRight, step: 1, unit: "pt")
             }
             SettingsCard(title: "外边距") {
-                TitleSlider(title: "上", value: $style.box.marginTop, range: 0...120, step: 1, unit: "pt")
-                TitleSlider(title: "下", value: $style.box.marginBottom, range: 0...120, step: 1, unit: "pt")
-                TitleSlider(title: "左", value: $style.box.marginLeft, range: 0...80, step: 1, unit: "pt")
-                TitleSlider(title: "右", value: $style.box.marginRight, range: 0...80, step: 1, unit: "pt")
+                TitleSlider(title: "上", value: $style.box.marginTop, range: 0...120, reset: TitleBox().marginTop, step: 1, unit: "pt")
+                TitleSlider(title: "下", value: $style.box.marginBottom, range: 0...120, reset: TitleBox().marginBottom, step: 1, unit: "pt")
+                TitleSlider(title: "左", value: $style.box.marginLeft, range: 0...80, reset: TitleBox().marginLeft, step: 1, unit: "pt")
+                TitleSlider(title: "右", value: $style.box.marginRight, range: 0...80, reset: TitleBox().marginRight, step: 1, unit: "pt")
                 Text("卡片和标题区四周的距离；内边距是卡片边框到文字的距离").font(.caption).foregroundStyle(.secondary).cardFootnote()
             }
             SettingsCard(title: "边框") {
@@ -1675,11 +1772,11 @@ struct TitleBoxTab: View {
                                                        set: { value in
                                                            style.box.borderTop = value; style.box.borderRight = value
                                                            style.box.borderBottom = value; style.box.borderLeft = value
-                                                       }), range: 0...8, step: 0.5, digits: 1, unit: "pt")
-                TitleSlider(title: "上边", value: $style.box.borderTop, range: 0...12, step: 0.5, digits: 1, unit: "pt")
-                TitleSlider(title: "右边", value: $style.box.borderRight, range: 0...12, step: 0.5, digits: 1, unit: "pt")
-                TitleSlider(title: "下边", value: $style.box.borderBottom, range: 0...12, step: 0.5, digits: 1, unit: "pt")
-                TitleSlider(title: "左边", value: $style.box.borderLeft, range: 0...12, step: 0.5, digits: 1, unit: "pt")
+                                                       }), range: 0...8, reset: 0, step: 0.5, digits: 1, unit: "pt")
+                TitleSlider(title: "上边", value: $style.box.borderTop, range: 0...12, reset: TitleBox().borderTop, step: 0.5, digits: 1, unit: "pt")
+                TitleSlider(title: "右边", value: $style.box.borderRight, range: 0...12, reset: TitleBox().borderRight, step: 0.5, digits: 1, unit: "pt")
+                TitleSlider(title: "下边", value: $style.box.borderBottom, range: 0...12, reset: TitleBox().borderBottom, step: 0.5, digits: 1, unit: "pt")
+                TitleSlider(title: "左边", value: $style.box.borderLeft, range: 0...12, reset: TitleBox().borderLeft, step: 0.5, digits: 1, unit: "pt")
                 TitleMenuPicker(title: "线型", selection: $style.box.borderStyle, options: TitleBox.BorderStyle.allCases.map { ($0, $0.name) })
                 TitleColorRow(title: "边框颜色", color: $style.box.borderColor, theme: theme)
             }
@@ -1687,9 +1784,9 @@ struct TitleBoxTab: View {
                 Toggle("阴影", isOn: $style.box.shadow.enabled)
                 if style.box.shadow.enabled {
                     TitleColorRow(title: "阴影颜色", color: $style.box.shadow.color, theme: theme)
-                    TitleSlider(title: "横向", value: $style.box.shadow.x, range: -12...12, step: 0.5, digits: 1, unit: "pt")
-                    TitleSlider(title: "纵向", value: $style.box.shadow.y, range: -12...12, step: 0.5, digits: 1, unit: "pt")
-                    TitleSlider(title: "模糊", value: $style.box.shadow.blur, range: 0...30, step: 0.5, digits: 1, unit: "pt")
+                    TitleSlider(title: "横向", value: $style.box.shadow.x, range: -12...12, reset: TitleShadow().x, step: 0.5, digits: 1, unit: "pt")
+                    TitleSlider(title: "纵向", value: $style.box.shadow.y, range: -12...12, reset: TitleShadow().y, step: 0.5, digits: 1, unit: "pt")
+                    TitleSlider(title: "模糊", value: $style.box.shadow.blur, range: 0...30, reset: TitleShadow().blur, step: 0.5, digits: 1, unit: "pt")
                     Text("模糊为 0 就是硬朗的错位投影").font(.caption).foregroundStyle(.secondary).cardFootnote()
                 }
             }
@@ -1727,16 +1824,16 @@ struct TitleDecorTab: View {
                     }
                 }
                 TitleSlider(title: "长度", value: Binding(get: { style.ornament.width * 100 }, set: { style.ornament.width = $0 / 100 }),
-                            range: 5...100, step: 1, unit: "%")
+                            range: 5...100, reset: TitleOrnament().width * 100, step: 1, unit: "%")
                 // 只显示当前花饰真正用到的参数：线条类不用「符号大小」，纯符号类不用「线粗」
                 if ![.stars, .custom].contains(style.ornament.kind) {
-                    TitleSlider(title: "线粗", value: $style.ornament.thickness, range: 0.3...6, step: 0.1, digits: 1, unit: "pt")
+                    TitleSlider(title: "线粗", value: $style.ornament.thickness, range: 0.3...6, reset: TitleOrnament().thickness, step: 0.1, digits: 1, unit: "pt")
                 }
                 if ![.line, .doubleLine, .dashed, .dotted].contains(style.ornament.kind) {
                     TitleSlider(title: style.ornament.kind == .dots ? "点间距" : "符号大小", value: $style.ornament.size,
-                                range: 6...40, step: 1, unit: "pt")
+                                range: 6...40, reset: TitleOrnament().size, step: 1, unit: "pt")
                 }
-                TitleSlider(title: "与文字距离", value: $style.ornament.spacing, range: 0...40, step: 1, unit: "pt")
+                TitleSlider(title: "与文字距离", value: $style.ornament.spacing, range: 0...40, reset: TitleOrnament().spacing, step: 1, unit: "pt")
                 TitleColorRow(title: "颜色", color: $style.ornament.color, theme: theme)
             }
         }
@@ -1744,13 +1841,13 @@ struct TitleDecorTab: View {
             TitleMenuPicker(title: "样式", selection: $style.corners.kind, options: TitleCorners.Kind.allCases.map { ($0, $0.name) })
             if style.corners.kind != .none {
                 if style.corners.kind != .dots {
-                    TitleSlider(title: "大小", value: $style.corners.size, range: 4...40, step: 1, unit: "pt")
+                    TitleSlider(title: "大小", value: $style.corners.size, range: 4...40, reset: TitleCorners().size, step: 1, unit: "pt")
                 }
                 if style.corners.kind != .floral {
                     TitleSlider(title: style.corners.kind == .dots ? "圆点大小" : "线粗", value: $style.corners.thickness,
-                                range: 0.3...5, step: 0.1, digits: 1, unit: "pt")
+                                range: 0.3...5, reset: TitleCorners().thickness, step: 0.1, digits: 1, unit: "pt")
                 }
-                TitleSlider(title: "内缩", value: $style.corners.inset, range: -6...30, step: 1, unit: "pt")
+                TitleSlider(title: "内缩", value: $style.corners.inset, range: -6...30, reset: TitleCorners().inset, step: 1, unit: "pt")
                 TitleColorRow(title: "颜色", color: $style.corners.color, theme: theme)
                 Text("有卡片时画在卡片四角，没有卡片时画在文字四周").font(.caption).foregroundStyle(.secondary).cardFootnote()
             }
@@ -1766,11 +1863,11 @@ struct TitleDecorTab: View {
                     }
                 }
                 TitleFontRow(title: "字体", font: $style.watermark.font)
-                TitleSlider(title: "大小", value: $style.watermark.size, range: 1...12, step: 0.1, digits: 1, unit: "×")
+                TitleSlider(title: "大小", value: $style.watermark.size, range: 1...12, reset: TitleWatermark().size, step: 0.1, digits: 1, unit: "×")
                 TitleColorRow(title: "颜色", color: $style.watermark.color, theme: theme)
                 GlassSegmented(options: TitleAlign.allCases.map { (value: $0, title: $0.name) }, selection: $style.watermark.align)
-                TitleSlider(title: "横向偏移", value: $style.watermark.offsetX, range: -120...120, step: 1, unit: "pt")
-                TitleSlider(title: "纵向偏移", value: $style.watermark.offsetY, range: -80...80, step: 1, unit: "pt")
+                TitleSlider(title: "横向偏移", value: $style.watermark.offsetX, range: -120...120, reset: TitleWatermark().offsetX, step: 1, unit: "pt")
+                TitleSlider(title: "纵向偏移", value: $style.watermark.offsetY, range: -80...80, reset: TitleWatermark().offsetY, step: 1, unit: "pt")
                 Toggle("斜体", isOn: $style.watermark.italic)
             }
         }
@@ -1792,6 +1889,8 @@ struct TitleHeaderTab: View {
     @State private var section = 0
     /// 点比例时顺手放宽了「最高占页面」：提示一下
     @State private var raisedNote: String? = nil
+    /// 「比例与大小」的 (i) 说明
+    @State private var showsSizeHelp = false
 
     private var metrics: TitleHeaderMetrics { metricsFor(style.header) }
 
@@ -1838,7 +1937,7 @@ struct TitleHeaderTab: View {
                 GlassSegmented(options: TitleHeaderMask.Edge.allCases.map { (value: $0, title: $0.name) }, selection: $style.header.mask.edge)
                 if style.header.mask.shape != .custom {
                     TitleSlider(title: "深度", value: Binding(get: { style.header.mask.depth * 100 }, set: { style.header.mask.depth = $0 / 100 }),
-                                range: 3...70, step: 1, unit: "%")
+                                range: 3...70, reset: TitleHeaderMask().depth * 100, step: 1, unit: "%")
                     if ![.soft].contains(style.header.mask.shape) {
                         Button {
                             style.header.mask.seed = (style.header.mask.seed % 9973) + 1
@@ -1856,7 +1955,7 @@ struct TitleHeaderTab: View {
             TitleMenuPicker(title: "边缘渐隐", selection: $style.header.fade, options: TitleHeader.Fade.allCases.map { ($0, $0.name) })
             if style.header.fade != .none {
                 TitleSlider(title: "渐隐范围", value: Binding(get: { style.header.fadeSize * 100 }, set: { style.header.fadeSize = $0 / 100 }),
-                            range: 5...90, step: 1, unit: "%")
+                            range: 5...90, reset: TitleHeader().fadeSize * 100, step: 1, unit: "%")
             }
         }
         SettingsCard(title: "叠色") {
@@ -1923,19 +2022,38 @@ struct TitleHeaderTab: View {
         style.header = header
     }
 
-    /// 实际大小：比例被「最高占页面」压扁时说清楚，并给一键放宽
+    /// 实际大小：一行读数「实际 宽 × 高（比例）」+ 一行说明上限有没有起作用；被上限截矮时才变橙色并给一键放宽。
+    /// 原理放在 (i) 里，不常驻占地方
     @ViewBuilder
     private var sizeStatus: some View {
         let m = metrics
         let w = Int(m.size.width.rounded()), h = Int(m.size.height.rounded())
-        if m.capped {
-            VStack(alignment: .leading, spacing: 6) {
-                Label {
-                    Text("「最高占页面」把高度限制在 \(h) pt：实际比例 \(ratio(m.effectiveAspect))，不是选的 \(ratio(style.header.aspect))，图会被裁得更扁。")
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        let cap = Int(m.capHeight.rounded())
+        let percent = Int((style.header.maxHeight * 100).rounded())
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Text("实际").foregroundStyle(.secondary)
+                Text("宽 \(w) × 高 \(h) pt（\(ratio(m.effectiveAspect))）")
+                    .monospacedDigit()
+                    .fontWeight(.medium)
+                    .foregroundStyle(m.capped ? Color.orange : Color.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 4)
+                Button { showsSizeHelp = true } label: {
+                    Image(systemName: "info.circle").font(.subheadline)
                 }
-                .font(.caption)
+                .buttonStyle(.borderless)
+                .accessibilityLabel("比例与大小怎么算")
+                .popover(isPresented: $showsSizeHelp, arrowEdge: .bottom) {
+                    sizeHelp.presentationCompactAdaptation(.popover)
+                }
+            }
+            .font(.caption)
+            if m.capped {
+                Text("按 \(ratio(style.header.aspect)) 应高 \(Int(m.wantedHeight.rounded())) pt，超过上限 \(cap) pt（页面高的 \(percent)%），被截矮了，图上下会多裁掉一些。")
+                    .font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
                 let needed = (m.neededMaxHeight * 100).rounded(.up)
                 if needed <= 80 {
                     Button("放宽到 \(Int(needed))%，保持 \(ratio(style.header.aspect))") {
@@ -1945,25 +2063,40 @@ struct TitleHeaderTab: View {
                     .font(.caption.weight(.semibold))
                     .buttonStyle(.borderless)
                 } else {
-                    Text("这个比例在本机需要占页面 \(Int(needed))%，超过上限 80%；可以选更宽的比例。")
+                    Text("这个比例在本机要占页面 \(Int(needed))%，超过最大 80%；换个更宽的比例就不会被截。")
                         .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+            } else {
+                Text("上限 \(cap) pt（页面高的 \(percent)%）没碰到，比例保持不变。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            .cardFootnote()
-        } else {
-            Text(sizeText(m, w: w, h: h)).font(.caption).foregroundStyle(.secondary).cardFootnote()
+            if m.topExtra > 0.5 {
+                Text("顶到屏幕顶边后，连同上方一共露出 宽 \(w) × 高 \(Int(m.visibleSize.height.rounded())) pt（\(ratio(m.visibleAspect))），取景按这个算。")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
+        .cardFootnote()
         if let raisedNote {
             Text(raisedNote).font(.caption).foregroundStyle(.secondary).cardFootnote()
         }
     }
 
-    private func sizeText(_ m: TitleHeaderMetrics, w: Int, h: Int) -> String {
-        var text = "在本机阅读页上：\(w)×\(h) pt（\(ratio(m.effectiveAspect))）。高度 = 宽度 ÷ 宽高比，不超过「最高占页面」。"
-        if m.topExtra > 0.5 {
-            text += "顶到屏幕顶边后，连同上方共露出 \(w)×\(Int(m.visibleSize.height.rounded())) pt（\(ratio(m.visibleAspect))），取景按这个算。"
+    /// (i) 里的说明
+    private var sizeHelp: some View {
+        let m = metrics
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("头图大小怎么算").font(.subheadline.weight(.semibold))
+            Text("宽：跟着屏幕（铺满）或「宽度」走，本机是 \(Int(m.size.width.rounded())) pt。")
+            Text("高：宽 ÷ 宽高比，\(Int(m.size.width.rounded())) ÷ \(ratio(style.header.aspect)) ≈ \(Int(m.wantedHeight.rounded())) pt。")
+            Text("「最高占页面」是高度的上限：头图最多占页面（正文区）高度的这个百分比，本机 \(Int(m.pageHeight.rounded())) pt × \(Int((style.header.maxHeight * 100).rounded()))% = \(Int(m.capHeight.rounded())) pt。")
+            Text("算出来的高度没超过上限，上限就不起作用；超过了，高度按上限截，图比选的比例更扁（上下多裁掉一些）。想保持比例：调高上限，或选更宽的比例。")
         }
-        return text
+        .font(.footnote)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(16)
+        .frame(width: 300, alignment: .leading)
     }
 
     /// 拖比例 / 上限时浮出：实际大小 + 头图会露出的那一块
@@ -1992,10 +2125,10 @@ struct TitleHeaderTab: View {
         SettingsCard(title: "与标题的位置") {
             TitleMenuPicker(title: "与标题的关系", selection: $style.header.placement, options: TitleHeader.Placement.allCases.map { ($0, $0.name) })
             if style.header.placement == .overlap {
-                TitleSlider(title: "压图深度", value: $style.header.overlap, range: 0...120, step: 1, unit: "pt")
+                TitleSlider(title: "压图深度", value: $style.header.overlap, range: 0...120, reset: TitleHeader().overlap, step: 1, unit: "pt")
             }
             if style.header.placement == .above {
-                TitleSlider(title: "与标题间距", value: $style.header.gap, range: 0...60, step: 1, unit: "pt")
+                TitleSlider(title: "与标题间距", value: $style.header.gap, range: 0...60, reset: TitleHeader().gap, step: 1, unit: "pt")
             }
         }
         SettingsCard(title: "比例与大小") {
@@ -2018,11 +2151,11 @@ struct TitleHeaderTab: View {
             TitleSlider(title: "宽高比", value: Binding(get: { style.header.aspect }, set: {
                 style.header.aspect = $0
                 raisedNote = nil
-            }), range: 0.8...5, step: 0.05, digits: 2, unit: ": 1", callout: sizeCallout)
+            }), range: 0.8...5, reset: TitleHeader().aspect, step: 0.05, digits: 2, unit: ": 1", callout: sizeCallout)
             TitleSlider(title: "最高占页面", value: Binding(get: { style.header.maxHeight * 100 }, set: {
                 style.header.maxHeight = $0 / 100
                 raisedNote = nil
-            }), range: 10...80, step: 1, unit: "%", callout: sizeCallout)
+            }), range: 10...80, reset: TitleHeader().maxHeight * 100, step: 1, unit: "%", callout: sizeCallout)
             sizeStatus
         }
         SettingsCard(title: "铺满与顶边") {
@@ -2039,8 +2172,8 @@ struct TitleHeaderTab: View {
                 }
             } else {
                 TitleSlider(title: "宽度", value: Binding(get: { style.header.widthPercent * 100 }, set: { style.header.widthPercent = $0 / 100 }),
-                            range: 20...100, step: 1, unit: "%")
-                TitleSlider(title: "圆角", value: $style.header.radius, range: 0...40, step: 1, unit: "pt")
+                            range: 20...100, reset: TitleHeader().widthPercent * 100, step: 1, unit: "%")
+                TitleSlider(title: "圆角", value: $style.header.radius, range: 0...40, reset: TitleHeader().radius, step: 1, unit: "pt")
             }
         }
         SettingsCard(title: "其他") {
@@ -2164,19 +2297,19 @@ struct TitleLayoutTab: View {
             if style.header.image.enabled, style.header.bleedsToTop {
                 Text("头图顶到屏幕顶边：标题从正文区顶边开始，「上方留白」不生效。").font(.caption).foregroundStyle(.secondary)
             } else {
-                TitleSlider(title: "上方留白", value: $style.layout.topMargin, range: 0...200, step: 2, unit: "pt")
+                TitleSlider(title: "上方留白", value: $style.layout.topMargin, range: 0...200, reset: TitleLayout().topMargin, step: 2, unit: "pt")
             }
-            TitleSlider(title: "标题下方间距", value: $style.layout.bottomSpacing, range: 0...120, step: 2, unit: "pt")
+            TitleSlider(title: "标题下方间距", value: $style.layout.bottomSpacing, range: 0...120, reset: TitleLayout().bottomSpacing, step: 2, unit: "pt")
             TitleMenuPicker(title: "书中标题自带的留白", selection: $style.layout.bookSpacing,
                             options: TitleBookSpacing.allCases.map { ($0, $0.name) })
             Text(bookSpacingNote).font(.caption).foregroundStyle(.secondary).cardFootnote()
         }
         SettingsCard(title: "标题区") {
-            TitleSlider(title: "标题区高度", value: $style.layout.minHeight, range: 0...500, step: 5, unit: "pt")
+            TitleSlider(title: "标题区高度", value: $style.layout.minHeight, range: 0...500, reset: TitleLayout().minHeight, step: 5, unit: "pt")
             if style.layout.minHeight > 0 {
                 GlassSegmented(options: TitleVAlign.allCases.map { (value: $0, title: $0.name) }, selection: $style.layout.verticalAlign)
             }
-            TitleSlider(title: "左右缩进", value: $style.layout.sideInset, range: 0...80, step: 1, unit: "pt")
+            TitleSlider(title: "左右缩进", value: $style.layout.sideInset, range: 0...80, reset: TitleLayout().sideInset, step: 1, unit: "pt")
             Toggle("每章标题独占一页（扉页）", isOn: $style.layout.fullPage)
             Text("标题区高度为 0 时按内容自动；独占一页时标题在整页上下居中，正文从下一页开始（头图不顶到屏幕顶边）。每章本来就从新的一页开始。")
                 .font(.caption).foregroundStyle(.secondary).cardFootnote()
@@ -2190,10 +2323,10 @@ struct TitleLayoutTab: View {
             Toggle("正文第一段首字下沉", isOn: $style.dropCap.enabled)
             if style.dropCap.enabled {
                 TitleSlider(title: "下沉行数", value: Binding(get: { Double(style.dropCap.lines) }, set: { style.dropCap.lines = Int($0) }),
-                            range: 2...4, step: 1)
+                            range: 2...4, reset: Double(TitleDropCap().lines), step: 1)
                 TitleFontRow(title: "字体", font: $style.dropCap.font, allowFollowName: true)
                 TitleSlider(title: "字重", value: Binding(get: { Double(style.dropCap.weight) }, set: { style.dropCap.weight = Int($0) }),
-                            range: 100...900, step: 100)
+                            range: 100...900, reset: Double(TitleDropCap().weight), step: 100)
                 TitleMenuPicker(title: "样式", selection: $style.dropCap.style, options: TitleDropCap.Style.allCases.map { ($0, $0.name) })
                 TitleColorRow(title: "颜色", color: $style.dropCap.color, theme: theme)
                 if style.dropCap.style == .filled {

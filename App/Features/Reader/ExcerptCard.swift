@@ -9,6 +9,10 @@ struct ExcerptCardRequest: Identifiable {
     let bookTitle: String
     let author: String
     let chapter: String
+    /// 这条划线的想法（可选附在卡片上）
+    var note: String = ""
+    /// 书的封面（可选印在卡片上）
+    var coverPath: String? = nil
 }
 
 enum ExcerptCardStyle: Int, CaseIterable, Identifiable {
@@ -58,6 +62,13 @@ struct ExcerptCardView: View {
     let request: ExcerptCardRequest
     let style: ExcerptCardStyle
     var serif = true
+    var showsCover = false
+    var showsNote = false
+
+    private var cover: UIImage? {
+        guard showsCover else { return nil }
+        return BookStorage.coverURL(relativePath: request.coverPath).flatMap { UIImage(contentsOfFile: $0.path) }
+    }
 
     private var dateText: String {
         let formatter = DateFormatter()
@@ -77,8 +88,27 @@ struct ExcerptCardView: View {
                 .lineSpacing(9)
                 .foregroundStyle(style.text)
                 .fixedSize(horizontal: false, vertical: true)
+            if showsNote, !request.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                HStack(alignment: .top, spacing: 8) {
+                    Rectangle().fill(style.accent.opacity(0.5)).frame(width: 2)
+                    Text(request.note)
+                        .font(.system(size: 14, design: serif ? .serif : .default))
+                        .lineSpacing(5)
+                        .foregroundStyle(style.text.opacity(0.72))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             HStack(spacing: 8) {
-                Rectangle().fill(style.accent.opacity(0.6)).frame(width: 18, height: 1)
+                if let cover {
+                    Image(uiImage: cover)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 34, height: 48)
+                        .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                        .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
+                } else {
+                    Rectangle().fill(style.accent.opacity(0.6)).frame(width: 18, height: 1)
+                }
                 VStack(alignment: .leading, spacing: 3) {
                     Text("《\(request.bookTitle)》" + (request.author.isEmpty ? "" : "  \(request.author)"))
                         .font(.system(size: 13, weight: .semibold, design: .serif))
@@ -108,6 +138,8 @@ struct ExcerptCardSheet: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("reader.excerptCard.style") private var styleRaw = 0
     @AppStorage("reader.excerptCard.serif") private var serif = true
+    @AppStorage("reader.excerptCard.cover") private var showsCover = true
+    @AppStorage("reader.excerptCard.note") private var showsNote = true
     @State private var shared: ExportedFile?
     @State private var message: String?
 
@@ -117,16 +149,25 @@ struct ExcerptCardSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 18) {
-                    ExcerptCardView(request: request, style: style, serif: serif)
+                    card
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                         .shadow(color: .black.opacity(0.12), radius: 14, y: 6)
                         .padding(.top, 8)
                     GlassSegmented(options: ExcerptCardStyle.allCases.map { (value: $0.rawValue, title: $0.title) },
                                    selection: $styleRaw)
-                    Toggle("宋体", isOn: $serif)
-                        .padding(.horizontal, 16)
-                        .frame(minHeight: 44)
-                        .glassPanel(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    VStack(spacing: 0) {
+                        Toggle("宋体", isOn: $serif).frame(minHeight: 44)
+                        if request.coverPath != nil {
+                            Divider()
+                            Toggle("印上书的封面", isOn: $showsCover).frame(minHeight: 44)
+                        }
+                        if !request.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Divider()
+                            Toggle("附上我的想法", isOn: $showsNote).frame(minHeight: 44)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .glassPanel(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .padding(16)
             }
@@ -154,9 +195,13 @@ struct ExcerptCardSheet: View {
         }
     }
 
+    private var card: ExcerptCardView {
+        ExcerptCardView(request: request, style: style, serif: serif, showsCover: showsCover, showsNote: showsNote)
+    }
+
     @MainActor
     private func renderImage() -> UIImage? {
-        let renderer = ImageRenderer(content: ExcerptCardView(request: request, style: style, serif: serif))
+        let renderer = ImageRenderer(content: card)
         renderer.scale = 3
         return renderer.uiImage
     }

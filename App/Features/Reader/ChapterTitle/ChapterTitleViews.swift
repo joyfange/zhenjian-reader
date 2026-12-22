@@ -297,8 +297,12 @@ struct ChapterTitleHomePage: View {
     /// 从阅读页进来时是当前书
     var bookID: String? = nil
     var isRichBook = true
+    /// 当前书的章节名（预览里可以换成本书的任意一章）
+    var bookChapters: [String] = []
 
     @ObservedObject private var library = ChapterTitleLibrary.shared
+    /// 「所有书都用它」确认
+    @State private var applyingAll: ChapterTitleStyle?
     @State private var applyToBook = false
     @State private var editing: TitleEditRequest?
     @State private var renaming: ChapterTitleStyle?
@@ -342,6 +346,7 @@ struct ChapterTitleHomePage: View {
             if bookID != nil { bookSection }
             globalSection
             searchField
+            if !matches(library.favoriteStyles).isEmpty { favoritesSection }
             if !matches(library.styles).isEmpty { myStylesSection }
             if !matches(library.presets).isEmpty { presetsSection }
             if !query.isEmpty, matches(library.styles).isEmpty, matches(library.presets).isEmpty {
@@ -371,7 +376,7 @@ struct ChapterTitleHomePage: View {
         .navigationDestination(item: $editing) { request in
             ChapterTitleEditorPage(original: request.style, isNew: request.isNew, settings: settings, systemDark: systemDark,
                                    sampleTitle: sampleTitle, sampleBody: sampleBody,
-                                   applyBookID: applyToBook ? bookID : nil)
+                                   applyBookID: applyToBook ? bookID : nil, bookChapters: bookChapters)
         }
         .navigationDestination(isPresented: $showsManage) { ChapterTitleManagePage() }
         .sheet(isPresented: $showsImportCode) {
@@ -393,6 +398,21 @@ struct ChapterTitleHomePage: View {
             ForEach(library.groups, id: \.self) { group in
                 Button(group) { if let grouping { library.setGroup([grouping.id], group: group) } }
             }
+        }
+        .confirmationDialog(applyAllTitle, isPresented: Binding(get: { applyingAll != nil }, set: { if !$0 { applyingAll = nil } }),
+                            titleVisibility: .visible) {
+            Button("所有书都用「\(applyingAll?.name ?? "")」") {
+                if let applyingAll {
+                    library.applyToAllBooks(applyingAll.id)
+                    applyToBook = false
+                    let name = applyingAll.name
+                    // 等确认框收起再弹提示
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { message = "所有书都改用「\(name)」了" }
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(applyAllMessage)
         }
         .confirmationDialog("删除这个标题样式？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             titleVisibility: .visible) {
@@ -524,6 +544,27 @@ struct ChapterTitleHomePage: View {
         return names
     }
 
+    private var applyAllTitle: String { "所有书都用「\(applyingAll?.name ?? "")」？" }
+
+    private var applyAllMessage: String {
+        var parts = ["设为全局样式"]
+        if library.data.scope != 0 { parts.append("生效范围改成「全部书」") }
+        let custom = library.data.bookStyles.count
+        if custom > 0 { parts.append("清掉 \(custom) 本书各自的单独设置") }
+        return parts.joined(separator: "，") + "。之后每本书都按它显示，可以再给某本书单独设置。"
+    }
+
+    private var favoritesSection: some View {
+        let layout = self.layout
+        return VStack(alignment: .leading, spacing: 10) {
+            Label("收藏", systemImage: "star.fill")
+                .font(.footnote.weight(.semibold)).foregroundStyle(.secondary).padding(.leading, 6)
+            LazyVGrid(columns: columns, spacing: 10) {
+                ForEach(matches(library.favoriteStyles)) { style in card(style, mine: !style.isPreset, layout: layout) }
+            }
+        }
+    }
+
     private var myStylesSection: some View {
         let layout = self.layout
         return VStack(alignment: .leading, spacing: 10) {
@@ -564,6 +605,9 @@ struct ChapterTitleHomePage: View {
                 HStack(spacing: 4) {
                     Text(style.name).font(.subheadline.weight(.medium)).lineLimit(1)
                     Spacer(minLength: 2)
+                    if library.isFavorite(style.id) {
+                        Image(systemName: "star.fill").font(.caption2).foregroundStyle(.yellow).accessibilityLabel("已收藏")
+                    }
                     if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(.tint) }
                 }
                 if !style.summary.isEmpty {
@@ -583,6 +627,10 @@ struct ChapterTitleHomePage: View {
         .accessibilityHint(style.summary)
         .contextMenu {
             Button { apply(style.id) } label: { Label(applyToBook ? "仅本书使用" : "设为全局样式", systemImage: "checkmark") }
+            Button { applyingAll = style } label: { Label("所有书都用它…", systemImage: "books.vertical") }
+            Button { library.toggleFavorite(style.id) } label: {
+                Label(library.isFavorite(style.id) ? "取消收藏" : "收藏", systemImage: library.isFavorite(style.id) ? "star.slash" : "star")
+            }
             if mine {
                 Button { editing = TitleEditRequest(style: style, isNew: false) } label: { Label("编辑", systemImage: "slider.horizontal.3") }
                 Button { library.duplicate(style.id) } label: { Label("复制一份", systemImage: "plus.square.on.square") }

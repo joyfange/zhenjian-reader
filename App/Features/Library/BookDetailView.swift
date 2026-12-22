@@ -282,7 +282,12 @@ struct BookDetailView: View {
 
     private var notesCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("书签与笔记 \(annotations.count)").font(.themed(.headline))
+            HStack(alignment: .firstTextBaseline) {
+                Text("书签与笔记 \(annotations.count)").font(.themed(.headline))
+                Spacer()
+                Text("划线 \(annotations.filter { !$0.isBookmark }.count) · 想法 \(annotations.filter(\.hasNote).count) · 书签 \(annotations.filter(\.isBookmark).count)")
+                    .font(.themed(.caption)).foregroundStyle(.secondary)
+            }
             ForEach(annotations.prefix(5)) { annotation in
                 Button {
                     AppRouter.shared.open(book, paperColor: settings.paperColor(for: colorScheme), jump: .annotation(annotation.id))
@@ -297,32 +302,12 @@ struct BookDetailView: View {
     }
 }
 
-/// 一条书签或笔记
+/// 一条书签或笔记（和「笔记」页同一个样子：颜色条、笔的样式、想法、#标签）
 struct AnnotationRow: View {
     let annotation: Annotation
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            if annotation.isBookmark {
-                Image(systemName: "bookmark.fill").foregroundStyle(.orange).font(.themed(.footnote)).padding(.top, 2)
-            } else {
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(Color(uiColor: HighlightColors.color(annotation.colorIndex)))
-                    .frame(width: 4)
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                Text(annotation.text).font(.themed(.subheadline)).lineLimit(3)
-                if !annotation.note.isEmpty {
-                    Text(annotation.note).font(.themed(.footnote)).foregroundStyle(.secondary).lineLimit(3)
-                }
-                Text("\(annotation.chapterTitle) · \(annotation.createdAt.formatted(date: .abbreviated, time: .omitted))")
-                    .font(.themed(.caption2))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 0)
-        }
-        .contentShape(Rectangle())
+        NoteItemRow(annotation: annotation, lineLimit: 3)
     }
 }
 
