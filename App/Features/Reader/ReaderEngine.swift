@@ -62,7 +62,10 @@ enum ChapterTypesetter {
 
     static func make(title: String, raw: String, style: LayoutStyle, width: CGFloat = 0, chapterIndex: Int = 0,
                      geometry: PageGeometry? = nil) -> NSAttributedString {
-        var lines = raw.components(separatedBy: "\n")
+        // 段落按所有换行符切分：除了 \n，还有 \r、\r\n、U+2028（行分隔符）、U+2029、U+0085。
+        // 以前只认 \n，混进来的 U+2028 会让几段连成一段：段首不缩进、没有段距，
+        // 而且 U+2028 前的那一行在两端对齐时被拉开（字与字之间空得很大）
+        var lines = (raw as NSString).components(separatedBy: CharacterSet.newlines)
             .map { $0.trimmingCharacters(in: trimSet) }
             .filter { !$0.isEmpty }
         let cleanTitle = title.trimmingCharacters(in: trimSet)

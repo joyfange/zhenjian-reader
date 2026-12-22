@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - 统一的数值调节条（参照 主流阅读软件）
 //
@@ -20,8 +21,10 @@ struct ValueSlider: View {
     var note: String? = nil
     /// 显示的数是实际值的几倍（百分比为 100），输入时按它换算回去
     var inputScale: Double = 1
-    /// 单行样式：标题、减号、滑块、加号、数值排成一行（标题样式编辑页、9-Slice 用）
+    /// 单行样式：标题、减号、滑块、加号、数值排成一行（标题样式编辑页用）
     var compact = false
+    /// 开始 / 结束拖动滑块（标题样式编辑页用它在手指上方浮出示意图）
+    var onEditingChanged: ((Bool) -> Void)? = nil
 
     @State private var editing = false
     @State private var input = ""
@@ -60,20 +63,29 @@ struct ValueSlider: View {
             Text(title).foregroundStyle(.primary).lineLimit(1).frame(minWidth: 64, alignment: .leading)
             stepButton("minus", delta: -step)
             Slider(value: Binding(get: { shownValue }, set: { drag($0) }), in: range,
-                   onEditingChanged: { isEditing in if !isEditing { endDrag() } })
+                   onEditingChanged: { isEditing in
+                       if !isEditing { endDrag() }
+                       onEditingChanged?(isEditing)
+                   })
             .accessibilityLabel(title)
             stepButton("plus", delta: step)
+            // 数值放在小胶囊里（和完整样式一致），看得出能点：点一下直接输入
             Button {
                 input = format(value)
                 editing = true
             } label: {
                 Text(label(snap(shownValue)))
-                    .font(.body.monospacedDigit())
+                    .font(.system(.subheadline, design: .rounded).monospacedDigit().weight(.medium))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                    .frame(minWidth: 40, alignment: .trailing)
+                    .minimumScaleFactor(0.8)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .frame(minWidth: 44)
+                    .background(Color.primary.opacity(0.07), in: Capsule())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("\(title) \(label(value))，点按输入")
         }
         .padding(.vertical, 6)
     }
@@ -118,6 +130,10 @@ struct ValueSlider: View {
 
     private func drag(_ raw: Double) {
         let clamped = min(max(raw, range.lowerBound), range.upperBound)
+        // 拖到两头时轻震一下（只在刚到达时）
+        if let previous = dragValue, previous != clamped, clamped == range.lowerBound || clamped == range.upperBound {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
         dragValue = clamped
         let snapped = snap(clamped)
         let now = Date()
@@ -149,6 +165,7 @@ struct ValueSlider: View {
         let enabled = delta < 0 ? value > range.lowerBound + step / 2 : value < range.upperBound - step / 2
         return Button {
             value = snap(value + delta)
+            UISelectionFeedbackGenerator().selectionChanged()
         } label: {
             // 加减号跟随主题强调色（白色符号 + 强调色圆底）
             Image(systemName: "\(icon).circle.fill")

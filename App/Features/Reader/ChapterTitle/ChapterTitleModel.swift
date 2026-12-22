@@ -437,6 +437,19 @@ struct TitleImage: Codable, Hashable {
         }
     }
 
+    /// 「填充裁切」时取图的哪一块：按对齐（靠上 / 居中 / 靠下）、自动对准人脸或画面主体、手动拖动取景框
+    enum Framing: String, Codable, CaseIterable, Identifiable {
+        case anchor, auto, manual
+        var id: String { rawValue }
+        var name: String {
+            switch self {
+            case .anchor: return "按对齐"
+            case .auto: return "自动对准人脸"
+            case .manual: return "手动取景"
+            }
+        }
+    }
+
     var enabled = false
     /// 图片：builtin:名字 为内置图，其余为「标题图片」目录里的文件名
     var sources: [String] = []
@@ -460,6 +473,13 @@ struct TitleImage: Codable, Hashable {
     var sliceRight: Double = 0.3
     /// 九宫格边角 / 平铺图块的缩放
     var scale: Double = 1
+    /// 填充裁切的取景方式（旧样式没有这一项，解码后是「按对齐」，效果不变）
+    var framing: Framing = .anchor
+    /// 手动取景的焦点（占原图宽高的比例，0～1）：裁切时尽量让这一点落在画面中间
+    var focusX: Double = 0.5
+    var focusY: Double = 0.5
+    /// 填充裁切时再放大（1 = 刚好铺满）：放大后取景框更小，能只取脸部
+    var zoom: Double = 1
 
     func source(for chapterIndex: Int) -> String? {
         guard !sources.isEmpty else { return nil }
@@ -587,6 +607,42 @@ struct TitleHeader: Codable, Hashable {
 extension TitleHeader {
     /// 实际是否顶到屏幕顶边
     var bleedsToTop: Bool { bleed && bleedTop }
+
+    /// 头图实际排出来的大小（渲染和编辑页共用同一套算法）
+    /// pageWidth：屏幕宽（出血时）；textWidth：正文宽；pageHeight：正文区高；topInset：正文区离屏幕顶边的距离
+    func metrics(pageWidth: CGFloat, textWidth: CGFloat, pageHeight: CGFloat, topInset: CGFloat, fullPage: Bool = false) -> TitleHeaderMetrics {
+        let width = bleed ? pageWidth : textWidth * CGFloat(min(max(widthPercent, 0.2), 1))
+        let wanted = width / CGFloat(max(aspect, 0.3))
+        let capFraction = CGFloat(min(max(maxHeight, 0.1), 0.9))
+        let cap = pageHeight * capFraction
+        let height = min(wanted, cap)
+        let size = CGSize(width: floor(width), height: floor(max(height, 20)))
+        let extra: CGFloat = (bleed && bleedTop && !fullPage) ? max(topInset, 0) : 0
+        // 想保持所选比例，「最高占页面」至少要多少
+        let needed = pageHeight > 1 ? Double(wanted / pageHeight) : Double(capFraction)
+        return TitleHeaderMetrics(size: size, topExtra: extra, wantedHeight: wanted, capped: wanted > cap + 0.5,
+                                  neededMaxHeight: needed)
+    }
+}
+
+/// 头图实际大小：用来提示「最高占页面」把比例压扁了，也给取景框用
+struct TitleHeaderMetrics: Equatable {
+    /// 头图本身（不含顶到顶边时多出的上方一段）
+    var size: CGSize
+    /// 顶到屏幕顶边时上方多出的一段（状态栏、页眉、上边距）
+    var topExtra: CGFloat
+    /// 按所选比例想要的高度
+    var wantedHeight: CGFloat
+    /// 被「最高占页面」限制了高度
+    var capped: Bool
+    /// 保持所选比例需要的「最高占页面」
+    var neededMaxHeight: Double
+
+    /// 实际的宽高比（头图本身）
+    var effectiveAspect: Double { Double(size.width / max(size.height, 1)) }
+    /// 屏幕上真正露出来的图（含顶边多出的一段）
+    var visibleSize: CGSize { CGSize(width: size.width, height: size.height + topExtra) }
+    var visibleAspect: Double { Double(visibleSize.width / max(visibleSize.height, 1)) }
 }
 
 /// 头图顶到屏幕顶边时页眉的处理

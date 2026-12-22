@@ -179,7 +179,9 @@ enum TitleImagePainter {
         ctx.clip(to: rect)
         ctx.setAlpha(CGFloat(min(max(spec.opacity, 0), 1)))
         ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-        drawFitted(image, spec: spec, in: rect, context: ctx)
+        // 自动取景：在原图（没模糊的）上找人脸 / 主体，同一张图只找一次
+        let subject = spec.fit == .fill && spec.framing == .auto ? TitleSubjectFinder.subject(for: source, key: key) : nil
+        drawFitted(image, spec: spec, in: rect, context: ctx, subject: subject)
         ctx.setBlendMode(.sourceAtop)
         if spec.brightness < 0.999 {
             ctx.setFillColor(UIColor.black.withAlphaComponent(CGFloat(min(1 - spec.brightness, 0.9))).cgColor)
@@ -201,7 +203,7 @@ enum TitleImagePainter {
         ctx.restoreGState()
     }
 
-    private static func drawFitted(_ image: UIImage, spec: TitleImage, in rect: CGRect, context: CGContext) {
+    private static func drawFitted(_ image: UIImage, spec: TitleImage, in rect: CGRect, context: CGContext, subject: TitleSubject?) {
         let natural = image.size
         guard natural.width > 0, natural.height > 0 else { return }
         func anchoredY(_ height: CGFloat) -> CGFloat {
@@ -213,9 +215,8 @@ enum TitleImagePainter {
         }
         switch spec.fit {
         case .fill:
-            let scale = max(rect.width / natural.width, rect.height / natural.height)
-            let size = CGSize(width: natural.width * scale, height: natural.height * scale)
-            image.draw(in: CGRect(x: rect.midX - size.width / 2, y: anchoredY(size.height), width: size.width, height: size.height))
+            // 取景：按对齐 / 自动对准人脸 / 手动焦点，可再放大
+            image.draw(in: TitleCropMath.fillRect(natural: natural, in: rect, spec: spec, subject: subject))
         case .fit:
             let scale = min(rect.width / natural.width, rect.height / natural.height)
             let size = CGSize(width: natural.width * scale, height: natural.height * scale)
@@ -434,9 +435,11 @@ enum ChapterTitleRenderer {
         let bleedTop = bleed && style.header.bleedTop && !fullPage
         var headerSize = CGSize.zero
         if headerSource != nil {
-            let width = bleed ? env.pageWidth : env.width * CGFloat(min(max(style.header.widthPercent, 0.2), 1))
-            let height = min(width / CGFloat(max(style.header.aspect, 0.3)), env.pageHeight * CGFloat(min(max(style.header.maxHeight, 0.1), 0.9)))
-            headerSize = CGSize(width: floor(width), height: floor(max(height, 20)))
+            // 和编辑页「实际大小」提示同一套算法
+            var spec = style.header
+            spec.bleed = bleed
+            headerSize = spec.metrics(pageWidth: env.pageWidth, textWidth: env.width, pageHeight: env.pageHeight,
+                                      topInset: env.topInset, fullPage: fullPage).size
         }
         // 顶到屏幕顶边的头图要贴着正文区顶边，不留上方空白（只出血左右时照常留白）
         let spacer: CGFloat = bleedTop ? 0 : CGFloat(max(style.layout.topMargin, 0))
@@ -575,7 +578,8 @@ enum ChapterTitleRenderer {
                                 width: avatarDiameter, height: avatarDiameter)
 
         let cardSize = CGSize(width: canvasWidth, height: max(ceil(imageHeight), 4))
-        let cacheKey = "card|" + json(style) + "|\(parts.plain)|\(parts.kind)|\(env.signature)|\(env.chapterIndex)|\(fullPage)|\(headerSource?.1 ?? "")|\(avatarImage?.1 ?? "")"
+        // card2：v0.60.4 起头像按人脸取景，旧缓存作废
+        let cacheKey = "card2|" + json(style) + "|\(parts.plain)|\(parts.kind)|\(env.signature)|\(env.chapterIndex)|\(fullPage)|\(headerSource?.1 ?? "")|\(avatarImage?.1 ?? "")"
         guard let card = TitleRenderCache.path(key: cacheKey, persist: persist, make: {
             drawCard(size: cardSize, items: items, style: style, env: env, boxRect: boxRect, contentRect: contentRect,
                      avatar: avatarImage, avatarRect: avatarRect, parts: parts, gap: gap, ornamentHeight: ornamentHeight,
@@ -776,13 +780,22 @@ enum ChapterTitleRenderer {
                 ctx.saveGState()
                 let circle = UIBezierPath(ovalIn: avatarRect)
                 circle.addClip()
-                // 主体一般在画面中间略偏上：取中间的正方形
-                let side = min(image.size.width, image.size.height) * 0.62
-                let crop = CGRect(x: image.size.width / 2 - side / 2, y: image.size.height * 0.42 - side / 2, width: side, height: side)
+                // 照片里有人脸时以脸为中心取正方形；否则主体一般在画面中间略偏上：取中间的正方形
+                let natural = image.size
+                var side = min(natural.width, natural.height) * 0.62
+                var crop = CGRect(x: natural.width / 2 - side / 2, y: natural.height * 0.42 - side / 2, width: side, height: side)
+                let found = TitleSubjectFinder.subject(for: image, key: key)
+                if found.kind == .faces {
+                    let face = CGRect(x: found.bounds.minX * natural.width, y: found.bounds.minY * natural.height,
+                                      width: found.bounds.width * natural.width, height: found.bounds.height * natural.height)
+                    side = min(max(face.width, face.height) * 1.15, min(natural.width, natural.height))
+                    let x = min(max(face.midX - side / 2, 0), natural.width - side)
+                    let y = min(max(face.midY - side / 2, 0), natural.height - side)
+                    crop = CGRect(x: x, y: y, width: side, height: side)
+                }
                 let scale = avatarRect.width / side
                 image.draw(in: CGRect(x: avatarRect.minX - crop.minX * scale, y: avatarRect.minY - crop.minY * scale,
                                       width: image.size.width * scale, height: image.size.height * scale))
-                _ = key
                 ctx.restoreGState()
                 let ring = style.nameText.fill.color.resolve(theme, role: .ink, autoDark: autoDark)
                 ring.withAlphaComponent(0.9).setStroke()

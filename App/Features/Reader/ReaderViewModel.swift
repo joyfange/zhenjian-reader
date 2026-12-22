@@ -240,7 +240,7 @@ final class ReaderViewModel: ObservableObject {
         guard isConfigured, chapters.indices.contains(position.chapter) else { return "" }
         let title = chapters[position.chapter].title.trimmingCharacters(in: .whitespacesAndNewlines)
         let paragraphs = layout(for: position.chapter).text.string
-            .components(separatedBy: CharacterSet(charactersIn: "\n\u{2029}"))
+            .components(separatedBy: CharacterSet.newlines)
             .map { $0.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{3000}\u{FFFC}"))) }
             .filter { !$0.isEmpty && $0 != title && !title.contains($0) }
         return paragraphs.prefix(4).map { String($0.prefix(220)) }.joined(separator: "\n")

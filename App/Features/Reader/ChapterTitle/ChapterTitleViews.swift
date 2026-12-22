@@ -13,11 +13,27 @@ struct TitlePagePreview: UIViewRepresentable {
     var margin: CGFloat = 24
     /// 模拟阅读页的页眉（章节名等）：和阅读页一样看出头图顶到屏幕顶边时页眉隐藏还是压在图上；nil = 不画页眉
     var tips: ReaderTipConfig? = nil
+    /// 阅读页真实的页面几何（屏幕大小、安全区、边距、页眉页脚）：给了就按真实页面排版再缩小显示，
+    /// 头图高度（「最高占页面」按整页算）、顶边延伸、页眉位置都和阅读页一模一样；nil = 按预览框大小排（旧做法）
+    var reader: PageGeometry? = nil
 
     func makeUIView(context: Context) -> TitlePreviewCanvas { TitlePreviewCanvas() }
 
     func updateUIView(_ view: TitlePreviewCanvas, context: Context) {
-        view.update(style: style, layout: layout, title: title, body: body, margin: margin, tips: tips)
+        view.update(style: style, layout: layout, title: title, body: body, margin: margin, tips: tips, reader: reader)
+    }
+}
+
+/// 阅读页的页面几何（按当前窗口和阅读设置，和阅读页 ReaderView 的算法一样）：预览、编辑页算头图大小用
+enum TitlePreviewGeometry {
+    @MainActor
+    static func reader(settings: ReaderSettings) -> PageGeometry {
+        let window = BookOpener.keyWindow()
+        let size = window?.bounds.size ?? CGSize(width: 390, height: 844)
+        let insets = window?.safeAreaInsets ?? UIEdgeInsets(top: 47, left: 0, bottom: 34, right: 0)
+        return PageGeometry(size: size, insets: insets, margin: CGFloat(settings.margin),
+                            verticalMargin: CGFloat(settings.verticalMargin), showHeader: settings.showHeader,
+                            showFooter: settings.showFooter, tips: settings.tipConfig)
     }
 }
 
@@ -36,6 +52,8 @@ final class TitleRenderBox<Value>: @unchecked Sendable {
 }
 
 final class TitlePreviewCanvas: UIView {
+    /// 按页面大小排好的内容（真实页面时整体缩小到预览框的宽度，顶边对齐）
+    private let contentView = UIView()
     private let backgroundView = UIImageView()
     private let pageView = CoreTextPageView(frame: .zero)
     private let headerBar = ReaderTipBarView(frame: .zero)
@@ -46,29 +64,32 @@ final class TitlePreviewCanvas: UIView {
     private var bodyText = ""
     private var margin: CGFloat = 24
     private var tips: ReaderTipConfig?
-    private var rendered: (ChapterTitleStyle?, LayoutStyle, String, String, CGFloat, CGSize, ReaderTipConfig?)?
+    private var reader: PageGeometry?
+    private var rendered: (ChapterTitleStyle?, LayoutStyle, String, String, CGFloat, CGSize, ReaderTipConfig?, PageGeometry?)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         clipsToBounds = true
+        addSubview(contentView)
         backgroundView.contentMode = .scaleAspectFill
         backgroundView.clipsToBounds = true
-        addSubview(backgroundView)
-        addSubview(pageView)
+        contentView.addSubview(backgroundView)
+        contentView.addSubview(pageView)
         headerBar.isHidden = true
-        addSubview(headerBar)
+        contentView.addSubview(headerBar)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func update(style: ChapterTitleStyle?, layout: LayoutStyle, title: String, body: String, margin: CGFloat,
-                tips: ReaderTipConfig? = nil) {
+                tips: ReaderTipConfig? = nil, reader: PageGeometry? = nil) {
         self.style = style
         layoutStyle = layout
         self.title = title
         bodyText = body
         self.margin = margin
         self.tips = tips
+        self.reader = reader
         setNeedsLayout()
     }
 
@@ -76,20 +97,43 @@ final class TitlePreviewCanvas: UIView {
         super.layoutSubviews()
         guard bounds.width > 40, bounds.height > 40 else { return }
         if let rendered, rendered.0 == style, rendered.1 == layoutStyle, rendered.2 == title, rendered.3 == bodyText,
-           rendered.4 == margin, rendered.5 == bounds.size, rendered.6 == tips { return }
-        rendered = (style, layoutStyle, title, bodyText, margin, bounds.size, tips)
+           rendered.4 == margin, rendered.5 == bounds.size, rendered.6 == tips, rendered.7 == reader { return }
+        rendered = (style, layoutStyle, title, bodyText, margin, bounds.size, tips, reader)
         render()
     }
 
     private let gate = TitlePreviewRenderGate()
     private var renderTask: Task<Void, Never>?
 
+    /// 这次排版用的页面：真实页面（宽度太大时最多缩到 0.6 倍，iPad 横屏也看得清）或预览框本身
+    private func pageGeometry() -> (PageGeometry, CGFloat) {
+        if var page = reader, page.size.width > 40, page.size.height > 40 {
+            let width = min(page.size.width, bounds.width / 0.6)
+            if width < page.size.width {
+                page.insets.left = 0
+                page.insets.right = 0
+                page.size.width = width
+            }
+            return (page, bounds.width / width)
+        }
+        var page = PageGeometry(size: bounds.size, insets: .zero, margin: margin, verticalMargin: 8,
+                                showHeader: tips != nil, showFooter: false)
+        if let tips { page.tips = tips }
+        return (page, 1)
+    }
+
     private func render() {
         var layout = layoutStyle
         layout.chapterTitle = style
         layout.vertical = false
         backgroundColor = layout.palette.backgroundColor
-        backgroundView.frame = bounds
+        let (geometry, scale) = pageGeometry()
+        // 先还原再设大小：带缩放的视图直接改 frame 会算错
+        contentView.transform = .identity
+        contentView.frame = CGRect(origin: .zero, size: geometry.size)
+        contentView.transform = CGAffineTransform(scaleX: scale, y: scale)
+        contentView.center = CGPoint(x: geometry.size.width * scale / 2, y: geometry.size.height * scale / 2)
+        backgroundView.frame = contentView.bounds
         if let path = layout.palette.backgroundImagePath, let image = ReaderImageCache.image(at: path) {
             backgroundView.image = image
             backgroundView.isHidden = false
@@ -97,11 +141,6 @@ final class TitlePreviewCanvas: UIView {
             backgroundView.image = nil
             backgroundView.isHidden = true
         }
-        // 有页眉设置时按阅读页的页眉位置排（页面顶上留出页眉），头图顶到屏幕顶边时的样子和阅读页一致
-        var pageGeometry = PageGeometry(size: bounds.size, insets: .zero, margin: margin, verticalMargin: 8,
-                                        showHeader: tips != nil, showFooter: false)
-        if let tips { pageGeometry.tips = tips }
-        let geometry = pageGeometry
         let frame = geometry.textFrame
         let title = self.title
         let renderLayout = layout
@@ -126,6 +165,7 @@ final class TitlePreviewCanvas: UIView {
 
     private func apply(framesetter: CTFramesetter, range: NSRange, geometry: PageGeometry, title: String, palette: ReaderPalette) {
         let frame = geometry.textFrame
+        let pageWidth = geometry.size.width
         pageView.frame = frame
         pageView.framesetter = framesetter
         pageView.range = range
@@ -143,23 +183,23 @@ final class TitlePreviewCanvas: UIView {
             let view: UIView
             if item.isTitleHeader {
                 let toTop = item.headerTopMode != nil && item.isAtTop
-                view = BleedImageLayout.titleHeaderView(image: image, width: bounds.width,
+                view = BleedImageLayout.titleHeaderView(image: image, width: pageWidth,
                                                         visibleTop: toTop ? 0 : frame.minY + item.rect.minY, bottom: bottom)
                 if toTop { if item.headerTopMode == 1 { overlayHeader = true } else { hidesHeader = true } }
             } else {
                 let top = item.isAtTop ? 0 : frame.minY + item.rect.minY
-                view = BleedImageLayout.illustrationView(image: image, frame: CGRect(x: 0, y: top, width: bounds.width,
+                view = BleedImageLayout.illustrationView(image: image, frame: CGRect(x: 0, y: top, width: pageWidth,
                                                                                      height: max(bottom - top, 1)))
                 if item.isAtTop { hidesHeader = true }
             }
-            insertSubview(view, belowSubview: pageView)
+            contentView.insertSubview(view, belowSubview: pageView)
             bleedViews.append(view)
         }
         if let tips, geometry.showHeader, !hidesHeader {
             if overlayHeader {
-                let scrim = BleedImageLayout.headerScrim(color: palette.backgroundColor, width: bounds.width,
+                let scrim = BleedImageLayout.headerScrim(color: palette.backgroundColor, width: pageWidth,
                                                          height: geometry.headerFrame.maxY + 14)
-                insertSubview(scrim, belowSubview: pageView)
+                contentView.insertSubview(scrim, belowSubview: pageView)
                 bleedViews.append(scrim)
             }
             var values = ReaderTipValues.sample
@@ -169,7 +209,7 @@ final class TitlePreviewCanvas: UIView {
             headerBar.frame = geometry.headerFrame
             headerBar.configure(position: .header, bar: tips.bars(chapterStart: true).header, config: tips, values: values,
                                 textColor: palette.textColor)
-            bringSubviewToFront(headerBar)
+            contentView.bringSubviewToFront(headerBar)
         } else {
             headerBar.isHidden = true
         }
@@ -269,6 +309,8 @@ struct ChapterTitleHomePage: View {
     @State private var showsManage = false
     @State private var message: String?
     @State private var deleting: ChapterTitleStyle?
+    /// 搜索样式（名称、分组、说明）
+    @State private var query = ""
 
     private var layout: LayoutStyle { settings.layoutStyle(systemDark: systemDark) }
     private let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
@@ -299,8 +341,13 @@ struct ChapterTitleHomePage: View {
             previewCard
             if bookID != nil { bookSection }
             globalSection
-            if !library.styles.isEmpty { myStylesSection }
-            presetsSection
+            searchField
+            if !matches(library.styles).isEmpty { myStylesSection }
+            if !matches(library.presets).isEmpty { presetsSection }
+            if !query.isEmpty, matches(library.styles).isEmpty, matches(library.presets).isEmpty {
+                Text("没有找到「\(query)」相关的标题样式").font(.footnote).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity).padding(.vertical, 12)
+            }
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -364,7 +411,8 @@ struct ChapterTitleHomePage: View {
     private var previewCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             TitlePagePreview(style: current, layout: layout, title: previewTitle, body: previewBody,
-                             margin: CGFloat(settings.margin), tips: settings.showHeader ? settings.tipConfig : nil)
+                             margin: CGFloat(settings.margin), tips: settings.showHeader ? settings.tipConfig : nil,
+                             reader: TitlePreviewGeometry.reader(settings: settings))
                 .frame(height: 250)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.primary.opacity(0.08)))
@@ -436,6 +484,37 @@ struct ChapterTitleHomePage: View {
         }
     }
 
+    // MARK: 搜索
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("搜索标题样式（名称、分组、说明）", text: $query)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清除搜索")
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 42)
+        .glassPanel(in: Capsule())
+    }
+
+    private func matches(_ styles: [ChapterTitleStyle]) -> [ChapterTitleStyle] {
+        let words = query.lowercased().split(whereSeparator: { $0 == " " || $0 == "\u{3000}" }).map(String.init)
+        guard !words.isEmpty else { return styles }
+        return styles.filter { style in
+            let haystack = (style.name + " " + style.group + " " + style.summary).lowercased()
+            return words.allSatisfy { haystack.contains($0) }
+        }
+    }
+
     // MARK: 样式库
 
     private var groupNames: [String] {
@@ -449,7 +528,7 @@ struct ChapterTitleHomePage: View {
         let layout = self.layout
         return VStack(alignment: .leading, spacing: 10) {
             ForEach(groupNames, id: \.self) { group in
-                let items = library.styles.filter { $0.group == group }
+                let items = matches(library.styles).filter { $0.group == group }
                 if !items.isEmpty {
                     Text(group.isEmpty ? "我的样式" : group)
                         .font(.footnote.weight(.semibold)).foregroundStyle(.secondary).padding(.leading, 6)
@@ -466,7 +545,7 @@ struct ChapterTitleHomePage: View {
         return VStack(alignment: .leading, spacing: 10) {
             Text("内置样式").font(.footnote.weight(.semibold)).foregroundStyle(.secondary).padding(.leading, 6)
             LazyVGrid(columns: columns, spacing: 10) {
-                ForEach(library.presets) { style in card(style, mine: false, layout: layout) }
+                ForEach(matches(library.presets)) { style in card(style, mine: false, layout: layout) }
             }
             Text("长按样式可以复制、编辑、分享。内置样式编辑时会自动存成「我的样式」。")
                 .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 6)
@@ -625,6 +704,16 @@ struct ChapterTitleManagePage: View {
     @State private var renamingGroup: String?
     @State private var groupText = ""
 
+    private func groupItems(_ style: ChapterTitleStyle) -> [PopoverMenuItem] {
+        let library = self.library
+        let id = style.id
+        var items = [PopoverMenuItem(title: "不分组", checked: style.group.isEmpty) { library.setGroup([id], group: "") }]
+        for group in library.groups {
+            items.append(PopoverMenuItem(title: group, checked: style.group == group) { library.setGroup([id], group: group) })
+        }
+        return items
+    }
+
     var body: some View {
         List {
             Section {
@@ -638,12 +727,11 @@ struct ChapterTitleManagePage: View {
                             if !style.group.isEmpty { Text(style.group).font(.caption).foregroundStyle(.secondary) }
                         }
                         Spacer()
-                        Menu {
-                            Button("不分组") { library.setGroup([style.id], group: "") }
-                            ForEach(library.groups, id: \.self) { group in
-                                Button(group) { library.setGroup([style.id], group: group) }
-                            }
-                        } label: { Image(systemName: "folder") }
+                        // App 自己的弹出卡片（iOS 26 的 Menu 在列表里滚动时会错位）
+                        PopoverMenu(items: groupItems(style)) {
+                            Image(systemName: "folder").foregroundStyle(.tint).frame(width: 34, height: 34).contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("移动到分组")
                     }
                 }
                 .onMove { library.move(from: $0, to: $1) }

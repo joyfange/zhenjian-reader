@@ -53,6 +53,17 @@ final class TitlePreviewSession: ObservableObject {
         let body = sampleBody?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return sampleIndex < 0 && !body.isEmpty ? body : TitleSamples.body
     }
+
+    /// 阅读页的页面几何（按当前窗口和阅读设置算，和阅读页一样）：编辑页算头图实际大小、取景框比例用
+    var readerGeometry: PageGeometry { TitlePreviewGeometry.reader(settings: settings) }
+
+    /// 头图在阅读页上实际排出来的大小
+    func headerMetrics(_ header: TitleHeader, fullPage: Bool = false) -> TitleHeaderMetrics {
+        let geometry = readerGeometry
+        let frame = geometry.textFrame
+        return header.metrics(pageWidth: geometry.size.width, textWidth: frame.width, pageHeight: frame.height,
+                              topInset: frame.minY, fullPage: fullPage)
+    }
 }
 
 /// 预览浮窗的大小：收起 / 标准 / 加高
@@ -87,7 +98,8 @@ struct TitlePreviewDock: View {
             header
             if size != .collapsed {
                 TitlePagePreview(style: session.style, layout: session.layout, title: session.previewTitle,
-                                 body: session.previewBody, margin: session.margin, tips: session.tips)
+                                 body: session.previewBody, margin: session.margin, tips: session.tips,
+                                 reader: session.readerGeometry)
                     .frame(height: previewHeight)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.primary.opacity(0.08)))
@@ -110,6 +122,21 @@ struct TitlePreviewDock: View {
         .animation(.easeOut(duration: 0.2), value: keyboardShown)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardShown = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardShown = false }
+    }
+
+    /// 示例标题：当前章节 + 几种典型写法
+    private var sampleItems: [PopoverMenuItem] {
+        let session = self.session
+        var items = [PopoverMenuItem(title: "当前章节", subtitle: session.sampleTitle, checked: session.sampleIndex < 0) {
+            session.sampleIndex = -1
+        }]
+        for index in TitleSamples.titles.indices {
+            let sample = TitleSamples.titles[index]
+            items.append(PopoverMenuItem(title: sample.1, subtitle: sample.0, checked: session.sampleIndex == index) {
+                session.sampleIndex = index
+            })
+        }
+        return items
     }
 
     private var header: some View {
@@ -135,19 +162,10 @@ struct TitlePreviewDock: View {
             .buttonStyle(.plain)
             Spacer(minLength: 0)
             if showsControls {
-                Menu {
-                    Button { session.sampleIndex = -1 } label: {
-                        Label("当前章节" + (session.sampleTitle.map { "（\($0)）" } ?? ""),
-                              systemImage: session.sampleIndex < 0 ? "checkmark" : "book")
-                    }
-                    ForEach(TitleSamples.titles.indices, id: \.self) { index in
-                        Button { session.sampleIndex = index } label: {
-                            Label("\(TitleSamples.titles[index].1)：\(TitleSamples.titles[index].0)",
-                                  systemImage: session.sampleIndex == index ? "checkmark" : "text.alignleft")
-                        }
-                    }
-                } label: {
-                    Image(systemName: "text.badge.checkmark").font(.subheadline)
+                PopoverMenu(items: sampleItems) {
+                    Image(systemName: "text.badge.checkmark").font(.subheadline).foregroundStyle(.tint)
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("示例标题")
             }
@@ -395,6 +413,30 @@ struct ChapterTitleEditorPage: View {
         dismiss()
     }
 
+    /// 这个页签里有没有改过（和打开时比）：页签上标一个小圆点，改了哪些地方一眼看出来
+    private func changed(_ item: Tab) -> Bool {
+        let a = draft, b = original
+        switch item {
+        case .structure:
+            return a.name != b.name || a.group != b.group || a.summary != b.summary || a.numbering != b.numbering
+                || a.layout.arrangement != b.layout.arrangement || a.layout.align != b.layout.align
+                || a.layout.gap != b.layout.gap || a.layout.separator != b.layout.separator
+                || a.volume.mode != b.volume.mode || a.volume.numeral != b.volume.numeral
+                || a.volume.template != b.volume.template || a.volume.fullPage != b.volume.fullPage
+        case .text:
+            return a.nameText != b.nameText || a.numberText != b.numberText || a.subtitleText != b.subtitleText
+                || a.volume.text != b.volume.text
+        case .box: return a.box != b.box
+        case .decor: return a.ornament != b.ornament || a.corners != b.corners || a.watermark != b.watermark
+        case .header: return a.header != b.header
+        case .layout:
+            var x = a.layout, y = b.layout
+            x.arrangement = y.arrangement; x.align = y.align; x.gap = y.gap; x.separator = y.separator
+            return x != y || a.dropCap != b.dropCap || a.autoDark != b.autoDark
+        case .cleanup: return a.cleanup != b.cleanup
+        }
+    }
+
     private var tabs: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
@@ -408,8 +450,19 @@ struct ChapterTitleEditorPage: View {
                             .padding(.vertical, 7)
                             .foregroundStyle(tab == item ? Color.white : Color.primary)
                             .background(tab == item ? Color.accentColor : Color.primary.opacity(0.07), in: Capsule())
+                            .overlay(alignment: .topTrailing) {
+                                if changed(item) {
+                                    Circle()
+                                        .fill(Color.orange)
+                                        .overlay(Circle().stroke(Color(uiColor: .systemBackground), lineWidth: 1.5))
+                                        .frame(width: 8, height: 8)
+                                        .offset(x: -2, y: 1)
+                                        .accessibilityHidden(true)
+                                }
+                            }
                     }
                     .buttonStyle(.plain)
+                    .accessibilityValue(changed(item) ? "已修改" : "")
                 }
             }
             .padding(.horizontal, 16)
@@ -424,7 +477,9 @@ struct ChapterTitleEditorPage: View {
         case .text: TitleTextTab(style: $session.style, theme: theme)
         case .box: TitleBoxTab(style: $session.style, theme: theme)
         case .decor: TitleDecorTab(style: $session.style, theme: theme)
-        case .header: TitleHeaderTab(style: $session.style, theme: theme)
+        case .header:
+            TitleHeaderTab(style: $session.style, theme: theme,
+                           metricsFor: { [session] header in session.headerMetrics(header, fullPage: session.style.layout.fullPage) })
         case .layout: TitleLayoutTab(style: $session.style, theme: theme)
         case .cleanup: TitleCleanupTab(style: $session.style, conversion: settings.chineseConversion)
         }
@@ -433,40 +488,38 @@ struct ChapterTitleEditorPage: View {
 
 // MARK: - 通用控件
 
-/// 菜单式选择
+/// 菜单式选择。
+/// 不用 SwiftUI 的 Menu：iOS 26 的 Menu 会把右边的「当前值」拎起来变形成菜单，关掉后这段文字留在自己的图层里，
+/// 页面一滚动（或内容高度变了）它就和所在的行错开、上下乱跳（v0.60.3 选「隐藏页眉」后看到的就是这个）。
+/// 改用 App 自己的弹出卡片（PopoverMenu）：弹出时页面不能滚，关掉后文字原样留在行里。
 struct TitleMenuPicker<Value: Hashable>: View {
     let title: String
     @Binding var selection: Value
     let options: [(Value, String)]
 
+    private var current: String { options.first { $0.0 == selection }?.1 ?? "" }
+
     var body: some View {
-        HStack {
-            Text(title)
-            Spacer()
-            Menu {
-                ForEach(options.indices, id: \.self) { index in
-                    Button {
-                        selection = options[index].0
-                    } label: {
-                        if options[index].0 == selection {
-                            Label(options[index].1, systemImage: "checkmark")
-                        } else {
-                            Text(options[index].1)
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(options.first { $0.0 == selection }?.1 ?? "").lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down").font(.caption2)
-                }
-                .foregroundStyle(.secondary)
+        PopoverMenu(items: options.map { option in
+            PopoverMenuItem(title: option.1, checked: option.0 == selection) { selection = option.0 }
+        }) {
+            HStack(spacing: 6) {
+                Text(title).foregroundStyle(.primary)
+                Spacer(minLength: 8)
+                Text(current).foregroundStyle(.secondary).lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
+            .contentShape(Rectangle())
         }
+        .accessibilityLabel("\(title)：\(current)")
     }
 }
 
-/// 一个 Double 参数的滑块（单行，带加减和数字输入）
+/// 一个 Double 参数的滑块（单行，带加减和数字输入）。
+/// callout：拖动时在手指上方浮出的示意图（九宫格分割线、取景框、实际大小…），正在调的东西就在手边，
+/// 不会被底部预览挡住，也不用往上找
 struct TitleSlider: View {
     let title: String
     @Binding var value: Double
@@ -474,10 +527,30 @@ struct TitleSlider: View {
     var step: Double = 1
     var digits = 0
     var unit: String? = nil
+    var callout: (() -> AnyView)? = nil
+    @State private var dragging = false
 
     var body: some View {
         ValueSlider(title: title, value: $value, range: range, step: step,
-                    format: ValueSlider.decimals(digits), unit: unit, compact: true)
+                    format: ValueSlider.decimals(digits), unit: unit, compact: true,
+                    onEditingChanged: { editing in
+                        guard callout != nil else { return }
+                        withAnimation(.easeOut(duration: 0.15)) { dragging = editing }
+                    })
+        .overlay(alignment: .top) {
+            if dragging, let callout {
+                callout()
+                    .padding(8)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.primary.opacity(0.08)))
+                    .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+                    // 浮在这一行的正上方（底边离行顶 6pt），手指按着滑块也看得见
+                    .alignmentGuide(.top) { $0[.bottom] + 6 }
+                    .allowsHitTesting(false)
+                    .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)))
+            }
+        }
+        .zIndex(dragging ? 10 : 0)
     }
 }
 
@@ -924,14 +997,16 @@ struct TitleImageLibraryPage: View {
     }
 }
 
-/// 图片参数：选图、轮换、适配方式（含九宫格）、透明度、模糊、亮度、着色、夜间压暗
+/// 图片参数：选图、轮换、适配方式（含九宫格）、取景、透明度、模糊、亮度、着色、夜间压暗
 struct TitleImageEditor: View {
     @Binding var image: TitleImage
     let theme: TitleThemeColors
+    /// 图片要铺进的框的宽高比（头图知道实际大小；卡片纹理图不知道时为 nil，取景只设焦点）
+    var frameAspect: CGFloat? = nil
 
     var body: some View {
         NavigationLink {
-            TitleImageLibraryPage(selection: $image.sources)
+            TitleImageLibraryPage(selection: sourcesBinding)
         } label: {
             HStack {
                 Text("图片").foregroundStyle(.primary)
@@ -954,18 +1029,31 @@ struct TitleImageEditor: View {
             TitleMenuPicker(title: "多张图", selection: $image.rotation, options: TitleImage.Rotation.allCases.map { ($0, $0.name) })
         }
         TitleMenuPicker(title: "显示方式", selection: $image.fit, options: TitleImage.Fit.allCases.map { ($0, $0.name) })
-        if image.fit == .fill || image.fit == .fit || image.fit == .original {
+        Text(Self.fitNote(image.fit)).font(.caption).foregroundStyle(.secondary).cardFootnote()
+        if image.fit == .fill {
+            TitleMenuPicker(title: "取景", selection: framingBinding, options: TitleImage.Framing.allCases.map { ($0, $0.name) })
+            if image.framing == .anchor {
+                TitleMenuPicker(title: "对齐", selection: $image.anchor, options: TitleImage.Anchor.allCases.map { ($0, $0.name) })
+            }
+            if !image.sources.isEmpty {
+                TitleFramingEditor(image: $image, frameAspect: frameAspect)
+            }
+            TitleSlider(title: "放大", value: $image.zoom, range: 1...3, step: 0.05, digits: 2, unit: "×",
+                        callout: cropCallout)
+        }
+        if image.fit == .fit || image.fit == .original {
             TitleMenuPicker(title: "对齐", selection: $image.anchor, options: TitleImage.Anchor.allCases.map { ($0, $0.name) })
         }
         if image.fit == .nineSlice || image.fit == .nineSliceTile {
-            NineSliceGuide(image: image)
-            TitleSlider(title: "上边", value: percent($image.sliceTop), range: 0...49, step: 1, unit: "%")
-            TitleSlider(title: "下边", value: percent($image.sliceBottom), range: 0...49, step: 1, unit: "%")
-            TitleSlider(title: "左边", value: percent($image.sliceLeft), range: 0...49, step: 1, unit: "%")
-            TitleSlider(title: "右边", value: percent($image.sliceRight), range: 0...49, step: 1, unit: "%")
+            NineSliceGuide(image: $image)
+            TitleSlider(title: "上边", value: percent($image.sliceTop), range: 0...49, step: 1, unit: "%", callout: sliceCallout(.top))
+            TitleSlider(title: "下边", value: percent($image.sliceBottom), range: 0...49, step: 1, unit: "%", callout: sliceCallout(.bottom))
+            TitleSlider(title: "左边", value: percent($image.sliceLeft), range: 0...49, step: 1, unit: "%", callout: sliceCallout(.left))
+            TitleSlider(title: "右边", value: percent($image.sliceRight), range: 0...49, step: 1, unit: "%", callout: sliceCallout(.right))
         }
         if image.fit == .nineSlice || image.fit == .nineSliceTile || image.fit == .tile || image.fit == .original {
-            TitleSlider(title: "缩放", value: $image.scale, range: 0.1...4, step: 0.05, digits: 2, unit: "×")
+            TitleSlider(title: "缩放", value: $image.scale, range: 0.1...4, step: 0.05, digits: 2, unit: "×",
+                        callout: image.fit == .nineSlice || image.fit == .nineSliceTile ? sliceCallout(nil) : nil)
         }
         TitleSlider(title: "不透明度", value: percent($image.opacity), range: 0...100, step: 1, unit: "%")
         TitleSlider(title: "模糊", value: $image.blur, range: 0...30, step: 0.5, digits: 1, unit: "pt")
@@ -975,41 +1063,332 @@ struct TitleImageEditor: View {
         TitleSlider(title: "夜间压暗", value: percent($image.nightDim), range: 0...80, step: 1, unit: "%")
     }
 
+    static func fitNote(_ fit: TitleImage.Fit) -> String {
+        switch fit {
+        case .fill: return "铺满整个框，多出来的部分裁掉；用「取景」决定保留哪一块（可自动对准人脸）。"
+        case .fit: return "整张图都显示，框里空出来的地方透出纸色。"
+        case .stretch: return "把图拉伸到和框一样大，比例会变形。"
+        case .tile: return "按原图大小（可缩放）从左上角起重复铺满。"
+        case .nineSlice: return "四角保持原样，四边和中间拉伸，适合边框、卷轴、对话框类的图。"
+        case .nineSliceTile: return "四角保持原样，四边和中间重复平铺（花边不会被拉长）。"
+        case .original: return "按原图大小（可缩放）放在框里，不跟着框缩放，超出部分裁掉。"
+        }
+    }
+
+    /// 换了图：新加了照片、还是默认的「居中」时，自动改成对准人脸（多数照片用户想看到的是脸）
+    private var sourcesBinding: Binding<[String]> {
+        Binding(get: { image.sources }, set: { picked in
+            var copy = image
+            let added = picked.filter { !image.sources.contains($0) && !$0.hasPrefix("builtin:") }
+            copy.sources = picked
+            if !added.isEmpty, copy.fit == .fill, copy.framing == .anchor, copy.anchor == .center, copy.zoom <= 1.001 {
+                copy.framing = .auto
+            }
+            image = copy
+        })
+    }
+
+    /// 切到「手动取景」时从当前看到的位置开始，画面不跳
+    private var framingBinding: Binding<TitleImage.Framing> {
+        Binding(get: { image.framing }, set: { framing in
+            guard framing != image.framing else { return }
+            var copy = image
+            if framing == .manual, let source = image.sources.first, let ui = TitleAssets.image(source) {
+                let subject = image.framing == .auto ? TitleSubjectFinder.cached(source) : nil
+                let point: CGPoint
+                if let frameAspect {
+                    let window = TitleCropMath.window(natural: ui.size, frameAspect: frameAspect, spec: image, subject: subject)
+                    point = CGPoint(x: window.midX, y: window.midY)
+                } else if let subject {
+                    point = subject.focus
+                } else {
+                    point = CGPoint(x: 0.5, y: image.anchor == .top ? 0 : (image.anchor == .bottom ? 1 : 0.5))
+                }
+                copy.focusX = Double(min(max(point.x, 0), 1))
+                copy.focusY = Double(min(max(point.y, 0), 1))
+            }
+            copy.framing = framing
+            image = copy
+        })
+    }
+
+    private var cropCallout: (() -> AnyView)? {
+        guard let source = image.sources.first, TitleAssets.image(source) != nil else { return nil }
+        let spec = image
+        let aspect = frameAspect
+        return { AnyView(TitleCropPreview(image: spec, aspect: aspect ?? 2.4)) }
+    }
+
+    private func sliceCallout(_ edge: NineSliceGuide.Edge?) -> (() -> AnyView)? {
+        guard let source = image.sources.first, let ui = TitleAssets.image(source) else { return nil }
+        let spec = image
+        return { AnyView(NineSliceGuideImage(ui: ui, image: spec, highlight: edge).frame(height: 120)) }
+    }
+
     private func percent(_ binding: Binding<Double>) -> Binding<Double> {
         Binding(get: { (binding.wrappedValue * 100).rounded() }, set: { binding.wrappedValue = $0 / 100 })
     }
 }
 
-/// 九宫格示意：原图上画出四条分割线，边角不拉伸、中间拉伸
-struct NineSliceGuide: View {
+/// 拖滑块时浮出的取景小样：按和阅读页一样的取景算法画出头图会露出的那一块
+struct TitleCropPreview: View {
     let image: TitleImage
+    let aspect: CGFloat
+
+    var body: some View {
+        let width: CGFloat = 200
+        let height = min(max(width / max(aspect, 0.2), 44), 160)
+        if let source = image.sources.first, let ui = TitleAssets.image(source) {
+            let rect = TitleCropMath.fillRect(natural: ui.size, in: CGRect(x: 0, y: 0, width: width, height: height), spec: image,
+                                              subject: image.framing == .auto ? TitleSubjectFinder.cached(source) : nil)
+            Image(uiImage: ui)
+                .resizable()
+                .frame(width: rect.width, height: rect.height)
+                .offset(x: rect.minX, y: rect.minY)
+                .frame(width: width, height: height, alignment: .topLeading)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+    }
+}
+
+/// 取景：在原图上画出头图会露出的那一块（取景框），拖动取景框就是手动取景。
+/// 自动取景时标出找到的人脸 / 主体；纹理图不知道框的比例时画一个焦点十字
+struct TitleFramingEditor: View {
+    @Binding var image: TitleImage
+    let frameAspect: CGFloat?
+    @State private var subject: TitleSubject? = nil
+    @State private var subjectKey = ""
+    @State private var dragStart: CGPoint? = nil
 
     var body: some View {
         if let source = image.sources.first, let ui = TitleAssets.image(source) {
             VStack(alignment: .leading, spacing: 6) {
-                Image(uiImage: ui)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxHeight: 140)
-                    .overlay {
-                        GeometryReader { proxy in
-                            let w = proxy.size.width, h = proxy.size.height
-                            Path { path in
-                                for x in [w * image.sliceLeft, w * (1 - image.sliceRight)] {
-                                    path.move(to: CGPoint(x: x, y: 0))
-                                    path.addLine(to: CGPoint(x: x, y: h))
-                                }
-                                for y in [h * image.sliceTop, h * (1 - image.sliceBottom)] {
-                                    path.move(to: CGPoint(x: 0, y: y))
-                                    path.addLine(to: CGPoint(x: w, y: y))
-                                }
-                            }
-                            .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
-                        }
-                    }
-                Text("虚线外的四角保持原样，四边单向拉伸（或平铺），中间区域铺满。").font(.caption).foregroundStyle(.secondary)
+                GeometryReader { proxy in
+                    canvas(ui: ui, size: proxy.size)
+                }
+                .aspectRatio(ui.size.width / max(ui.size.height, 1), contentMode: .fit)
+                .frame(maxHeight: 200)
+                .frame(maxWidth: .infinity)
+                Text(status(source)).font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 4)
+            .onAppear { load(ui, source) }
+            .onChange(of: source) { _, newSource in
+                if let newImage = TitleAssets.image(newSource) { load(newImage, newSource) }
             }
         }
+    }
+
+    private func load(_ ui: UIImage, _ source: String) {
+        guard subjectKey != source else { return }
+        subjectKey = source
+        subject = TitleSubjectFinder.cached(source)
+        if subject == nil {
+            TitleSubjectFinder.load(ui, key: source) { found in
+                if subjectKey == source { subject = found }
+            }
+        }
+    }
+
+    private func status(_ source: String) -> String {
+        var text: String
+        switch image.framing {
+        case .anchor: text = "框里是头图会露出的部分。拖动取景框可以手动取景。"
+        case .auto: text = (subject?.summary ?? "正在找人脸…") + "。拖动取景框可以改成手动。"
+        case .manual: text = frameAspect == nil ? "拖动十字选要保留的地方。" : "拖动取景框选要露出的部分。"
+        }
+        if image.sources.count > 1 {
+            text += image.framing == .manual ? "多张图共用这个位置。" : "这里显示第一张，其余每张各自取景。"
+        }
+        return text
+    }
+
+    @ViewBuilder
+    private func canvas(ui: UIImage, size: CGSize) -> some View {
+        let window = frameAspect.map {
+            TitleCropMath.window(natural: ui.size, frameAspect: $0, spec: image, subject: image.framing == .auto ? subject : nil)
+        }
+        let focus = currentFocus(window)
+        ZStack(alignment: .topLeading) {
+            Image(uiImage: ui).resizable().frame(width: size.width, height: size.height)
+            if let window {
+                let rect = CGRect(x: window.minX * size.width, y: window.minY * size.height,
+                                  width: window.width * size.width, height: window.height * size.height)
+                // 框外压暗
+                Path { path in
+                    path.addRect(CGRect(origin: .zero, size: size))
+                    path.addRect(rect)
+                }
+                .fill(Color.black.opacity(0.45), style: FillStyle(eoFill: true))
+                RoundedRectangle(cornerRadius: 3)
+                    .stroke(Color.white, lineWidth: 2)
+                    .frame(width: rect.width, height: rect.height)
+                    .offset(x: rect.minX, y: rect.minY)
+                    .shadow(color: .black.opacity(0.4), radius: 2)
+            } else {
+                Image(systemName: "plus.viewfinder")
+                    .font(.system(size: 28, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.5), radius: 2)
+                    .position(x: focus.x * size.width, y: focus.y * size.height)
+            }
+            if image.framing == .auto, let subject, subject.kind != .none {
+                let box = subject.bounds
+                RoundedRectangle(cornerRadius: 4)
+                    .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
+                    .frame(width: box.width * size.width, height: box.height * size.height)
+                    .offset(x: box.minX * size.width, y: box.minY * size.height)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .contentShape(Rectangle())
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    guard size.width > 1, size.height > 1 else { return }
+                    if dragStart == nil {
+                        dragStart = window.map { CGPoint(x: $0.midX, y: $0.midY) }
+                            ?? CGPoint(x: value.startLocation.x / size.width, y: value.startLocation.y / size.height)
+                        UISelectionFeedbackGenerator().selectionChanged()
+                    }
+                    guard let start = dragStart else { return }
+                    var center: CGPoint
+                    if let window {
+                        center = CGPoint(x: start.x + value.translation.width / size.width,
+                                         y: start.y + value.translation.height / size.height)
+                        // 取景框不能出图：中心限制在半个框以内
+                        center.x = min(max(center.x, window.width / 2), 1 - window.width / 2)
+                        center.y = min(max(center.y, window.height / 2), 1 - window.height / 2)
+                    } else {
+                        center = CGPoint(x: value.location.x / size.width, y: value.location.y / size.height)
+                    }
+                    var copy = image
+                    copy.framing = .manual
+                    copy.focusX = (Double(min(max(center.x, 0), 1)) * 1000).rounded() / 1000
+                    copy.focusY = (Double(min(max(center.y, 0), 1)) * 1000).rounded() / 1000
+                    if copy != image { image = copy }
+                }
+                .onEnded { _ in dragStart = nil }
+        )
+        .accessibilityLabel("取景框")
+        .accessibilityHint("拖动选择头图露出的部分")
+    }
+
+    private func currentFocus(_ window: CGRect?) -> CGPoint {
+        if let window { return CGPoint(x: window.midX, y: window.midY) }
+        switch image.framing {
+        case .manual: return CGPoint(x: image.focusX, y: image.focusY)
+        case .auto: return subject?.focus ?? CGPoint(x: 0.5, y: 0.5)
+        case .anchor:
+            switch image.anchor {
+            case .top: return CGPoint(x: 0.5, y: 0)
+            case .center: return CGPoint(x: 0.5, y: 0.5)
+            case .bottom: return CGPoint(x: 0.5, y: 1)
+            }
+        }
+    }
+}
+
+/// 九宫格示意：原图上画出四条分割线（可直接拖动），边角不拉伸、中间拉伸
+struct NineSliceGuide: View {
+    enum Edge { case top, bottom, left, right }
+
+    @Binding var image: TitleImage
+    @State private var grabbed: Edge? = nil
+
+    var body: some View {
+        if let source = image.sources.first, let ui = TitleAssets.image(source) {
+            VStack(alignment: .leading, spacing: 6) {
+                GeometryReader { proxy in
+                    NineSliceGuideImage(ui: ui, image: image, highlight: grabbed, handles: true)
+                        .contentShape(Rectangle())
+                        .highPriorityGesture(drag(size: proxy.size))
+                }
+                .aspectRatio(ui.size.width / max(ui.size.height, 1), contentMode: .fit)
+                .frame(maxHeight: 160)
+                .frame(maxWidth: .infinity)
+                Text("直接拖动虚线，或用下面的滑块。虚线外的四角保持原样，四边单向拉伸（或平铺），中间区域铺满。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    private func drag(size: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                guard size.width > 1, size.height > 1 else { return }
+                if grabbed == nil {
+                    // 按下的地方离哪条线最近就拖哪条（28pt 以内）
+                    let p = value.startLocation
+                    let candidates: [(Edge, CGFloat)] = [
+                        (.left, abs(p.x - size.width * image.sliceLeft)),
+                        (.right, abs(p.x - size.width * (1 - image.sliceRight))),
+                        (.top, abs(p.y - size.height * image.sliceTop)),
+                        (.bottom, abs(p.y - size.height * (1 - image.sliceBottom))),
+                    ]
+                    guard let nearest = candidates.min(by: { $0.1 < $1.1 }), nearest.1 < 28 else { return }
+                    grabbed = nearest.0
+                    UISelectionFeedbackGenerator().selectionChanged()
+                }
+                guard let grabbed else { return }
+                let x = min(max(value.location.x / size.width, 0), 1)
+                let y = min(max(value.location.y / size.height, 0), 1)
+                func clamp(_ v: Double) -> Double { (min(max(v, 0), 0.49) * 100).rounded() / 100 }
+                var copy = image
+                switch grabbed {
+                case .left: copy.sliceLeft = clamp(Double(x))
+                case .right: copy.sliceRight = clamp(Double(1 - x))
+                case .top: copy.sliceTop = clamp(Double(y))
+                case .bottom: copy.sliceBottom = clamp(Double(1 - y))
+                }
+                if copy != image { image = copy }
+            }
+            .onEnded { _ in grabbed = nil }
+    }
+}
+
+/// 九宫格分割线画在原图上（编辑区和拖滑块时浮出的小样共用）
+struct NineSliceGuideImage: View {
+    let ui: UIImage
+    let image: TitleImage
+    var highlight: NineSliceGuide.Edge? = nil
+    var handles = false
+
+    var body: some View {
+        Image(uiImage: ui)
+            .resizable()
+            .aspectRatio(contentMode: .fit)
+            .overlay {
+                GeometryReader { proxy in
+                    let w = proxy.size.width, h = proxy.size.height
+                    let lines: [(NineSliceGuide.Edge, CGPoint, CGPoint)] = [
+                        (.left, CGPoint(x: w * image.sliceLeft, y: 0), CGPoint(x: w * image.sliceLeft, y: h)),
+                        (.right, CGPoint(x: w * (1 - image.sliceRight), y: 0), CGPoint(x: w * (1 - image.sliceRight), y: h)),
+                        (.top, CGPoint(x: 0, y: h * image.sliceTop), CGPoint(x: w, y: h * image.sliceTop)),
+                        (.bottom, CGPoint(x: 0, y: h * (1 - image.sliceBottom)), CGPoint(x: w, y: h * (1 - image.sliceBottom))),
+                    ]
+                    ForEach(lines.indices, id: \.self) { index in
+                        let line = lines[index]
+                        let active = highlight == line.0
+                        Path { path in
+                            path.move(to: line.1)
+                            path.addLine(to: line.2)
+                        }
+                        .stroke(active ? Color.orange : Color.accentColor,
+                                style: StrokeStyle(lineWidth: active ? 2.5 : 1.5, dash: active ? [] : [5, 3]))
+                        if handles {
+                            Circle()
+                                .fill(active ? Color.orange : Color.accentColor)
+                                .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
+                                .frame(width: 12, height: 12)
+                                .position(x: (line.1.x + line.2.x) / 2, y: (line.1.y + line.2.y) / 2)
+                        }
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 }
 
@@ -1087,13 +1466,20 @@ struct TitleStructureTab: View {
 
     private let templates = ["第{n}{u}", "{n}", "第{n}章", "Chapter {n}", "CHAPTER {n}", "No.{n}", "— {n} —", "{n}.", "卷{n}", "第{n}回"]
 
+    /// 分组选项：导入的样式带着库里还没有的分组时也列出来（以前显示成空白）
+    private var groupOptions: [(String, String)] {
+        var names = library.groups
+        if !style.group.isEmpty, !names.contains(style.group) { names.append(style.group) }
+        return [("", "不分组")] + names.map { ($0, $0) }
+    }
+
     var body: some View {
         SettingsCard(title: "名称") {
             HStack {
                 Text("样式名")
                 TextField("样式名", text: $style.name).multilineTextAlignment(.trailing)
             }
-            TitleMenuPicker(title: "分组", selection: $style.group, options: [("", "不分组")] + library.groups.map { ($0, $0) })
+            TitleMenuPicker(title: "分组", selection: $style.group, options: groupOptions)
             HStack {
                 Text("说明")
                 TextField("一句话介绍（可选）", text: $style.summary).multilineTextAlignment(.trailing)
@@ -1401,7 +1787,13 @@ struct TitleDecorTab: View {
 struct TitleHeaderTab: View {
     @Binding var style: ChapterTitleStyle
     let theme: TitleThemeColors
+    /// 头图在阅读页上实际排出来的大小（按当前屏幕和阅读设置）
+    var metricsFor: @MainActor (TitleHeader) -> TitleHeaderMetrics
     @State private var section = 0
+    /// 点比例时顺手放宽了「最高占页面」：提示一下
+    @State private var raisedNote: String? = nil
+
+    private var metrics: TitleHeaderMetrics { metricsFor(style.header) }
 
     private let aspects: [(String, Double)] = [("1:1", 1), ("4:3", 4.0 / 3), ("3:2", 1.5), ("16:9", 16.0 / 9), ("2:1", 2), ("2.4:1", 2.4), ("3:1", 3)]
 
@@ -1425,7 +1817,7 @@ struct TitleHeaderTab: View {
     @ViewBuilder
     private var imageSection: some View {
         SettingsCard(title: "图片") {
-            TitleImageEditor(image: $style.header.image, theme: theme)
+            TitleImageEditor(image: $style.header.image, theme: theme, frameAspect: CGFloat(metrics.visibleAspect))
         }
         TitleSectionResetButton(title: "恢复图片参数默认（保留选的图）") {
             var fresh = TitleImage()
@@ -1506,6 +1898,93 @@ struct TitleHeaderTab: View {
         .buttonStyle(.plain)
     }
 
+    // MARK: 比例与实际大小
+
+    private func ratio(_ value: Double) -> String {
+        String(format: value >= 10 ? "%.0f" : "%.2f", value).replacingOccurrences(of: ".00", with: "") + ":1"
+    }
+
+    /// 点常用比例：用户明确要这个比例，「最高占页面」不够时顺手放宽（最多 80%），一次修改、可撤销
+    private func choose(aspect: Double, name: String) {
+        var header = style.header
+        header.aspect = aspect
+        let result = metricsFor(header)
+        raisedNote = nil
+        if result.capped {
+            let needed = (result.neededMaxHeight * 100).rounded(.up) / 100
+            if needed <= 0.8 {
+                header.maxHeight = max(header.maxHeight, needed)
+                raisedNote = "为了保持 \(name)，「最高占页面」放宽到了 \(Int((header.maxHeight * 100).rounded()))%。"
+            } else {
+                header.maxHeight = 0.8
+                raisedNote = "\(name) 在这个屏幕上需要占页面 \(Int((result.neededMaxHeight * 100).rounded()))%，超过上限 80%，已放到最大。"
+            }
+        }
+        style.header = header
+    }
+
+    /// 实际大小：比例被「最高占页面」压扁时说清楚，并给一键放宽
+    @ViewBuilder
+    private var sizeStatus: some View {
+        let m = metrics
+        let w = Int(m.size.width.rounded()), h = Int(m.size.height.rounded())
+        if m.capped {
+            VStack(alignment: .leading, spacing: 6) {
+                Label {
+                    Text("「最高占页面」把高度限制在 \(h) pt：实际比例 \(ratio(m.effectiveAspect))，不是选的 \(ratio(style.header.aspect))，图会被裁得更扁。")
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                }
+                .font(.caption)
+                let needed = (m.neededMaxHeight * 100).rounded(.up)
+                if needed <= 80 {
+                    Button("放宽到 \(Int(needed))%，保持 \(ratio(style.header.aspect))") {
+                        style.header.maxHeight = needed / 100
+                        raisedNote = nil
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.borderless)
+                } else {
+                    Text("这个比例在本机需要占页面 \(Int(needed))%，超过上限 80%；可以选更宽的比例。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .cardFootnote()
+        } else {
+            Text(sizeText(m, w: w, h: h)).font(.caption).foregroundStyle(.secondary).cardFootnote()
+        }
+        if let raisedNote {
+            Text(raisedNote).font(.caption).foregroundStyle(.secondary).cardFootnote()
+        }
+    }
+
+    private func sizeText(_ m: TitleHeaderMetrics, w: Int, h: Int) -> String {
+        var text = "在本机阅读页上：\(w)×\(h) pt（\(ratio(m.effectiveAspect))）。高度 = 宽度 ÷ 宽高比，不超过「最高占页面」。"
+        if m.topExtra > 0.5 {
+            text += "顶到屏幕顶边后，连同上方共露出 \(w)×\(Int(m.visibleSize.height.rounded())) pt（\(ratio(m.visibleAspect))），取景按这个算。"
+        }
+        return text
+    }
+
+    /// 拖比例 / 上限时浮出：实际大小 + 头图会露出的那一块
+    private var sizeCallout: (() -> AnyView)? {
+        let m = metrics
+        let image = style.header.image
+        // 取景小样只对「填充裁切」准确
+        let hasImage = image.fit == .fill && image.sources.first.flatMap { TitleAssets.image($0) } != nil
+        return {
+            AnyView(VStack(spacing: 6) {
+                if hasImage {
+                    TitleCropPreview(image: image, aspect: CGFloat(m.visibleAspect))
+                }
+                Text("\(Int(m.size.width.rounded()))×\(Int(m.size.height.rounded())) pt · \(ratio(m.effectiveAspect))"
+                     + (m.capped ? " · 受上限限制" : ""))
+                    .font(.caption.monospacedDigit().weight(.medium))
+                    .foregroundStyle(m.capped ? Color.orange : Color.primary)
+            })
+        }
+    }
+
     // MARK: 调整
 
     @ViewBuilder
@@ -1525,7 +2004,7 @@ struct TitleHeaderTab: View {
                     ForEach(aspects.indices, id: \.self) { index in
                         let item = aspects[index]
                         let selected = abs(style.header.aspect - item.1) < 0.01
-                        Button { style.header.aspect = item.1 } label: {
+                        Button { choose(aspect: item.1, name: item.0) } label: {
                             Text(item.0)
                                 .font(.caption.weight(selected ? .semibold : .regular))
                                 .padding(.horizontal, 12).padding(.vertical, 6)
@@ -1536,10 +2015,15 @@ struct TitleHeaderTab: View {
                     }
                 }
             }
-            TitleSlider(title: "宽高比", value: $style.header.aspect, range: 0.8...5, step: 0.05, digits: 2, unit: ": 1")
-            TitleSlider(title: "最高占页面", value: Binding(get: { style.header.maxHeight * 100 }, set: { style.header.maxHeight = $0 / 100 }),
-                        range: 10...80, step: 1, unit: "%")
-            Text("头图高度 = 宽度 ÷ 宽高比，但不超过页面高度的这个比例。").font(.caption).foregroundStyle(.secondary).cardFootnote()
+            TitleSlider(title: "宽高比", value: Binding(get: { style.header.aspect }, set: {
+                style.header.aspect = $0
+                raisedNote = nil
+            }), range: 0.8...5, step: 0.05, digits: 2, unit: ": 1", callout: sizeCallout)
+            TitleSlider(title: "最高占页面", value: Binding(get: { style.header.maxHeight * 100 }, set: {
+                style.header.maxHeight = $0 / 100
+                raisedNote = nil
+            }), range: 10...80, step: 1, unit: "%", callout: sizeCallout)
+            sizeStatus
         }
         SettingsCard(title: "铺满与顶边") {
             Toggle("铺满屏幕宽（左右出血）", isOn: $style.header.bleed)
