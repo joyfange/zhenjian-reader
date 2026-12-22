@@ -6,6 +6,8 @@ import CryptoKit
 extension NSAttributedString.Key {
     /// 标题卡片、头图、首字下沉的占位：点按时不当作插图打开
     static let readerTitleCard = NSAttributedString.Key("ZJReaderTitleCard")
+    /// 章首头图「顶到屏幕顶边」：值是页眉处理方式（0 隐藏页眉 · 1 页眉压在图上）
+    static let readerTitleHeaderTop = NSAttributedString.Key("ZJReaderTitleHeaderTop")
 }
 
 // MARK: - 图片资源
@@ -20,6 +22,7 @@ enum TitleAssets {
     private static let cache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 24
+        cache.totalCostLimit = 96 * 1024 * 1024
         return cache
     }()
 
@@ -48,7 +51,7 @@ enum TitleAssets {
         } else {
             image = UIImage(contentsOfFile: directory.appendingPathComponent(source).path)
         }
-        if let image { cache.setObject(image, forKey: source as NSString) }
+        if let image { cache.setObject(image, forKey: source as NSString, cost: ReaderImageCache.cost(of: image)) }
         return image
     }
 
@@ -148,7 +151,13 @@ enum TitleRenderCache {
 
 enum TitleImagePainter {
     private static let context = CIContext(options: nil)
-    private static let blurCache = NSCache<NSString, UIImage>()
+    /// 模糊结果缓存：拖「模糊」滑块时每个半径一张大图，不限数量会越积越多
+    private static let blurCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 8
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
 
     static func blurred(_ image: UIImage, radius: Double, key: String) -> UIImage {
         guard radius > 0.1, let cg = image.cgImage else { return image }
@@ -158,7 +167,7 @@ enum TitleImagePainter {
         let output = input.clampedToExtent().applyingGaussianBlur(sigma: radius * Double(image.scale)).cropped(to: input.extent)
         guard let result = context.createCGImage(output, from: input.extent) else { return image }
         let blurred = UIImage(cgImage: result, scale: image.scale, orientation: image.imageOrientation)
-        blurCache.setObject(blurred, forKey: cacheKey)
+        blurCache.setObject(blurred, forKey: cacheKey, cost: ReaderImageCache.cost(of: blurred))
         return blurred
     }
 
@@ -299,6 +308,8 @@ struct TitleRenderResult {
     var bottomSpacing: CGFloat
     var header: (image: UIImage, path: String, size: CGSize, lineHeight: CGFloat, bleed: Bool)?
     var spacer: CGFloat
+    /// 头图顶到屏幕顶边
+    var headerTop = false
 }
 
 enum ChapterTitleRenderer {
@@ -419,14 +430,16 @@ enum ChapterTitleRenderer {
             headerSource = (image, source)
         }
         let bleed = headerSource != nil && style.header.bleed
+        // 顶到屏幕顶边：头图从屏幕最上边画起（独占一页时标题要上下居中，不顶边）
+        let bleedTop = bleed && style.header.bleedTop && !fullPage
         var headerSize = CGSize.zero
         if headerSource != nil {
             let width = bleed ? env.pageWidth : env.width * CGFloat(min(max(style.header.widthPercent, 0.2), 1))
             let height = min(width / CGFloat(max(style.header.aspect, 0.3)), env.pageHeight * CGFloat(min(max(style.header.maxHeight, 0.1), 0.9)))
             headerSize = CGSize(width: floor(width), height: floor(max(height, 20)))
         }
-        // 出血头图要贴着页面顶边，不留上方空白
-        let spacer: CGFloat = bleed ? 0 : CGFloat(max(style.layout.topMargin, 0))
+        // 顶到屏幕顶边的头图要贴着正文区顶边，不留上方空白（只出血左右时照常留白）
+        let spacer: CGFloat = bleedTop ? 0 : CGFloat(max(style.layout.topMargin, 0))
 
         // 卡片内容
         let canvasWidth = floor(env.width) - 1
@@ -572,26 +585,53 @@ enum ChapterTitleRenderer {
         var header: (image: UIImage, path: String, size: CGSize, lineHeight: CGFloat, bleed: Bool)?
         if let headerSource {
             let (source, name) = headerSource
-            // 出血：画成「屏幕宽 × (正文区上方 + 头图高)」，页面按比例铺满时不变形
-            let canvas = bleed ? CGSize(width: headerSize.width, height: headerSize.height + env.topInset) : headerSize
-            let headerKey = "header|\(name)|\(canvas)|\(bleed)|\(env.theme.isDark)|\(RGBAColor(env.theme.background).hexString)|\(RGBAColor(env.theme.accent).hexString)|\(RGBAColor(env.theme.text).hexString)|\(style.autoDark)|"
+            // 顶到屏幕顶边：画成「屏幕宽 × (正文区上方 + 头图高)」，页面按宽度铺满、底边对齐时不变形
+            let extra = bleedTop ? max(env.topInset, 0) : 0
+            let canvas = CGSize(width: headerSize.width, height: headerSize.height + extra)
+            let headerKey = "header|\(name)|\(canvas)|\(bleed)|\(extra)|\(env.theme.isDark)|\(RGBAColor(env.theme.background).hexString)|\(RGBAColor(env.theme.accent).hexString)|\(RGBAColor(env.theme.text).hexString)|\(style.autoDark)|"
                 + json(style.header)
             if let drawn = TitleRenderCache.path(key: headerKey, persist: persist, make: {
-                drawHeader(source, key: name, spec: style.header, size: canvas, bleed: bleed, env: env, autoDark: style.autoDark)
+                drawHeader(source, key: name, spec: style.header, size: canvas, bleed: bleed, topExtra: extra, env: env,
+                           autoDark: style.autoDark)
             }) {
                 header = (drawn.image, drawn.path, headerSize, headerLine, bleed)
             }
         }
         return TitleRenderResult(card: card.image, cardPath: card.path, cardSize: cardSize, lineHeight: max(ceil(areaHeight), 4),
-                                 bottomSpacing: bottomSpacing, header: header, spacer: spacer)
+                                 bottomSpacing: bottomSpacing, header: header, spacer: spacer, headerTop: bleedTop && header != nil)
     }
 
     // MARK: 组装内容
+
+    /// 长章名自动缩小：超过设定的行数时逐步缩小字号（最小到 70%）
+    private static func fittedNameStyle(_ name: String, style: ChapterTitleStyle, env: TitleEnvironment, align: NSTextAlignment,
+                                        maxWidth: CGFloat, autoDark: Bool) -> TitleTextStyle {
+        var text = style.nameText
+        let limit = style.layout.fitLines
+        guard limit > 0, !name.isEmpty, style.layout.arrangement != .vertical else { return text }
+        let width = max(maxWidth, 10)
+        func lineCount(_ textStyle: TitleTextStyle) -> Int {
+            let string = textStyle.uppercase ? name.uppercased() : name
+            let attributed = NSAttributedString(string: string, attributes: attributes(textStyle, env: env, align: align, autoDark: autoDark))
+            let framesetter = CTFramesetterCreateWithAttributedString(attributed as CFAttributedString)
+            let path = CGPath(rect: CGRect(x: 0, y: 0, width: width, height: 10_000), transform: nil)
+            let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: 0, length: 0), path, nil)
+            return max((CTFrameGetLines(frame) as? [CTLine])?.count ?? 1, 1)
+        }
+        let base = text.size
+        var scale = 1.0
+        while lineCount(text) > limit, scale > 0.73 {
+            scale -= 0.06
+            text.size = base * scale
+        }
+        return text
+    }
 
     private static func buildItems(parts: TitleDisplayParts, style: ChapterTitleStyle, env: TitleEnvironment, align: NSTextAlignment,
                                    contentMax: CGFloat, autoDark: Bool) -> [Item] {
         var items: [Item] = []
         let ornament = style.ornament.kind != .none
+        let nameStyle = fittedNameStyle(parts.name, style: style, env: env, align: align, maxWidth: contentMax, autoDark: autoDark)
         if ornament, style.ornament.position == .above || style.ornament.position == .both { items.append(.ornament) }
 
         var number = parts.number
@@ -611,17 +651,17 @@ enum ChapterTitleRenderer {
                 stack.append(.block(makeBlock(number, style: style.numberText, env: env, align: align, maxWidth: contentMax, autoDark: autoDark)))
             }
             if !name.isEmpty {
-                stack.append(.block(makeBlock(name, style: style.nameText, env: env, align: align, maxWidth: contentMax, autoDark: autoDark)))
+                stack.append(.block(makeBlock(name, style: nameStyle, env: env, align: align, maxWidth: contentMax, autoDark: autoDark)))
             }
             if style.layout.arrangement == .nameAbove { stack.reverse() }
             if between, stack.count == 2 { stack.insert(.ornament, at: 1) }
             items += stack
         case .nameOnly:
             let shown = name.isEmpty ? (number ?? "") : name
-            items.append(.block(makeBlock(shown, style: style.nameText, env: env, align: align, maxWidth: contentMax, autoDark: autoDark)))
+            items.append(.block(makeBlock(shown, style: nameStyle, env: env, align: align, maxWidth: contentMax, autoDark: autoDark)))
         case .inline:
             let numberAttrs = attributes(style.numberText, env: env, align: align, autoDark: autoDark)
-            var nameAttrs = attributes(style.nameText, env: env, align: align, autoDark: autoDark)
+            var nameAttrs = attributes(nameStyle, env: env, align: align, autoDark: autoDark)
             nameAttrs[.paragraphStyle] = numberAttrs[.paragraphStyle]
             let text = NSMutableAttributedString()
             var gradients: [(NSRange, TitleFill)] = []
@@ -635,28 +675,28 @@ enum ChapterTitleRenderer {
                 if !name.isEmpty { text.append(NSAttributedString(string: style.layout.separator, attributes: numberAttrs)) }
             }
             if !name.isEmpty {
-                let string = style.nameText.uppercase ? name.uppercased() : name
+                let string = nameStyle.uppercase ? name.uppercased() : name
                 let range = NSRange(location: text.length, length: (string as NSString).length)
                 text.append(NSAttributedString(string: string, attributes: nameAttrs))
-                if style.nameText.fill.kind == .linear || style.nameText.fill.kind == .radial { gradients.append((range, style.nameText.fill)) }
-                if marker == nil, style.nameText.marker.kind != .none { marker = (style.nameText.marker, range) }
+                if nameStyle.fill.kind == .linear || nameStyle.fill.kind == .radial { gradients.append((range, nameStyle.fill)) }
+                if marker == nil, nameStyle.marker.kind != .none { marker = (nameStyle.marker, range) }
             }
             // 段落样式取章名的行高
             if let paragraph = (nameAttrs[.paragraphStyle] as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle {
-                paragraph.lineHeightMultiple = CGFloat(min(max(style.nameText.lineHeight, 0.7), 3))
+                paragraph.lineHeightMultiple = CGFloat(min(max(nameStyle.lineHeight, 0.7), 3))
                 text.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: text.length))
             }
-            items.append(.block(Block(text: text, size: measure(text, width: contentMax), style: style.nameText,
+            items.append(.block(Block(text: text, size: measure(text, width: contentMax), style: nameStyle,
                                       gradients: gradients, marker: marker)))
         case .sideBySide:
             if let number, !number.isEmpty {
                 let numberBlock = makeBlock(number, style: style.numberText, env: env, align: .center, maxWidth: contentMax * 0.45, autoDark: autoDark)
                 let rest = max(contentMax - numberBlock.size.width - 14, 40)
-                let nameBlock = makeBlock(name.isEmpty ? " " : name, style: style.nameText, env: env,
+                let nameBlock = makeBlock(name.isEmpty ? " " : name, style: nameStyle, env: env,
                                           align: style.layout.align == .trailing ? .right : .left, maxWidth: rest, autoDark: autoDark)
                 items.append(.row(numberBlock, nameBlock))
             } else {
-                items.append(.block(makeBlock(name, style: style.nameText, env: env, align: align, maxWidth: contentMax, autoDark: autoDark)))
+                items.append(.block(makeBlock(name, style: nameStyle, env: env, align: align, maxWidth: contentMax, autoDark: autoDark)))
             }
         case .vertical:
             // 竖排：每个字一行，章名一列、序号在它右边一列（从右往左读）
@@ -669,7 +709,7 @@ enum ChapterTitleRenderer {
             var columns: [Block] = []
             if let volume = parts.volume, style.volume.mode == .above { columns.append(column(volume, style.volume.text)) }
             if let number, !number.isEmpty { columns.append(column(number, style.numberText)) }
-            if !name.isEmpty { columns.append(column(name, style.nameText)) }
+            if !name.isEmpty { columns.append(column(name, nameStyle)) }
             items.append(.columns(columns))
         }
         if let subtitle = parts.subtitle, !subtitle.isEmpty, style.layout.arrangement != .vertical {
@@ -1248,13 +1288,23 @@ enum ChapterTitleRenderer {
 
     // MARK: 头图
 
-    private static func drawHeader(_ source: UIImage, key: String, spec: TitleHeader, size: CGSize, bleed: Bool,
+    /// topExtra：顶到屏幕顶边时画布上方多出的高度（正文区以上）；顶边的渐隐、蒙版不画在这一段（屏幕顶边不需要融进纸色）
+    private static func drawHeader(_ source: UIImage, key: String, spec: TitleHeader, size: CGSize, bleed: Bool, topExtra: CGFloat = 0,
                                    env: TitleEnvironment, autoDark: Bool) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = renderScale()
         format.opaque = false
         let theme = env.theme
-        let maskImage = TitleMaskPainter.mask(spec.mask, canvas: size, scale: format.scale)
+        var maskSpec = spec.mask
+        if topExtra > 0.5 {
+            // 顶边贴着屏幕：只保留底边的形状
+            switch maskSpec.edge {
+            case .top: maskSpec.shape = .none
+            case .both: maskSpec.edge = .bottom
+            case .bottom: break
+            }
+        }
+        let maskImage = TitleMaskPainter.mask(maskSpec, canvas: size, scale: format.scale, topInset: topExtra)
         return UIGraphicsImageRenderer(size: size, format: format).image { renderer in
             let ctx = renderer.cgContext
             let rect = CGRect(origin: .zero, size: size)
@@ -1295,7 +1345,10 @@ enum ChapterTitleRenderer {
                                             locations: [0, 1]) else { return }
             ctx.setBlendMode(.destinationOut)
             let fadeScale = CGFloat(min(max(spec.fadeSize, 0.05), 0.9))
-            let band = size.height * fadeScale
+            // 渐隐范围按头图本身的高度算（顶到屏幕顶边时多出的上方一段不算）
+            let contentHeight = max(size.height - topExtra, 1)
+            let band = contentHeight * fadeScale
+            let topEdge = topExtra <= 0.5
             func fade(from start: CGPoint, to end: CGPoint) {
                 ctx.saveGState()
                 ctx.drawLinearGradient(gradient, start: start, end: end, options: [.drawsAfterEndLocation])
@@ -1307,11 +1360,11 @@ enum ChapterTitleRenderer {
                 fade(from: CGPoint(x: 0, y: size.height - band), to: CGPoint(x: 0, y: size.height))
             case .topBottom:
                 fade(from: CGPoint(x: 0, y: size.height - band * 0.8), to: CGPoint(x: 0, y: size.height))
-                fade(from: CGPoint(x: 0, y: band * 0.8), to: CGPoint(x: 0, y: 0))
+                if topEdge { fade(from: CGPoint(x: 0, y: band * 0.8), to: CGPoint(x: 0, y: 0)) }
             case .edges:
-                let side = min(size.width, size.height) * 0.22 * fadeScale / 0.38
+                let side = min(size.width, contentHeight) * 0.22 * fadeScale / 0.38
                 fade(from: CGPoint(x: 0, y: size.height - side), to: CGPoint(x: 0, y: size.height))
-                fade(from: CGPoint(x: 0, y: side), to: CGPoint(x: 0, y: 0))
+                if topEdge { fade(from: CGPoint(x: 0, y: side), to: CGPoint(x: 0, y: 0)) }
                 fade(from: CGPoint(x: side, y: 0), to: CGPoint(x: 0, y: 0))
                 fade(from: CGPoint(x: size.width - side, y: 0), to: CGPoint(x: size.width, y: 0))
             }
@@ -1406,6 +1459,9 @@ enum ChapterTitleTypesetter {
                 .readerImageAnchorTop: NSNumber(value: true),
             ]
             if header.bleed { extra[.readerImageBleed] = NSNumber(value: true) } else { extra[.readerImageAlign] = NSNumber(value: 1) }
+            if result.headerTop {
+                extra[.readerTitleHeaderTop] = NSNumber(value: style.header.runningHeader == .overlay ? 1 : 0)
+            }
             output.append(placeholder(width: result.cardSize.width, height: header.lineHeight, extra: extra))
             output.append(lineBreak())
         }
@@ -1451,25 +1507,39 @@ enum ChapterTitleTypesetter {
 
     // MARK: EPUB：把章首的 h1–h3 换成标题样式
 
-    static func replaceHeading(in base: NSAttributedString, range: NSRange, chapterTitle: String, layout: LayoutStyle,
-                               geometry: PageGeometry, chapterIndex: Int) -> (text: NSAttributedString, delta: Int)? {
-        guard let style = layout.chapterTitle, !layout.vertical, NSMaxRange(range) <= base.length else { return nil }
-        let heading = (base.string as NSString).substring(with: range)
+    static func replaceHeading(in base: NSAttributedString, range original: NSRange, chapterTitle: String, layout: LayoutStyle,
+                               geometry: PageGeometry, chapterIndex: Int) -> (text: NSAttributedString, delta: Int, range: NSRange)? {
+        guard let style = layout.chapterTitle, !layout.vertical, NSMaxRange(original) <= base.length else { return nil }
+        let heading = (base.string as NSString).substring(with: original)
             .replacingOccurrences(of: "\u{2028}", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
-            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{3000}")))
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{3000}\u{FFFC}")))
         let titleText = heading.isEmpty ? chapterTitle : heading
-        let skip = style.header.skipWhenChapterHasImage && chapterOpensWithImage(base, titleRange: range)
+        guard !titleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let skip = style.header.skipWhenChapterHasImage && chapterOpensWithImage(base, titleRange: original)
+        // 书里标题前面只有空白和盒子占位（标题所在块的上内边距、上边框）时一并换掉：
+        // 上方留白以标题样式的「上方留白」为准，头图顶到屏幕顶边时也真的在页首
+        var range = original
+        if original.location > 0, style.layout.bookSpacing != .keep || style.header.bleedsToTop,
+           (0..<original.location).allSatisfy({ isRemovableLead(base, at: $0, headingEnd: NSMaxRange(original)) }) {
+            range = NSRange(location: 0, length: NSMaxRange(original))
+        }
         let env = TitleEnvironment(layout: layout, width: geometry.textFrame.width, geometry: geometry, chapterIndex: chapterIndex)
         let block = NSMutableAttributedString(attributedString: self.block(title: titleText, subtitle: nil, style: style, layout: layout,
                                                                           env: env, includeHeader: !skip))
         guard block.length > 0 else { return nil }
-        let endsWithBreak = range.length > 0 && [0x0A, 0x2028].contains((base.string as NSString).character(at: NSMaxRange(range) - 1))
-        if endsWithBreak { block.append(lineBreak()) }
+        let endsWithBreak = range.length > 0 && [0x0A, 0x2028, 0x2029].contains((base.string as NSString).character(at: NSMaxRange(range) - 1))
+        // 补出来的标题（原文没有标题）后面也要换行
+        if endsWithBreak || (range.length == 0 && base.length > 0) {
+            block.append(lineBreak())
+        }
         var delta = block.length - range.length
         shiftDecorations(in: base, after: NSMaxRange(range), by: delta)
         let replaced = NSMutableAttributedString(attributedString: base)
         replaced.replaceCharacters(in: range, with: block)
+        let fullPage = style.layout.fullPage
+        normalizeSpacing(after: range.location + block.length, in: replaced, mode: style.layout.bookSpacing,
+                         titleGap: fullPage ? 0 : CGFloat(max(style.layout.bottomSpacing, 0)), bodySize: CGFloat(layout.fontSize))
         if style.dropCap.enabled {
             let inserted = TitleDropCapper.apply(to: replaced, from: range.location + block.length, width: env.width,
                                                  style: style, env: env)
@@ -1478,7 +1548,142 @@ enum ChapterTitleTypesetter {
                 delta += 1
             }
         }
-        return (replaced, delta)
+        return (replaced, delta, range)
+    }
+
+    /// EPUB 章节里没有 h1–h3：正文第一段就是章名（书里用普通段落写标题）时换掉这一段，否则在章首补一个标题
+    static func missingHeadingRange(in base: NSAttributedString, chapterTitle: String) -> NSRange {
+        let string = base.string as NSString
+        let length = string.length
+        var index = 0
+        while index < length, isBlank(base, at: index) { index += 1 }
+        guard index < length else { return NSRange(location: 0, length: 0) }
+        let paragraph = string.paragraphRange(for: NSRange(location: index, length: 0))
+        let skipped = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{3000}\u{00A0}\u{FFFC}\u{2028}"))
+        func squash(_ text: String) -> String {
+            var view = String.UnicodeScalarView()
+            for scalar in text.unicodeScalars where !skipped.contains(scalar) { view.append(scalar) }
+            return String(view)
+        }
+        let first = squash(string.substring(with: paragraph))
+        let title = squash(chapterTitle)
+        // 只认和目录章名一样（或只差一两个标点）的第一段，避免把正文当标题吃掉
+        if !first.isEmpty, !title.isEmpty,
+           first == title || (abs(first.count - title.count) <= 2 && (title.hasPrefix(first) || first.hasPrefix(title))) {
+            return paragraph
+        }
+        return NSRange(location: 0, length: 0)
+    }
+
+    /// 有可见的文字（只有插图的封面页、插画页不补标题）
+    static func hasVisibleText(_ text: NSAttributedString) -> Bool {
+        let string = text.string as NSString
+        let limit = min(string.length, 4000)
+        for index in 0..<limit where string.character(at: index) != 0xFFFC && !isBlank(text, at: index) { return true }
+        return false
+    }
+
+    /// 标题前面可以一并换掉的内容：空白，以及盒子占位行——只限标题自己的盒子（在标题后不远处结束），
+    /// 或看不见的外层盒子（没有背景、边框、阴影，只有内边距）；整章套着带背景 / 边框的外框时不动，免得外框缺了顶边
+    private static func isRemovableLead(_ text: NSAttributedString, at index: Int, headingEnd: Int) -> Bool {
+        guard isBlank(text, at: index) else { return false }
+        guard let stack = text.attribute(.readerBlockDecorations, at: index, effectiveRange: nil) as? [BlockDecoration] else { return true }
+        return stack.allSatisfy { decoration in
+            if decoration.end <= headingEnd + 4 { return true }
+            let visible = decoration.background != nil || decoration.edges.contains(where: \.isVisible)
+                || decoration.backgroundImage != nil || !decoration.layers.isEmpty || decoration.boxShadow != nil
+            return !visible
+        }
+    }
+
+    /// 空白字符、只占高度的盒子占位（没有图片、不是分隔线）
+    private static func isBlank(_ text: NSAttributedString, at index: Int) -> Bool {
+        let char = (text.string as NSString).character(at: index)
+        if char == 0xFFFC {
+            return text.attribute(.readerImagePath, at: index, effectiveRange: nil) == nil
+                && text.attribute(.readerRuleColor, at: index, effectiveRange: nil) == nil
+        }
+        guard let scalar = UnicodeScalar(char) else { return false }
+        return CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{3000}\u{00A0}\u{2028}\u{2029}")).contains(scalar)
+    }
+
+    /// 标题之后、正文第一段之前（书里标题的下内边距 / 下边框占位、分隔线等）的段距。
+    /// 段落样式里的段前距、段后距是相加的，而 CSS 里相邻的外边距会合并成较大的一个——书里标题的下外边距、
+    /// 分隔线的上下外边距、正文第一段的上外边距叠在一起，加上标题样式自己的「标题下方间距」，标题和正文之间就空出一大段。
+    /// collapse：按 CSS 合并相邻边距（标题下方间距也参与合并），单个边距最多 1.5 个正文字号；
+    /// remove：书里的这些边距都去掉，只留「标题下方间距」（有分隔线时线的上下各一份）；keep：原样
+    static func normalizeSpacing(after start: Int, in text: NSMutableAttributedString, mode: TitleBookSpacing,
+                                 titleGap: CGFloat, bodySize: CGFloat) {
+        guard mode != .keep, start < text.length else { return }
+        let string = text.string as NSString
+        let cap = max(bodySize, 10) * 1.5
+        var previousAfter = titleGap
+        var sawDecoration = false
+        var index = start
+        var steps = 0
+        func update(_ range: NSRange, _ change: (NSMutableParagraphStyle) -> Void) {
+            var found: [(NSRange, NSParagraphStyle)] = []
+            text.enumerateAttribute(.paragraphStyle, in: range) { value, subrange, _ in
+                if let style = value as? NSParagraphStyle { found.append((subrange, style)) }
+            }
+            for (subrange, style) in found {
+                guard let copy = style.mutableCopy() as? NSMutableParagraphStyle else { continue }
+                change(copy)
+                text.addAttribute(.paragraphStyle, value: copy, range: subrange)
+            }
+        }
+        func firstStyle(_ range: NSRange) -> NSParagraphStyle? {
+            text.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle
+        }
+        while index < string.length, steps < 16 {
+            steps += 1
+            let paragraph = string.paragraphRange(for: NSRange(location: index, length: 0))
+            guard paragraph.length > 0 else { break }
+            var isBody = false
+            var decorated = false
+            for offset in paragraph.location..<NSMaxRange(paragraph) {
+                let char = string.character(at: offset)
+                if char == 0xFFFC {
+                    if text.attribute(.readerImagePath, at: offset, effectiveRange: nil) != nil { isBody = true; break }
+                    if text.attribute(.readerRuleColor, at: offset, effectiveRange: nil) != nil
+                        || text.attribute(.readerBlockDecorations, at: offset, effectiveRange: nil) != nil { decorated = true }
+                } else if !isBlank(text, at: offset) {
+                    isBody = true
+                    break
+                }
+            }
+            let before = firstStyle(paragraph)?.paragraphSpacingBefore ?? 0
+            if isBody {
+                // 正文第一段：只改段前距
+                let value: CGFloat
+                switch mode {
+                case .remove: value = sawDecoration ? titleGap : 0
+                default: value = max(min(before, cap) - previousAfter, 0)
+                }
+                if abs(value - before) > 0.01 { update(paragraph) { $0.paragraphSpacingBefore = value } }
+                return
+            }
+            sawDecoration = sawDecoration || decorated
+            let after = firstStyle(paragraph)?.paragraphSpacing ?? 0
+            switch mode {
+            case .remove:
+                update(paragraph) {
+                    $0.paragraphSpacingBefore = 0
+                    $0.paragraphSpacing = 0
+                }
+                previousAfter = 0
+            default:
+                let newBefore = max(min(before, cap) - previousAfter, 0)
+                let newAfter = min(after, cap)
+                update(paragraph) {
+                    $0.paragraphSpacingBefore = newBefore
+                    $0.paragraphSpacing = newAfter
+                }
+                // 合并：下一段的段前距和这一段的段后距取大的
+                previousAfter = newAfter
+            }
+            index = NSMaxRange(paragraph)
+        }
     }
 
     /// 标题前后紧挨着真正的插图（章首图）。

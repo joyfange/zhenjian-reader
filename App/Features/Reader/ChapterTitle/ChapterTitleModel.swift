@@ -307,6 +307,8 @@ struct TitleCleanup: Codable, Hashable {
     var namePrefix = ""
     var nameSuffix = ""
     var subtitle: TitleSubtitleMode = .split
+    /// EPUB 章节正文里没有 h1–h3 标题时，按目录里的章名补一个标题
+    var insertMissing = false
 }
 
 enum TitleArrangement: String, Codable, CaseIterable, Identifiable {
@@ -373,6 +375,23 @@ struct TitleLayout: Codable, Hashable {
     var fullPage = false
     /// 左右各缩进（pt）
     var sideInset: Double = 0
+    /// EPUB：替换掉书里的章首标题后，书里标题前后自带的留白（标题的边距、内边距，后面分隔线的边距）怎么处理
+    var bookSpacing: TitleBookSpacing = .collapse
+    /// 长章名自动缩小，尽量排进几行（0 = 不缩小）；最多缩到原字号的 70%
+    var fitLines = 0
+}
+
+/// 书中章首标题自带的留白（EPUB）
+enum TitleBookSpacing: String, Codable, CaseIterable, Identifiable {
+    case keep, collapse, remove
+    var id: String { rawValue }
+    var name: String {
+        switch self {
+        case .keep: return "保留"
+        case .collapse: return "合并（推荐）"
+        case .remove: return "去掉"
+        }
+    }
 }
 
 // MARK: - 卡片、图片
@@ -540,8 +559,12 @@ struct TitleHeader: Codable, Hashable {
     var aspect: Double = 2.4
     /// 最高占页面高度的比例
     var maxHeight: Double = 0.4
-    /// 出血：铺满屏幕左右并顶到屏幕上边
+    /// 出血：铺满屏幕左右（屏幕宽）
     var bleed = false
+    /// 顶到屏幕顶边（只在出血时有效）：章首页头图从屏幕最上边开始，铺到状态栏、页眉和上边距下面
+    var bleedTop = false
+    /// 头图顶到屏幕顶边的那一页，页眉（章节名等）怎么办
+    var runningHeader: TitleRunningHeader = .hide
     /// 不出血时的宽度（占正文宽度）
     var widthPercent: Double = 1
     var radius: Double = 10
@@ -559,6 +582,23 @@ struct TitleHeader: Codable, Hashable {
     var mask = TitleHeaderMask()
     /// 叠色：在图上盖一层颜色或渐变（如渐变到背景色，让图融进纸面）
     var overlay: TitleFill = .none
+}
+
+extension TitleHeader {
+    /// 实际是否顶到屏幕顶边
+    var bleedsToTop: Bool { bleed && bleedTop }
+}
+
+/// 头图顶到屏幕顶边时页眉的处理
+enum TitleRunningHeader: String, Codable, CaseIterable, Identifiable {
+    case hide, overlay
+    var id: String { rawValue }
+    var name: String {
+        switch self {
+        case .hide: return "隐藏页眉"
+        case .overlay: return "页眉压在图上"
+        }
+    }
 }
 
 /// 头图蒙版：把图的边缘裁成不规则形状，露出下面的纸色
@@ -766,7 +806,17 @@ enum TitleCodec {
     }
 
     static func style(from object: Any) -> ChapterTitleStyle? {
-        decode(ChapterTitleStyle.self, from: object, defaults: ChapterTitleStyle())
+        decode(ChapterTitleStyle.self, from: migrated(object), defaults: ChapterTitleStyle())
+    }
+
+    /// 旧数据升级：v0.60.2 及以前的「出血」同时包含「顶到屏幕上边」，拆成两个开关后保持原来的意思
+    static func migrated(_ object: Any) -> Any {
+        guard var root = object as? [String: Any], var header = root["header"] as? [String: Any] else { return object }
+        if header["bleedTop"] == nil, (header["bleed"] as? Bool) == true {
+            header["bleedTop"] = true
+            root["header"] = header
+        }
+        return root
     }
 
     private static func merge(_ base: Any, _ incoming: Any) -> Any {

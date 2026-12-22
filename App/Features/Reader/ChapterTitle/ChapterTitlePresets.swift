@@ -48,6 +48,21 @@ enum TitlePresets {
         }
     }
 
+    /// 通顶头图：头图铺满屏幕宽并顶到屏幕顶边（章首页不显示页眉），底边柔和地融进纸色，压图小卡片带头像
+    private static func fullBleedCard(_ id: String, _ name: String, image: String, card: String, ink: String, accent: String) -> ChapterTitleStyle {
+        var style = headerCard(id, name, image: image, card: card, cardNight: card, ink: ink, accent: accent)
+        style.summary = "插画从屏幕最顶端铺下来，章首页不显示页眉；压图小卡片带插画主角头像"
+        style.header.bleed = true
+        style.header.bleedTop = true
+        style.header.runningHeader = .hide
+        style.header.aspect = 1.9
+        style.header.radius = 0
+        style.header.mask = TitleHeaderMask(shape: .soft, edge: .bottom, depth: 0.16)
+        style.header.overlap = 24
+        style.layout.bottomSpacing = 24
+        return style
+    }
+
     static let all: [ChapterTitleStyle] = [
         make("quiet", "静页余白", "极简居中，序号小字疏排，以一道细线收束留白") { s in
             s.numberText = .small(.theme(.muted), scale: 0.68, weight: 400, spacing: 0.3)
@@ -175,6 +190,8 @@ enum TitlePresets {
                    ink: "#F3E7C9", accent: "#E8B44C"),
         headerCard("owl", "头图卡片 · 书堆猫头鹰", image: "builtin:head_owl", card: "#3B2A20", cardNight: "#3B2A20",
                    ink: "#F6EAD3", accent: "#D9A55B"),
+        fullBleedCard("owl-top", "通顶头图 · 书堆猫头鹰", image: "builtin:head_owl", card: "#3B2A20", ink: "#F6EAD3", accent: "#D9A55B"),
+        fullBleedCard("fox-top", "通顶头图 · 提灯小狐", image: "builtin:head_fox", card: "#26304A", ink: "#F3E7C9", accent: "#E8B44C"),
         make("banner", "卷首横幅", "插画铺满屏幕顶端并渐隐，章名叠在画上") { s in
             s.layout.arrangement = .numberAbove
             s.layout.bottomSpacing = 30
@@ -184,6 +201,7 @@ enum TitlePresets {
             s.header.image.brightness = 0.62
             s.header.image.nightDim = 0.2
             s.header.bleed = true
+            s.header.bleedTop = true
             s.header.aspect = 1.6
             s.header.fade = .bottom
             s.header.placement = .behind

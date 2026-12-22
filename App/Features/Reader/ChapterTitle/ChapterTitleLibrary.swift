@@ -256,9 +256,14 @@ final class ChapterTitleLibrary: ObservableObject {
     func importCode(_ text: String) -> [ChapterTitleStyle] {
         var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         var raw: Data?
-        if trimmed.hasPrefix(Self.codePrefix) {
-            trimmed.removeFirst(Self.codePrefix.count)
-            raw = Data(base64Encoded: trimmed.replacingOccurrences(of: "\n", with: ""))
+        if !trimmed.hasPrefix("{"), let prefix = trimmed.range(of: Self.codePrefix) {
+            // 分享码前面可能带着别的文字（「复制这段：ZJTITLE:…」）：从前缀后面取
+            trimmed = String(trimmed[prefix.upperBound...])
+            // 聊天软件转发时可能夹进换行、空格：去掉所有空白再解码
+            var view = String.UnicodeScalarView()
+            for scalar in trimmed.unicodeScalars where !CharacterSet.whitespacesAndNewlines.contains(scalar) { view.append(scalar) }
+            let compact = String(view)
+            raw = Data(base64Encoded: compact, options: .ignoreUnknownCharacters)
         } else {
             raw = trimmed.data(using: .utf8)
         }
@@ -271,7 +276,9 @@ final class ChapterTitleLibrary: ObservableObject {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         guard let raw = try? Data(contentsOf: url) else { return [] }
-        if let text = String(data: raw, encoding: .utf8), text.hasPrefix(Self.codePrefix) { return importCode(text) }
+        if let text = String(data: raw, encoding: .utf8), text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(Self.codePrefix) {
+            return importCode(text)
+        }
         return importData(raw)
     }
 

@@ -292,11 +292,18 @@ final class ReaderViewModel: ObservableObject {
                 var base: NSAttributedString = converted.text
                 anchors = converted.anchors
                 // 章节标题样式：把章首的 h1–h3 换成标题样式排出的标题（和 TXT 一样）；在替换净化之前做，位置才准
-                if let range = converted.titleRange,
+                // 章节里没有 h1–h3 时（标题样式开了「按目录补标题」）：第一段就是章名就换掉它，否则在章首补一个
+                var headingRange = converted.titleRange
+                if headingRange == nil, let titleStyle = style.chapterTitle, titleStyle.cleanup.insertMissing, !style.vertical,
+                   ChapterTitleTypesetter.hasVisibleText(base) {
+                    headingRange = ChapterTitleTypesetter.missingHeadingRange(in: base, chapterTitle: chapter.title)
+                }
+                if let range = headingRange,
                    let result = ChapterTitleTypesetter.replaceHeading(in: base, range: range, chapterTitle: chapter.title,
                                                                       layout: style, geometry: geometry, chapterIndex: index) {
                     base = result.text
-                    anchors = anchors.mapValues { $0 >= NSMaxRange(range) ? $0 + result.delta : min($0, range.location) }
+                    let used = result.range
+                    anchors = anchors.mapValues { $0 >= NSMaxRange(used) ? $0 + result.delta : min($0, used.location) }
                 }
                 if processor.isIdentity {
                     text = base

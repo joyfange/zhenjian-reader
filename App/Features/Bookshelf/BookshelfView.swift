@@ -945,7 +945,9 @@ struct ShelfGroupsView: View {
                     }
                 }
                 .onDelete { offsets in
-                    for index in offsets { store.deleteGroup(store.groups[index].id) }
+                    // 先取出要删的分组 id 再逐个删：边删边按下标取会删错（甚至越界）
+                    let ids = offsets.filter { store.groups.indices.contains($0) }.map { store.groups[$0].id }
+                    for id in ids { store.deleteGroup(id) }
                 }
                 .onMove { store.moveGroups(from: $0, to: $1) }
             }.glassListRow() }

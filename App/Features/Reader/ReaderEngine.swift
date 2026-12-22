@@ -141,6 +141,61 @@ enum ChapterTypesetter {
     }
 }
 
+/// 页面上一张铺满屏幕宽的图
+struct BleedImageItem {
+    var path: String
+    /// 占位在页面视图（正文区）坐标里的范围
+    var rect: CGRect
+    /// 章首头图（标题样式画的图，画布已按屏幕宽排好，按宽度铺满、底边对齐即可，不能再裁切）
+    var isTitleHeader = false
+    /// 头图顶到屏幕顶边：页眉处理方式（0 隐藏 · 1 压在图上）；nil = 不顶边
+    var headerTopMode: Int?
+
+    /// 在这一页的最上面（上面没有别的内容）
+    var isAtTop: Bool { rect.minY < 2 }
+}
+
+/// 铺满屏幕宽的图怎么放
+enum BleedImageLayout {
+    /// 标题头图：按宽度等比缩放、底边对齐 bottom，visibleTop 以上裁掉（顶到屏幕顶边时 visibleTop = 0 正好露出整张画布）
+    static func titleHeaderView(image: UIImage, width: CGFloat, visibleTop: CGFloat, bottom: CGFloat) -> UIView {
+        let container = UIView(frame: CGRect(x: 0, y: visibleTop, width: width, height: max(bottom - visibleTop, 1)))
+        container.clipsToBounds = true
+        container.isUserInteractionEnabled = false
+        let fullHeight = image.size.width > 0 ? width * image.size.height / image.size.width : container.bounds.height
+        let imageView = UIImageView(image: image)
+        imageView.contentMode = .scaleToFill
+        imageView.frame = CGRect(x: 0, y: container.bounds.height - fullHeight, width: width, height: fullHeight)
+        container.addSubview(imageView)
+        return container
+    }
+
+    /// 书内插图：按比例填满，在页首时往上铺到 top
+    static func illustrationView(image: UIImage, frame: CGRect) -> UIView {
+        let imageView = UIImageView(image: image)
+        imageView.contentMode = .scaleAspectFill
+        imageView.clipsToBounds = true
+        imageView.isUserInteractionEnabled = false
+        imageView.frame = frame
+        return imageView
+    }
+
+    /// 页眉压在顶边头图上时垫一层纸色渐变，保证页眉文字看得清（日夜间都用当前纸色）
+    static func headerScrim(color: UIColor, width: CGFloat, height: CGFloat) -> UIView {
+        let view = ScrimView(frame: CGRect(x: 0, y: 0, width: width, height: max(height, 1)))
+        view.isUserInteractionEnabled = false
+        view.gradient.colors = [color.withAlphaComponent(0.86).cgColor, color.withAlphaComponent(0.6).cgColor,
+                                color.withAlphaComponent(0).cgColor]
+        view.gradient.locations = [0, 0.6, 1]
+        return view
+    }
+
+    private final class ScrimView: UIView {
+        override class var layerClass: AnyClass { CAGradientLayer.self }
+        var gradient: CAGradientLayer { layer as! CAGradientLayer }
+    }
+}
+
 /// CoreText 分页：逐帧排版，取每帧可见范围作为一页
 enum Paginator {
     static func paginate(_ framesetter: CTFramesetter, length: Int, size: CGSize, vertical: Bool = false) -> [NSRange] {
@@ -256,15 +311,14 @@ final class CoreTextPageView: UIView {
                                         vertical ? VerticalText.frameAttributes : nil)
     }
 
-    /// 视图坐标里一点对应的字符位置（章节排版文本里的偏移）
-    /// 这一页上「贴顶出血」头图的占位：图片路径和占位在视图坐标里的范围（横排）
-    func bleedImages() -> [(path: String, rect: CGRect)] {
+    /// 这一页上铺满屏幕宽的图（出血头图、占满正文宽度的书内插图）的占位：图片路径和占位在视图坐标里的范围（横排）
+    func bleedImages() -> [BleedImageItem] {
         guard !vertical, let framesetter, range.length > 0 else { return [] }
         let frame = makeFrame(framesetter)
         guard let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else { return [] }
         var origins = [CGPoint](repeating: .zero, count: lines.count)
         CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
-        var result: [(path: String, rect: CGRect)] = []
+        var result: [BleedImageItem] = []
         for (index, line) in lines.enumerated() {
             guard let runs = CTLineGetGlyphRuns(line) as? [CTRun] else { continue }
             for run in runs {
@@ -274,13 +328,17 @@ final class CoreTextPageView: UIView {
                 let rect = runRect(run, line: line, origin: origins[index])
                 let height = (attributes[NSAttributedString.Key.readerImageFitSize.rawValue] as? NSValue)?.cgSizeValue.height
                     ?? rect.height
+                let isTitle = attributes[NSAttributedString.Key.readerTitleCard.rawValue] != nil
+                let top = (attributes[NSAttributedString.Key.readerTitleHeaderTop.rawValue] as? NSNumber)?.intValue
                 if attributes[NSAttributedString.Key.readerImageAnchorTop.rawValue] != nil {
                     // 压图：顶边对齐占位顶边
-                    result.append((path, CGRect(x: 0, y: bounds.height - rect.maxY, width: bounds.width, height: height)))
+                    result.append(BleedImageItem(path: path, rect: CGRect(x: 0, y: bounds.height - rect.maxY, width: bounds.width, height: height),
+                                                 isTitleHeader: isTitle, headerTopMode: top))
                     continue
                 }
                 let maxY = bounds.height - (rect.midY - height / 2)
-                result.append((path, CGRect(x: 0, y: maxY - height, width: bounds.width, height: height)))
+                result.append(BleedImageItem(path: path, rect: CGRect(x: 0, y: maxY - height, width: bounds.width, height: height),
+                                             isTitleHeader: isTitle, headerTopMode: top))
             }
         }
         return result

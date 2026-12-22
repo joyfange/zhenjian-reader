@@ -9,6 +9,8 @@ struct ReaderSettingsSheet: View {
     let systemDark: Bool
 
     @ObservedObject private var replaceRules = ReplaceRuleStore.shared
+    /// 标题样式库：改了样式（或本书开关）后这里的摘要、开关立即跟着变
+    @ObservedObject private var titleLibrary = ChapterTitleLibrary.shared
     @State private var fonts: [ImportedFont] = []
     @State private var message: String?
     @State private var confirmsReset = false
@@ -267,13 +269,31 @@ struct ReaderSettingsSheet: View {
             NavigationLink {
                 ChapterTitleHomePage(settings: settings, systemDark: systemDark, sampleTitle: sampleTitle, sampleBody: sampleBody, bookID: bookID, isRichBook: isEPUB)
             } label: {
-                navLine("标题样式", detail: ChapterTitleLibrary.shared.summary(bookID: bookID))
+                navLine("标题样式", detail: titleLibrary.summary(bookID: bookID))
             }
             .buttonStyle(.plain)
-            ValueSlider(title: "标题字号（比正文大）", value: $settings.titleSizeDelta, range: 0...16, step: 1,
-                        format: { "+" + ValueSlider.integer($0) }, unit: "pt")
-            Toggle("标题居中", isOn: $settings.titleCentered)
-            Toggle("标题加粗", isOn: $settings.titleBold)
+            if let bookID {
+                // 快速开关：本书不用标题样式（书里自带的标题照原样显示），再打开就跟随全局
+                Toggle("本书使用标题样式", isOn: Binding(get: { titleStyleInUse }, set: { on in
+                    if on {
+                        titleLibrary.selectForBook(bookID, nil)
+                        if titleLibrary.effectiveStyle(bookID: bookID, format: isEPUB ? "epub" : "txt") == nil {
+                            // 全局没有（或生效范围不含这类书）：本书单独用全局样式，没有全局样式时用默认样式
+                            titleLibrary.selectForBook(bookID, titleLibrary.data.globalID ?? (TitlePresets.prefix + "quiet"))
+                        }
+                    } else {
+                        titleLibrary.selectForBook(bookID, "")
+                    }
+                }))
+            }
+            if titleStyleInUse {
+                Text("标题的字体、字号、对齐、间距在「标题样式」里设置。").font(.caption).foregroundStyle(.secondary).cardFootnote()
+            } else {
+                ValueSlider(title: "标题字号（比正文大）", value: $settings.titleSizeDelta, range: 0...16, step: 1,
+                            format: { "+" + ValueSlider.integer($0) }, unit: "pt")
+                Toggle("标题居中", isOn: $settings.titleCentered)
+                Toggle("标题加粗", isOn: $settings.titleBold)
+            }
             if isEPUB {
                 Toggle("使用书内样式", isOn: $settings.publisherStyles)
                 Text("关闭后 EPUB 的颜色、字体、对齐与缩进都按上面的设置显示。")
@@ -282,6 +302,12 @@ struct ReaderSettingsSheet: View {
                     .cardFootnote()
             }
         }
+    }
+
+    /// 当前书（没有书时按全局）实际在用标题样式
+    private var titleStyleInUse: Bool {
+        if let bookID { return titleLibrary.effectiveStyle(bookID: bookID, format: isEPUB ? "epub" : "txt") != nil }
+        return titleLibrary.globalStyle != nil
     }
 
     // MARK: 背景

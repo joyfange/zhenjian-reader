@@ -150,6 +150,8 @@ struct ReaderView: View {
             ReadingStatsStore.shared.endReading()
             restoreScreenSettings()
             OrientationLock.apply(.portrait)
+            // 退出阅读页时立刻存下阅读进度（不等 SwiftData 自动保存）
+            try? modelContext.save()
         }
         .onChange(of: orientationRaw) { _, _ in OrientationLock.apply(ReaderOrientation.current.mask) }
         .onChange(of: vm.isConfigured) { _, configured in
@@ -160,6 +162,8 @@ struct ReaderView: View {
                 ReadingStatsStore.shared.beginReading(vm.book.id)
             } else {
                 ReadingStatsStore.shared.endReading()
+                // 切到后台：立刻存下阅读进度，之后被系统结束或划掉也不会回到旧位置
+                if phase == .background { try? modelContext.save() }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: BookCloser.willClose)) { _ in

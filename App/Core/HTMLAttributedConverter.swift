@@ -148,13 +148,22 @@ enum ReaderImageCache {
     private static let cache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 40
+        // 按解码后的像素大小计成本：大插图多的书不会只按张数缓存到几百 MB
+        cache.totalCostLimit = 160 * 1024 * 1024
         return cache
     }()
+
+    /// 一张图解码后大约占的内存（字节）
+    static func cost(of image: UIImage) -> Int {
+        let width = image.cgImage.map { Double($0.width) } ?? Double(image.size.width * image.scale)
+        let height = image.cgImage.map { Double($0.height) } ?? Double(image.size.height * image.scale)
+        return Int(min(width * height * 4, Double(Int.max / 2)))
+    }
 
     static func image(at path: String) -> UIImage? {
         if let cached = cache.object(forKey: path as NSString) { return cached }
         guard let image = UIImage(contentsOfFile: path) else { return nil }
-        cache.setObject(image, forKey: path as NSString)
+        cache.setObject(image, forKey: path as NSString, cost: cost(of: image))
         return image
     }
     static func removeAll() {
@@ -162,7 +171,7 @@ enum ReaderImageCache {
     }
     /// 刚画好的图（标题卡片等）直接放进缓存，不用再从文件读
     static func store(_ image: UIImage, at path: String) {
-        cache.setObject(image, forKey: path as NSString)
+        cache.setObject(image, forKey: path as NSString, cost: cost(of: image))
     }
 }
 

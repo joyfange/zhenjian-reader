@@ -32,7 +32,8 @@ enum TitleMaskPainter {
     }
 
     /// 画好的灰度蒙版（像素尺寸 = canvas × scale）；不需要蒙版时返回 nil
-    static func mask(_ mask: TitleHeaderMask, canvas: CGSize, scale: CGFloat) -> CGImage? {
+    /// topInset：画布上方不属于头图本身的高度（头图顶到屏幕顶边时）：这一段始终保留，形状深度按头图本身的高度算
+    static func mask(_ mask: TitleHeaderMask, canvas: CGSize, scale: CGFloat, topInset: CGFloat = 0) -> CGImage? {
         guard isActive(mask), canvas.width > 1, canvas.height > 1 else { return nil }
         let width = Int(ceil(canvas.width * scale)), height = Int(ceil(canvas.height * scale))
         guard width > 0, height > 0,
@@ -43,24 +44,29 @@ enum TitleMaskPainter {
         UIGraphicsPushContext(ctx)
         let rect = CGRect(origin: .zero, size: canvas)
         var blur: CGFloat = 0
+        let inset = min(max(topInset, 0), canvas.height - 1)
         if mask.shape == .custom {
-            UIColor.black.setFill()
+            // 自选图只铺在头图本身的范围；上方多出的一段保留
+            let content = CGRect(x: 0, y: inset, width: canvas.width, height: canvas.height - inset)
+            UIColor.white.setFill()
             UIRectFill(rect)
-            TitleAssets.image(mask.source)?.draw(in: rect)
+            UIColor.black.setFill()
+            UIRectFill(content)
+            TitleAssets.image(mask.source)?.draw(in: content)
             if mask.invert {
                 ctx.setBlendMode(.difference)
                 ctx.setFillColor(UIColor.white.cgColor)
-                ctx.fill(rect)
+                ctx.fill(content)
                 ctx.setBlendMode(.normal)
             }
         } else {
             UIColor.white.setFill()
             UIRectFill(rect)
-            let depth = canvas.height * CGFloat(min(max(mask.depth, 0.03), 0.7))
+            let depth = (canvas.height - inset) * CGFloat(min(max(mask.depth, 0.03), 0.7))
             if mask.edge == .bottom || mask.edge == .both {
                 blur = cut(mask, in: rect, depth: depth)
             }
-            if mask.edge == .top || mask.edge == .both {
+            if inset < 0.5, mask.edge == .top || mask.edge == .both {
                 ctx.saveGState()
                 ctx.translateBy(x: 0, y: canvas.height)
                 ctx.scaleBy(x: 1, y: -1)

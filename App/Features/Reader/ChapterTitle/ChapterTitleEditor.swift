@@ -40,6 +40,9 @@ final class TitlePreviewSession: ObservableObject {
 
     var margin: CGFloat { CGFloat(settings.margin) }
 
+    /// 预览里模拟的页眉（阅读设置关了页眉就不画）
+    var tips: ReaderTipConfig? { settings.showHeader ? settings.tipConfig : nil }
+
     var previewTitle: String {
         if sampleIndex >= 0, sampleIndex < TitleSamples.titles.count { return TitleSamples.titles[sampleIndex].0 }
         let title = sampleTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -84,7 +87,7 @@ struct TitlePreviewDock: View {
             header
             if size != .collapsed {
                 TitlePagePreview(style: session.style, layout: session.layout, title: session.previewTitle,
-                                 body: session.previewBody, margin: session.margin)
+                                 body: session.previewBody, margin: session.margin, tips: session.tips)
                     .frame(height: previewHeight)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.primary.opacity(0.08)))
@@ -1164,8 +1167,27 @@ struct TitleStructureTab: View {
         }
         SettingsCard(title: "副标题") {
             TitleMenuPicker(title: "副标题来源", selection: $style.cleanup.subtitle, options: TitleSubtitleMode.allCases.map { ($0, $0.name) })
-            Text("拆分章名：「章名——副题」「章名：副题」拆成两行；正文首行题记：TXT 正文第一行是以破折号或引号开头的短句时，移到标题里当副标题。")
+            Text("拆分章名：「章名——副题」「章名：副题」拆成两行；正文首行题记：TXT 正文第一行是以破折号或引号开头的短句时，移到标题里当副标题（EPUB 不拆正文）。")
                 .font(.caption).foregroundStyle(.secondary).cardFootnote()
+        }
+        SettingsCard(title: "没有标题的章节") {
+            Toggle("EPUB 正文里没有标题时按目录补上", isOn: $style.cleanup.insertMissing)
+            Text("有的 EPUB 章节不用 h1–h3 写标题：开启后，正文第一段就是章名时把它换成标题样式，否则在章首按目录里的章名补一个标题。只有图片的章节（封面、插画页）不补。")
+                .font(.caption).foregroundStyle(.secondary).cardFootnote()
+        }
+        TitleSectionResetButton {
+            let fresh = ChapterTitleStyle()
+            style.layout.arrangement = fresh.layout.arrangement
+            style.layout.align = fresh.layout.align
+            style.layout.separator = fresh.layout.separator
+            style.layout.gap = fresh.layout.gap
+            style.numbering = fresh.numbering
+            style.volume.mode = fresh.volume.mode
+            style.volume.numeral = fresh.volume.numeral
+            style.volume.template = fresh.volume.template
+            style.volume.fullPage = fresh.volume.fullPage
+            style.cleanup.subtitle = fresh.cleanup.subtitle
+            style.cleanup.insertMissing = fresh.cleanup.insertMissing
         }
     }
 }
@@ -1180,11 +1202,43 @@ struct TitleTextTab: View {
     var body: some View {
         GlassSegmented(options: [(value: 0, title: "章名"), (value: 1, title: "序号"), (value: 2, title: "卷名"), (value: 3, title: "副标题")],
                        selection: $target)
+        if let note {
+            Label(note, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 6)
+        }
         switch target {
         case 1: TitleTextStyleEditor(title: "序号", style: $style.numberText, theme: theme)
         case 2: TitleTextStyleEditor(title: "卷名", style: $style.volume.text, theme: theme)
         case 3: TitleTextStyleEditor(title: "副标题", style: $style.subtitleText, theme: theme)
         default: TitleTextStyleEditor(title: "章名", style: $style.nameText, theme: theme)
+        }
+        TitleSectionResetButton(title: "恢复这段文字的默认样式") {
+            let fresh = ChapterTitleStyle()
+            switch target {
+            case 1: style.numberText = fresh.numberText
+            case 2: style.volume.text = fresh.volume.text
+            case 3: style.subtitleText = fresh.subtitleText
+            default: style.nameText = fresh.nameText
+            }
+        }
+    }
+
+    /// 当前结构下这段文字不显示时说明原因（参数照样可以改，换结构后生效）
+    private var note: String? {
+        switch target {
+        case 1 where style.layout.arrangement == .nameOnly:
+            return "排列是「只显示章名」，序号不显示（章名为空时用章名的样式显示序号）。"
+        case 1 where style.layout.arrangement == .inline:
+            return "排列是「同一行」：序号用这里的字体、字号和颜色，行高跟随章名。"
+        case 2 where style.volume.mode == .hide:
+            return "「结构 › 卷名显示」是隐藏，卷名不显示。"
+        case 2 where style.volume.mode == .inline:
+            return "卷名「并入标题」时跟随序号（或章名）的样式；这里的样式只在「单独一行」或竖排时使用。"
+        case 3 where style.cleanup.subtitle == .none:
+            return "「结构 › 副标题来源」是不显示，副标题不显示。"
+        case 3 where style.layout.arrangement == .vertical:
+            return "竖排标题不显示副标题。"
+        default:
+            return nil
         }
     }
 }
@@ -1259,6 +1313,12 @@ struct TitleBoxTab: View {
                     TitleImageEditor(image: $style.box.texture, theme: theme)
                 }
             }
+            TitleSectionResetButton {
+                var fresh = TitleBox()
+                fresh.enabled = style.box.enabled
+                fresh.texture.sources = style.box.texture.sources
+                style.box = fresh
+            }
         }
     }
 }
@@ -1328,6 +1388,11 @@ struct TitleDecorTab: View {
                 Toggle("斜体", isOn: $style.watermark.italic)
             }
         }
+        TitleSectionResetButton {
+            style.ornament = TitleOrnament()
+            style.corners = TitleCorners()
+            style.watermark = TitleWatermark()
+        }
     }
 }
 
@@ -1361,6 +1426,13 @@ struct TitleHeaderTab: View {
     private var imageSection: some View {
         SettingsCard(title: "图片") {
             TitleImageEditor(image: $style.header.image, theme: theme)
+        }
+        TitleSectionResetButton(title: "恢复图片参数默认（保留选的图）") {
+            var fresh = TitleImage()
+            fresh.enabled = style.header.image.enabled
+            fresh.sources = style.header.image.sources
+            fresh.rotation = style.header.image.rotation
+            style.header.image = fresh
         }
     }
 
@@ -1410,8 +1482,16 @@ struct TitleHeaderTab: View {
             }
             Text("颜色选「背景色」等跟随主题的颜色，切换日夜间时自动跟着变。").font(.caption).foregroundStyle(.secondary).cardFootnote()
         }
-        SettingsCard(title: "模糊") {
-            TitleSlider(title: "图片模糊", value: $style.header.image.blur, range: 0...30, step: 0.5, digits: 1, unit: "pt")
+        if style.header.bleedsToTop, style.header.mask.shape != .none || style.header.fade == .topBottom || style.header.fade == .edges {
+            Text("头图顶到屏幕顶边时，顶边的形状和渐隐不画（屏幕顶边不需要融进纸色），只保留底边和左右。")
+                .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 6)
+        }
+        TitleSectionResetButton(title: "恢复蒙版默认") {
+            let fresh = TitleHeader()
+            style.header.mask = fresh.mask
+            style.header.fade = fresh.fade
+            style.header.fadeSize = fresh.fadeSize
+            style.header.overlay = fresh.overlay
         }
     }
 
@@ -1430,6 +1510,15 @@ struct TitleHeaderTab: View {
 
     @ViewBuilder
     private var adjustSection: some View {
+        SettingsCard(title: "与标题的位置") {
+            TitleMenuPicker(title: "与标题的关系", selection: $style.header.placement, options: TitleHeader.Placement.allCases.map { ($0, $0.name) })
+            if style.header.placement == .overlap {
+                TitleSlider(title: "压图深度", value: $style.header.overlap, range: 0...120, step: 1, unit: "pt")
+            }
+            if style.header.placement == .above {
+                TitleSlider(title: "与标题间距", value: $style.header.gap, range: 0...60, step: 1, unit: "pt")
+            }
+        }
         SettingsCard(title: "比例与大小") {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -1450,32 +1539,61 @@ struct TitleHeaderTab: View {
             TitleSlider(title: "宽高比", value: $style.header.aspect, range: 0.8...5, step: 0.05, digits: 2, unit: ": 1")
             TitleSlider(title: "最高占页面", value: Binding(get: { style.header.maxHeight * 100 }, set: { style.header.maxHeight = $0 / 100 }),
                         range: 10...80, step: 1, unit: "%")
-            if style.header.image.fit == .fill || style.header.image.fit == .fit || style.header.image.fit == .original {
-                GlassSegmented(options: TitleImage.Anchor.allCases.map { (value: $0, title: "裁切" + $0.name) }, selection: $style.header.image.anchor)
-            }
-            Toggle("出血（铺满屏幕宽，顶到屏幕上边）", isOn: $style.header.bleed)
-            if !style.header.bleed {
+            Text("头图高度 = 宽度 ÷ 宽高比，但不超过页面高度的这个比例。").font(.caption).foregroundStyle(.secondary).cardFootnote()
+        }
+        SettingsCard(title: "铺满与顶边") {
+            Toggle("铺满屏幕宽（左右出血）", isOn: $style.header.bleed)
+            if style.header.bleed {
+                Toggle("顶到屏幕顶边", isOn: $style.header.bleedTop)
+                if style.header.bleedTop {
+                    TitleMenuPicker(title: "这一页的页眉", selection: $style.header.runningHeader,
+                                    options: TitleRunningHeader.allCases.map { ($0, $0.name) })
+                    Text("章首页的头图从屏幕最上边开始，铺到刘海 / 灵动岛、页眉和上边距下面；正文位置不变。「页眉压在图上」会在页眉后面垫一层纸色渐变，保证看得清。上下滚动模式里头图只铺到本章开头。")
+                        .font(.caption).foregroundStyle(.secondary).cardFootnote()
+                } else {
+                    Text("只铺满左右，上方照常按「版式 › 上方留白」留白，页眉照常显示。").font(.caption).foregroundStyle(.secondary).cardFootnote()
+                }
+            } else {
                 TitleSlider(title: "宽度", value: Binding(get: { style.header.widthPercent * 100 }, set: { style.header.widthPercent = $0 / 100 }),
                             range: 20...100, step: 1, unit: "%")
                 TitleSlider(title: "圆角", value: $style.header.radius, range: 0...40, step: 1, unit: "pt")
             }
         }
-        SettingsCard(title: "标题位置") {
-            TitleMenuPicker(title: "与标题的关系", selection: $style.header.placement, options: TitleHeader.Placement.allCases.map { ($0, $0.name) })
-            if style.header.placement == .overlap {
-                TitleSlider(title: "压图深度", value: $style.header.overlap, range: 0...120, step: 1, unit: "pt")
-            }
-            if style.header.placement == .above {
-                TitleSlider(title: "与标题间距", value: $style.header.gap, range: 0...60, step: 1, unit: "pt")
-            }
-        }
-        SettingsCard(title: "取图方式") {
-            TitleMenuPicker(title: "每章用哪张", selection: $style.header.image.rotation, options: TitleImage.Rotation.allCases.map { ($0, $0.name) })
-            if style.header.image.sources.count < 2, style.header.image.rotation != .fixed {
-                Text("在「图片」里多选几张图，每章才会换不同的图。").font(.caption).foregroundStyle(.secondary).cardFootnote()
-            }
+        SettingsCard(title: "其他") {
             Toggle("EPUB 章首已有插图时不加头图", isOn: $style.header.skipWhenChapterHasImage)
+            Text("「每章用哪张」「对齐」在「图片」里设置。").font(.caption).foregroundStyle(.secondary).cardFootnote()
         }
+        TitleSectionResetButton(title: "恢复调整默认") {
+            let fresh = TitleHeader()
+            style.header.placement = fresh.placement
+            style.header.overlap = fresh.overlap
+            style.header.gap = fresh.gap
+            style.header.aspect = fresh.aspect
+            style.header.maxHeight = fresh.maxHeight
+            style.header.bleed = fresh.bleed
+            style.header.bleedTop = fresh.bleedTop
+            style.header.runningHeader = fresh.runningHeader
+            style.header.widthPercent = fresh.widthPercent
+            style.header.radius = fresh.radius
+            style.header.skipWhenChapterHasImage = fresh.skipWhenChapterHasImage
+        }
+    }
+}
+
+/// 每个页签 / 分区底部的「恢复默认」：只恢复这一部分（可以撤销）
+struct TitleSectionResetButton: View {
+    var title = "恢复本页默认"
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: "arrow.counterclockwise")
+                .font(.footnote)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderless)
+        .padding(.top, 2)
+        .accessibilityHint("只恢复这一部分的参数，可以用左上角的撤销恢复")
     }
 }
 
@@ -1558,20 +1676,31 @@ struct TitleLayoutTab: View {
     let theme: TitleThemeColors
 
     var body: some View {
-        SettingsCard(title: "位置与留白") {
-            TitleSlider(title: "上方留白", value: $style.layout.topMargin, range: 0...200, step: 2, unit: "pt")
-            if style.header.image.enabled, style.header.bleed {
-                Text("头图出血时贴着屏幕顶边，上方留白不生效。").font(.caption).foregroundStyle(.secondary).cardFootnote()
+        SettingsCard(title: "间距") {
+            if style.header.image.enabled, style.header.bleedsToTop {
+                Text("头图顶到屏幕顶边：标题从正文区顶边开始，「上方留白」不生效。").font(.caption).foregroundStyle(.secondary)
+            } else {
+                TitleSlider(title: "上方留白", value: $style.layout.topMargin, range: 0...200, step: 2, unit: "pt")
             }
-            TitleSlider(title: "与正文距离", value: $style.layout.bottomSpacing, range: 0...120, step: 2, unit: "pt")
+            TitleSlider(title: "标题下方间距", value: $style.layout.bottomSpacing, range: 0...120, step: 2, unit: "pt")
+            TitleMenuPicker(title: "书中标题自带的留白", selection: $style.layout.bookSpacing,
+                            options: TitleBookSpacing.allCases.map { ($0, $0.name) })
+            Text(bookSpacingNote).font(.caption).foregroundStyle(.secondary).cardFootnote()
+        }
+        SettingsCard(title: "标题区") {
             TitleSlider(title: "标题区高度", value: $style.layout.minHeight, range: 0...500, step: 5, unit: "pt")
             if style.layout.minHeight > 0 {
                 GlassSegmented(options: TitleVAlign.allCases.map { (value: $0, title: $0.name) }, selection: $style.layout.verticalAlign)
             }
             TitleSlider(title: "左右缩进", value: $style.layout.sideInset, range: 0...80, step: 1, unit: "pt")
             Toggle("每章标题独占一页（扉页）", isOn: $style.layout.fullPage)
-            Text("标题区高度为 0 时按内容自动；独占一页时标题在整页上下居中，正文从下一页开始。每章本来就从新的一页开始。")
+            Text("标题区高度为 0 时按内容自动；独占一页时标题在整页上下居中，正文从下一页开始（头图不顶到屏幕顶边）。每章本来就从新的一页开始。")
                 .font(.caption).foregroundStyle(.secondary).cardFootnote()
+        }
+        SettingsCard(title: "长章名") {
+            TitleMenuPicker(title: "自动缩小", selection: $style.layout.fitLines,
+                            options: [(0, "不缩小"), (1, "排进一行"), (2, "排进两行"), (3, "排进三行")])
+            Text("章名超过设定的行数时自动缩小字号（最小到 70%），放不下时照常换行。").font(.caption).foregroundStyle(.secondary).cardFootnote()
         }
         SettingsCard(title: "首字下沉") {
             Toggle("正文第一段首字下沉", isOn: $style.dropCap.enabled)
@@ -1593,6 +1722,30 @@ struct TitleLayoutTab: View {
             Toggle("深色主题下自动调整自定义颜色", isOn: $style.autoDark)
             Text("开启后：没有单独设夜间色的自定义颜色，在深色主题里文字和背景太接近时自动翻转明暗，浅色卡片自动压暗；头图按「夜间压暗」变暗。跟随主题的颜色总是自动适配。")
                 .font(.caption).foregroundStyle(.secondary).cardFootnote()
+        }
+        TitleSectionResetButton {
+            let fresh = ChapterTitleStyle()
+            style.layout.topMargin = fresh.layout.topMargin
+            style.layout.bottomSpacing = fresh.layout.bottomSpacing
+            style.layout.bookSpacing = fresh.layout.bookSpacing
+            style.layout.minHeight = fresh.layout.minHeight
+            style.layout.verticalAlign = fresh.layout.verticalAlign
+            style.layout.sideInset = fresh.layout.sideInset
+            style.layout.fullPage = fresh.layout.fullPage
+            style.layout.fitLines = fresh.layout.fitLines
+            style.dropCap = fresh.dropCap
+            style.autoDark = fresh.autoDark
+        }
+    }
+
+    private var bookSpacingNote: String {
+        switch style.layout.bookSpacing {
+        case .keep:
+            return "EPUB：书里标题原来的上下边距、内边距照原样保留（和标题样式的留白叠加，可能空得较多）。"
+        case .collapse:
+            return "EPUB：书里标题前的空白去掉；标题后面（书里的分隔线等）的上下边距和「标题下方间距」按网页规则合并，不再层层叠加。书里的分隔线、边框照常显示。"
+        case .remove:
+            return "EPUB：书里标题前后的边距都去掉，标题和正文之间只留「标题下方间距」（书里有分隔线时线的上下各一份）。"
         }
     }
 }
@@ -1655,6 +1808,12 @@ struct TitleCleanupTab: View {
                 Text("章名后缀")
                 TextField("如」", text: $style.cleanup.nameSuffix).multilineTextAlignment(.trailing)
             }
+        }
+        TitleSectionResetButton {
+            var fresh = TitleCleanup()
+            fresh.subtitle = style.cleanup.subtitle
+            fresh.insertMissing = style.cleanup.insertMissing
+            style.cleanup = fresh
         }
     }
 

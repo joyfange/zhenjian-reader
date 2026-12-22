@@ -1006,7 +1006,7 @@ private final class ScrollPageCell: UITableViewCell {
     let pageView = CoreTextPageView(frame: .zero)
     private(set) var content: PageContent?
     private let chapterImage = UIImageView()
-    private var bleedViews: [UIImageView] = []
+    private var bleedViews: [UIView] = []
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -1031,14 +1031,18 @@ private final class ScrollPageCell: UITableViewCell {
         pageView.setNeedsDisplay()
         bleedViews.forEach { $0.removeFromSuperview() }
         bleedViews = []
+        // 滚动模式：页与页首尾相接，图只能铺到这一页（章首）的顶边；顶到屏幕顶边的头图露出靠下的部分（和翻页模式正文区里看到的一致）
+        let pageWidth = max(contentView.bounds.width, textFrame.maxX + textFrame.minX)
         for item in pageView.bleedImages() {
             guard let image = ReaderImageCache.image(at: item.path) else { continue }
-            let imageView = UIImageView(image: image)
-            imageView.contentMode = .scaleAspectFill
-            imageView.clipsToBounds = true
-            let top = item.rect.minY < 2 ? 0 : item.rect.minY
-            let pageWidth = max(contentView.bounds.width, textFrame.maxX + textFrame.minX)
-            imageView.frame = CGRect(x: 0, y: top, width: pageWidth, height: max(item.rect.maxY - top, 1))
+            let top = item.isAtTop ? 0 : item.rect.minY
+            let imageView: UIView
+            if item.isTitleHeader {
+                imageView = BleedImageLayout.titleHeaderView(image: image, width: pageWidth, visibleTop: item.rect.minY, bottom: item.rect.maxY)
+            } else {
+                imageView = BleedImageLayout.illustrationView(
+                    image: image, frame: CGRect(x: 0, y: top, width: pageWidth, height: max(item.rect.maxY - top, 1)))
+            }
             contentView.insertSubview(imageView, belowSubview: pageView)
             bleedViews.append(imageView)
         }
@@ -1099,20 +1103,31 @@ final class PageContentViewController: UIViewController {
         textView.range = content.range
         textView.highlights = content.highlights
         textView.vertical = content.vertical
-        // 铺满的图（贴顶出血的头图、占满正文宽度的书内插图）：左右铺到屏幕边；
-        // 在这一页最上面的再往上铺到屏幕顶边（垫在文字下面）
-        var bleed: CGRect?
+        // 铺满的图（出血的头图、占满正文宽度的书内插图）：左右铺到屏幕边，垫在文字下面。
+        // 书内插图在这一页最上面时往上铺到屏幕顶边；标题头图只有开了「顶到屏幕顶边」才铺到顶边
+        var hidesHeader = false
+        var overlayHeader = false
         for item in textView.bleedImages() {
             guard let image = ReaderImageCache.image(at: item.path) else { continue }
-            let atTop = item.rect.minY < 2
-            let top = atTop ? 0 : frame.minY + item.rect.minY
             let bottom = frame.minY + item.rect.maxY
-            let imageView = UIImageView(image: image)
-            imageView.contentMode = .scaleAspectFill
-            imageView.clipsToBounds = true
-            imageView.frame = CGRect(x: 0, y: top, width: view.bounds.width, height: max(bottom - top, 1))
-            view.addSubview(imageView)
-            if atTop { bleed = imageView.frame }
+            if item.isTitleHeader {
+                let toTop = item.headerTopMode != nil && item.isAtTop
+                let top = toTop ? 0 : frame.minY + item.rect.minY
+                view.addSubview(BleedImageLayout.titleHeaderView(image: image, width: view.bounds.width, visibleTop: top, bottom: bottom))
+                if toTop {
+                    if item.headerTopMode == 1 { overlayHeader = true } else { hidesHeader = true }
+                }
+            } else {
+                let top = item.isAtTop ? 0 : frame.minY + item.rect.minY
+                view.addSubview(BleedImageLayout.illustrationView(
+                    image: image, frame: CGRect(x: 0, y: top, width: view.bounds.width, height: max(bottom - top, 1))))
+                if item.isAtTop { hidesHeader = true }
+            }
+        }
+        if overlayHeader, !hidesHeader, geometry.showHeader {
+            // 页眉压在图上：垫一层纸色渐变，文字才看得清
+            view.addSubview(BleedImageLayout.headerScrim(color: palette.backgroundColor, width: view.bounds.width,
+                                                         height: geometry.headerFrame.maxY + 14))
         }
         view.addSubview(textView)
         self.textView = textView
@@ -1129,8 +1144,8 @@ final class PageContentViewController: UIViewController {
 
         let tips = geometry.tips
         let bars = tips.bars(chapterStart: content.tips.isChapterStart)
-        // 头图铺到顶边的那一页不画页眉，免得字压在图上
-        if geometry.showHeader, bleed == nil, let bar = bars.header, !bar.isEmpty || tips.headerLine {
+        // 头图铺到顶边的那一页按设置不画页眉（或压在图上），免得字直接压在图上看不清
+        if geometry.showHeader, !hidesHeader, let bar = bars.header, !bar.isEmpty || tips.headerLine {
             let header = ReaderTipBarView(frame: geometry.headerFrame)
             header.configure(position: .header, bar: bar, config: tips, values: content.tips, textColor: palette.textColor)
             view.addSubview(header)
