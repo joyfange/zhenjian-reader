@@ -15,6 +15,8 @@ struct ChapterTitleLibraryData: Codable {
     var scope = 0
     /// 最近用过的颜色
     var recentColors: [RGBAColor] = []
+    /// 我的颜色（手动收藏）
+    var savedColors: [RGBAColor] = []
 }
 
 @MainActor
@@ -190,6 +192,18 @@ final class ChapterTitleLibrary: ObservableObject {
         }
     }
 
+    func saveColor(_ color: RGBAColor) {
+        update { data in
+            data.savedColors.removeAll { $0.hexString == color.hexString }
+            data.savedColors.insert(color, at: 0)
+            if data.savedColors.count > 32 { data.savedColors.removeLast(data.savedColors.count - 32) }
+        }
+    }
+
+    func removeSavedColor(_ color: RGBAColor) {
+        update { $0.savedColors.removeAll { $0 == color } }
+    }
+
     // MARK: 分享码 / 文件
 
     struct ShareFile: Codable {
@@ -205,7 +219,8 @@ final class ChapterTitleLibrary: ObservableObject {
     private func shareFile(_ chosen: [ChapterTitleStyle]) -> ShareFile {
         var assets: [String: String] = [:]
         for style in chosen {
-            for source in style.header.image.sources + style.box.texture.sources where assets[source] == nil {
+            let maskSources = style.header.mask.source.isEmpty ? [] : [style.header.mask.source]
+            for source in style.header.image.sources + style.box.texture.sources + maskSources where assets[source] == nil {
                 if let raw = TitleAssets.data(source) { assets[source] = raw.base64EncodedString() }
             }
         }
@@ -275,6 +290,9 @@ final class ChapterTitleLibrary: ObservableObject {
             style.name = uniqueName(style.name)
             style.header.image.sources = style.header.image.sources.compactMap { $0.hasPrefix("builtin:") ? $0 : renamed[$0] }
             style.box.texture.sources = style.box.texture.sources.compactMap { $0.hasPrefix("builtin:") ? $0 : renamed[$0] }
+            if !style.header.mask.source.isEmpty, !style.header.mask.source.hasPrefix("builtin:") {
+                style.header.mask.source = renamed[style.header.mask.source] ?? ""
+            }
             imported.append(style)
         }
         guard !imported.isEmpty else { return [] }

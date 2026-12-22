@@ -213,6 +213,8 @@ struct TitleTextStyle: Codable, Hashable {
     var stroke = TitleStroke()
     var shadow = TitleShadow()
     var marker = TitleMarker()
+    /// 段落缩进（字数，按这段文字的字号算；左对齐时生效）
+    var indent: Double = 0
 
     func pointSize(body: Double) -> CGFloat {
         CGFloat(relativeSize ? max(body * size, 4) : max(size, 4))
@@ -500,6 +502,11 @@ struct TitleBox: Codable, Hashable {
     var texture = TitleImage()
     /// 卡片左侧圆形头像：取头图（没有头图时取纹理图）里的主体
     var avatar = false
+    /// 外边距：卡片和标题区四周的距离
+    var marginTop: Double = 0
+    var marginBottom: Double = 0
+    var marginLeft: Double = 0
+    var marginRight: Double = 0
 }
 
 struct TitleHeader: Codable, Hashable {
@@ -546,6 +553,56 @@ struct TitleHeader: Codable, Hashable {
     var gap: Double = 14
     /// EPUB 章首已经有插图时不再加头图
     var skipWhenChapterHasImage = true
+    /// 渐隐的范围（占头图高度的比例）
+    var fadeSize: Double = 0.38
+    /// 蒙版：边缘形状（撕纸、笔刷、波浪、云烟…或自选灰度图）
+    var mask = TitleHeaderMask()
+    /// 叠色：在图上盖一层颜色或渐变（如渐变到背景色，让图融进纸面）
+    var overlay: TitleFill = .none
+}
+
+/// 头图蒙版：把图的边缘裁成不规则形状，露出下面的纸色
+struct TitleHeaderMask: Codable, Hashable {
+    enum Shape: String, Codable, CaseIterable, Identifiable {
+        case none, soft, wave, torn, deckle, brush, cloud, hills, custom
+        var id: String { rawValue }
+        var name: String {
+            switch self {
+            case .none: return "无"
+            case .soft: return "柔边"
+            case .wave: return "波浪"
+            case .torn: return "撕纸"
+            case .deckle: return "毛边"
+            case .brush: return "笔刷"
+            case .cloud: return "云烟"
+            case .hills: return "山峦"
+            case .custom: return "自选图"
+            }
+        }
+    }
+
+    enum Edge: String, Codable, CaseIterable, Identifiable {
+        case bottom, top, both
+        var id: String { rawValue }
+        var name: String {
+            switch self {
+            case .bottom: return "底边"
+            case .top: return "顶边"
+            case .both: return "上下"
+            }
+        }
+    }
+
+    var shape: Shape = .none
+    var edge: Edge = .bottom
+    /// 边缘形状占头图高度的比例
+    var depth: Double = 0.22
+    /// 随机形状的变化（换一个）
+    var seed: Int = 1
+    /// 自选蒙版图（灰度：白色保留、黑色透出纸色）
+    var source = ""
+    /// 自选图反转明暗
+    var invert = false
 }
 
 // MARK: - 装饰

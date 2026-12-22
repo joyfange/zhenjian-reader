@@ -15,6 +15,8 @@ struct ReaderView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
     @State private var originalBrightness: CGFloat?
+    /// 合书时提前把状态栏淡入：书合上露出书架时状态栏已经在，不会晚半秒才「跳」出来
+    @State private var closingStatusBar = false
     private let onClose: () -> Void
 
     init(book: Book, settings: ReaderSettings, onClose: @escaping () -> Void) {
@@ -125,7 +127,7 @@ struct ReaderView: View {
             ReaderCloseGesture(bookID: vm.book.id, paperColor: palette.backgroundColor, onClose: onClose)
                 .frame(width: 0, height: 0)
         }
-        .statusBarHidden(true)
+        .statusBarHidden(!closingStatusBar)
         .persistentSystemOverlays(.hidden)
         .onAppear {
             vm.attach(modelContext)
@@ -164,6 +166,11 @@ struct ReaderView: View {
             // 合书动画一开始就把亮度慢慢调回系统值，免得回到书架后才突然变亮
             // 和合书动画同步把亮度调回去：书合上、书架露出来时正好是原来的亮度
             restoreScreenSettings(duration: BookFlipCurve.closeDuration)
+            // 只在刘海 / 灵动岛机型上提前显示：那里状态栏显隐不改变安全区，阅读页不会因此重新排版；
+            // 没有刘海的机型（状态栏隐藏时顶部安全区为 0）保持原样
+            if (BookOpener.keyWindow()?.safeAreaInsets.top ?? 0) > 1 {
+                withAnimation(.easeOut(duration: BookFlipCurve.closeDuration * 0.6)) { closingStatusBar = true }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: BookOpener.willPlayOpen)) { _ in
             // 和翻书动画同步调亮度：书翻开到满屏时正好到阅读亮度，不会先出现再「由暗变亮」

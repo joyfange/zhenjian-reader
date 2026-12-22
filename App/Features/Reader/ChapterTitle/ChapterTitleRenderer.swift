@@ -332,6 +332,10 @@ enum ChapterTitleRenderer {
         paragraph.alignment = align
         paragraph.lineBreakMode = lineBreak
         paragraph.lineHeightMultiple = CGFloat(min(max(style.lineHeight, 0.7), 3))
+        // 段落缩进只在左对齐时生效（居中、右对齐时缩进会让文字看起来没对齐）
+        if align == .left || align == .natural || align == .justified, style.indent > 0.01 {
+            paragraph.firstLineHeadIndent = CGFloat(min(style.indent, 8)) * size
+        }
         var attrs: [NSAttributedString.Key: Any] = [
             .font: font,
             .paragraphStyle: paragraph,
@@ -372,7 +376,13 @@ enum ChapterTitleRenderer {
         guard text.length > 0 else { return .zero }
         let rect = text.boundingRect(with: CGSize(width: max(width, 10), height: 10_000),
                                      options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
-        return CGSize(width: min(naturalWidth(text), max(width, 10)), height: ceil(rect.height))
+        return CGSize(width: min(naturalWidth(text) + firstIndent(text), max(width, 10)), height: ceil(rect.height))
+    }
+
+    /// 段落首行缩进（naturalWidth 不含它）
+    static func firstIndent(_ text: NSAttributedString) -> CGFloat {
+        guard text.length > 0, let paragraph = text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle else { return 0 }
+        return max(paragraph.firstLineHeadIndent, 0)
     }
 
     /// 不换行时最长一行的宽度
@@ -421,8 +431,13 @@ enum ChapterTitleRenderer {
         // 卡片内容
         let canvasWidth = floor(env.width) - 1
         let sideInset = CGFloat(min(max(style.layout.sideInset, 0), Double(canvasWidth) * 0.3))
-        let inner = canvasWidth - sideInset * 2
         let box = style.box
+        // 卡片外边距（只在开启卡片时生效）
+        let marginL = CGFloat(box.enabled ? min(max(box.marginLeft, 0), 120) : 0)
+        let marginR = CGFloat(box.enabled ? min(max(box.marginRight, 0), 120) : 0)
+        let marginT = CGFloat(box.enabled ? min(max(box.marginTop, 0), 200) : 0)
+        let marginB = CGFloat(box.enabled ? min(max(box.marginBottom, 0), 200) : 0)
+        let inner = max(canvasWidth - sideInset * 2 - marginL - marginR, 60)
         let borderH = CGFloat(box.enabled ? box.borderLeft + box.borderRight : 0)
         let borderV = CGFloat(box.enabled ? box.borderTop + box.borderBottom : 0)
         let padL = CGFloat(box.enabled ? box.paddingLeft : 0)
@@ -487,6 +502,8 @@ enum ChapterTitleRenderer {
         }
         var boxHeight = contentHeight + padT + padB + borderV
         if avatarImage != nil { boxHeight = max(boxHeight, avatarDiameter + padT + padB + borderV) }
+        // 卡片连同上下外边距占的高度
+        let outerHeight = boxHeight + marginT + marginB
 
         // 标题区
         var headerLine: CGFloat = 0
@@ -494,13 +511,13 @@ enum ChapterTitleRenderer {
             switch style.header.placement {
             case .above: headerLine = headerSize.height + CGFloat(max(style.header.gap, 0))
             case .overlap: headerLine = max(headerSize.height - CGFloat(max(style.header.overlap, 0)), 6)
-            case .behind: headerLine = max((headerSize.height - boxHeight) / 2, 6)
+            case .behind: headerLine = max((headerSize.height - outerHeight) / 2, 6)
             }
         }
         // 标题区（排版占的高度）：内容、最小高度、独占一页；图片只画卡片附近，在标题区里上下居中
         let bottomSpacing = fullPage ? 0 : CGFloat(max(style.layout.bottomSpacing, 0))
         let room = max(env.pageHeight - spacer - headerLine - bottomSpacing - 2, 40)
-        var areaHeight = max(boxHeight, CGFloat(max(style.layout.minHeight, 0)))
+        var areaHeight = max(outerHeight, CGFloat(max(style.layout.minHeight, 0)))
         // 头图压在标题下面时，标题区至少盖住头图剩下的部分，正文才不会压到图上；卡片贴着标题区顶边
         var pinTop = false
         if headerSource != nil, !fullPage {
@@ -514,25 +531,25 @@ enum ChapterTitleRenderer {
                 pinTop = true
             }
         }
-        if fullPage { areaHeight = max(env.pageHeight - spacer - headerLine - 2, boxHeight) }
+        if fullPage { areaHeight = max(env.pageHeight - spacer - headerLine - 2, outerHeight) }
         areaHeight = min(areaHeight, room)
         // 阴影、角花、水印会超出盒子：图片上下各多留一些
         var margin: CGFloat = 16
         if style.watermark.enabled { margin = max(margin, CGFloat(env.bodySize * style.watermark.size) * 0.7) }
         let valign = fullPage ? TitleVAlign.center : (pinTop ? TitleVAlign.top : style.layout.verticalAlign)
-        let spansArea = valign != .center && areaHeight > boxHeight + 0.5
-        let imageHeight = (spansArea ? areaHeight : boxHeight) + margin * 2
+        let spansArea = valign != .center && areaHeight > outerHeight + 0.5
+        let imageHeight = (spansArea ? areaHeight : outerHeight) + margin * 2
         let boxY: CGFloat
         switch spansArea ? valign : .center {
-        case .top: boxY = margin
-        case .center: boxY = margin
-        case .bottom: boxY = margin + max(areaHeight - boxHeight, 0)
+        case .top: boxY = margin + marginT
+        case .center: boxY = margin + marginT
+        case .bottom: boxY = margin + max(areaHeight - outerHeight, 0) + marginT
         }
         let boxX: CGFloat
         switch style.layout.align {
-        case .leading: boxX = sideInset
-        case .center: boxX = (canvasWidth - boxWidth) / 2
-        case .trailing: boxX = canvasWidth - sideInset - boxWidth
+        case .leading: boxX = sideInset + marginL
+        case .center: boxX = (canvasWidth - boxWidth) / 2 + (marginL - marginR) / 2
+        case .trailing: boxX = canvasWidth - sideInset - marginR - boxWidth
         }
         let boxRect = CGRect(x: boxX, y: boxY, width: boxWidth, height: boxHeight)
         let contentLeft = boxRect.minX + (box.enabled ? CGFloat(box.borderLeft) + padL + avatarSpace : 0)
@@ -557,10 +574,10 @@ enum ChapterTitleRenderer {
             let (source, name) = headerSource
             // 出血：画成「屏幕宽 × (正文区上方 + 头图高)」，页面按比例铺满时不变形
             let canvas = bleed ? CGSize(width: headerSize.width, height: headerSize.height + env.topInset) : headerSize
-            let headerKey = "header|\(name)|\(canvas)|\(bleed)|\(env.theme.isDark)|\(RGBAColor(env.theme.background).hexString)|\(RGBAColor(env.theme.accent).hexString)|"
+            let headerKey = "header|\(name)|\(canvas)|\(bleed)|\(env.theme.isDark)|\(RGBAColor(env.theme.background).hexString)|\(RGBAColor(env.theme.accent).hexString)|\(RGBAColor(env.theme.text).hexString)|\(style.autoDark)|"
                 + json(style.header)
             if let drawn = TitleRenderCache.path(key: headerKey, persist: persist, make: {
-                drawHeader(source, key: name, spec: style.header, size: canvas, bleed: bleed, theme: env.theme)
+                drawHeader(source, key: name, spec: style.header, size: canvas, bleed: bleed, env: env, autoDark: style.autoDark)
             }) {
                 header = (drawn.image, drawn.path, headerSize, headerLine, bleed)
             }
@@ -949,7 +966,7 @@ enum ChapterTitleRenderer {
         switch paragraph?.alignment ?? .natural {
         case .center: start = rect.midX - lineWidth / 2
         case .right: start = rect.maxX - lineWidth
-        default: start = rect.minX
+        default: start = rect.minX + firstIndent(block.text)
         }
         let singleLine = total <= rect.width + 0.5
         let height = singleLine ? rect.height : rect.height / max(ceil(total / max(rect.width, 1)), 1)
@@ -1034,7 +1051,9 @@ enum ChapterTitleRenderer {
         switch paragraph?.alignment ?? .natural {
         case .center: return CGRect(x: rect.midX - width / 2, y: rect.minY, width: width, height: rect.height)
         case .right: return CGRect(x: rect.maxX - width, y: rect.minY, width: width, height: rect.height)
-        default: return CGRect(x: rect.minX, y: rect.minY, width: width, height: rect.height)
+        default:
+            let indent = firstIndent(block.text)
+            return CGRect(x: rect.minX + indent, y: rect.minY, width: min(width, max(rect.width - indent, 1)), height: rect.height)
         }
     }
 
@@ -1230,26 +1249,53 @@ enum ChapterTitleRenderer {
     // MARK: 头图
 
     private static func drawHeader(_ source: UIImage, key: String, spec: TitleHeader, size: CGSize, bleed: Bool,
-                                   theme: TitleThemeColors) -> UIImage {
+                                   env: TitleEnvironment, autoDark: Bool) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = renderScale()
         format.opaque = false
+        let theme = env.theme
+        let maskImage = TitleMaskPainter.mask(spec.mask, canvas: size, scale: format.scale)
         return UIGraphicsImageRenderer(size: size, format: format).image { renderer in
             let ctx = renderer.cgContext
             let rect = CGRect(origin: .zero, size: size)
+            // 蒙版：边缘形状以外的部分透明，露出纸色（和渐隐一样不画颜色，日夜间都自然融进背景）
+            ctx.saveGState()
+            if let maskImage {
+                ctx.translateBy(x: 0, y: size.height)
+                ctx.scaleBy(x: 1, y: -1)
+                ctx.clip(to: rect, mask: maskImage)
+                ctx.translateBy(x: 0, y: size.height)
+                ctx.scaleBy(x: 1, y: -1)
+            }
             ctx.saveGState()
             if !bleed, spec.radius > 0.1 {
                 UIBezierPath(roundedRect: rect, cornerRadius: min(CGFloat(spec.radius), min(size.width, size.height) / 2)).addClip()
             }
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
             TitleImagePainter.draw(source, key: key, spec: spec.image, in: rect, theme: theme)
+            // 叠色：只盖在图上（透明处不画）
+            if spec.overlay.kind != .none {
+                ctx.setBlendMode(.sourceAtop)
+                if spec.overlay.kind == .solid {
+                    // UIRectFill 固定用 copy 混合，会把图整块盖掉；纯色用 CGContext 填，才按 sourceAtop 只盖在图上
+                    ctx.setFillColor(spec.overlay.color.resolve(theme, role: .fill, autoDark: autoDark).cgColor)
+                    ctx.fill(rect)
+                } else {
+                    ChapterTitleRenderer.fill(spec.overlay, in: rect, env: env, role: .fill, autoDark: autoDark)
+                }
+                ctx.setBlendMode(.normal)
+            }
+            ctx.endTransparencyLayer()
             ctx.restoreGState()
+            defer { ctx.restoreGState() }
             // 渐隐：把边缘擦成透明，融进纸色
             guard spec.fade != .none,
                   let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB),
                                             colors: [UIColor.black.withAlphaComponent(0).cgColor, UIColor.black.cgColor] as CFArray,
                                             locations: [0, 1]) else { return }
             ctx.setBlendMode(.destinationOut)
-            let band = size.height * 0.38
+            let fadeScale = CGFloat(min(max(spec.fadeSize, 0.05), 0.9))
+            let band = size.height * fadeScale
             func fade(from start: CGPoint, to end: CGPoint) {
                 ctx.saveGState()
                 ctx.drawLinearGradient(gradient, start: start, end: end, options: [.drawsAfterEndLocation])
@@ -1263,7 +1309,7 @@ enum ChapterTitleRenderer {
                 fade(from: CGPoint(x: 0, y: size.height - band * 0.8), to: CGPoint(x: 0, y: size.height))
                 fade(from: CGPoint(x: 0, y: band * 0.8), to: CGPoint(x: 0, y: 0))
             case .edges:
-                let side = min(size.width, size.height) * 0.22
+                let side = min(size.width, size.height) * 0.22 * fadeScale / 0.38
                 fade(from: CGPoint(x: 0, y: size.height - side), to: CGPoint(x: 0, y: size.height))
                 fade(from: CGPoint(x: 0, y: side), to: CGPoint(x: 0, y: 0))
                 fade(from: CGPoint(x: side, y: 0), to: CGPoint(x: 0, y: 0))

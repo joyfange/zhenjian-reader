@@ -327,33 +327,35 @@ struct BookshelfView: View {
         .glassPanel(in: Capsule())
     }
 
+    /// 筛选胶囊：每个胶囊是独立的一块玻璃。
+    /// 不放进 GlassEffectContainer、也不用 .interactive() 玻璃：iOS 26 的液态玻璃在容器里会把挨得近的胶囊融成一团，
+    /// 按下时交互玻璃还会放大、和旁边的胶囊粘在一起。按下反馈改成轻微缩小 + 变淡，选中态只换填充色。
     private var filterBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            GlassGroup(spacing: 8) {
-                HStack(spacing: 8) {
-                    ForEach(ShelfFilter.allCases) { item in
-                        chip(item.name, count: books.filter { item.contains($0) }.count,
-                             selected: selectedGroup == nil && item == filter) { filterRaw = item.rawValue }
-                    }
-                    ForEach(shelfStore.groups) { group in
-                        chip(group.name, count: books.filter { shelfStore.group(of: $0.id) == group.id }.count,
-                             selected: selectedGroup == group.id, icon: "folder") { filterRaw = "group:" + group.id.uuidString }
-                    }
-                    Button {
-                        groupTargets = []
-                        showNewGroup = true
-                    } label: {
-                        Image(systemName: "folder.badge.plus")
-                            .font(.themed(.subheadline))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .glassPanel(in: Capsule(), interactive: true)
+            HStack(spacing: 8) {
+                ForEach(ShelfFilter.allCases) { item in
+                    chip(item.name, count: books.filter { item.contains($0) }.count,
+                         selected: selectedGroup == nil && item == filter) { filterRaw = item.rawValue }
                 }
-                .padding(.vertical, 2)
+                ForEach(shelfStore.groups) { group in
+                    chip(group.name, count: books.filter { shelfStore.group(of: $0.id) == group.id }.count,
+                         selected: selectedGroup == group.id, icon: "folder") { filterRaw = "group:" + group.id.uuidString }
+                }
+                Button {
+                    groupTargets = []
+                    showNewGroup = true
+                } label: {
+                    Image(systemName: "folder.badge.plus")
+                        .font(.themed(.subheadline))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .contentShape(Capsule())
+                        .glassPanel(in: Capsule())
+                }
+                .buttonStyle(ShelfChipPressStyle())
             }
+            .padding(.vertical, 2)
+            .padding(.horizontal, 1)
         }
     }
 
@@ -453,13 +455,16 @@ struct BookshelfView: View {
             .padding(.vertical, 9)
             .foregroundStyle(selected ? (appTheme.isStandard ? Color(uiColor: .systemBackground) : .white) : Color.primary)
             .background {
-                // 外观主题下选中项用主题强调色（经典主题保持原样）
-                if selected { Capsule().fill(appTheme.isStandard ? Color.primary : Color.accentColor) }
+                // 外观主题下选中项用主题强调色（经典主题保持原样）；只在胶囊内部淡入淡出，不跨胶囊移动
+                Capsule()
+                    .fill(appTheme.isStandard ? Color.primary : Color.accentColor)
+                    .opacity(selected ? 1 : 0)
             }
             .contentShape(Capsule())
+            // 玻璃画在胶囊自己后面（非交互），每个胶囊各自一块，不会和邻居融合
+            .glassPanel(in: Capsule())
         }
-        .buttonStyle(.plain)
-        .glassPanel(in: Capsule(), interactive: true)
+        .buttonStyle(ShelfChipPressStyle())
     }
 
     /// 一本书：轻点打开（批量管理时轻点选中）；长按在书的下方弹出菜单（不放大书、不遮住书）。
@@ -989,5 +994,15 @@ struct ShelfGroupsView: View {
                 Button("创建") { store.addGroup(name) }
             }
         }
+    }
+}
+
+/// 书架筛选胶囊的按下效果：缩小一点、变淡一点（不放大，不会碰到旁边的胶囊）
+private struct ShelfChipPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.95 : 1)
+            .opacity(configuration.isPressed ? 0.75 : 1)
+            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
     }
 }

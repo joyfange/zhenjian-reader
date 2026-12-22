@@ -177,7 +177,9 @@ final class BookFlipStage: UIView {
         rotation = CATransform3DRotate(rotation, -BookFlipCurve.maxAngle * unfold, 0, 1, 0)
         let coverOpacity = 1 - BookFlipCurve.segment(p, from: 0.8, to: 0.95)
         let shade = 0.2 * (1 - cos(BookFlipCurve.maxAngle * unfold)) / (1 - cos(BookFlipCurve.maxAngle))
-        let spine = unfold > 0 && unfold < 1 ? 0.18 * sin(.pi * unfold) : 0
+        // 书脊阴影不再压在纸面上：以前翻开途中纸面左侧会被压暗一截（最多约 8%），
+        // 看起来像纸色先发灰、动画结束再变亮。阴影只留在封面自己身上（coverShade）。
+        let spine: CGFloat = 0
         let spineWidth = min(frame.width * 0.2, frame.width)
 
         return [
@@ -285,7 +287,8 @@ enum BookOpener {
         host.frame = bounds
         host.windowLevel = .normal + 1
         host.backgroundColor = .clear
-        let root = UIViewController()
+        // 动画层管着状态栏：开头和书架一样显示，翻书时淡出，到阅读页（隐藏状态栏）时不再一下子消失
+        let root = BookOverlayRootController()
         root.view.backgroundColor = .clear
         host.rootViewController = root
 
@@ -337,6 +340,10 @@ enum BookOpener {
                 }
             }
             NotificationCenter.default.post(name: willPlayOpen, object: nil)
+            UIView.animate(withDuration: BookFlipCurve.openDuration * 0.6, delay: BookFlipCurve.openDuration * 0.2) {
+                root.hidesStatusBar = true
+                root.setNeedsStatusBarAppearanceUpdate()
+            }
             stage.play(from: 0, to: 1, duration: BookFlipCurve.openDuration) {
                 gate.animationDone = true
                 reveal(gate, host: host, token: token)
@@ -394,6 +401,13 @@ enum BookOpener {
                                afterScreenUpdates: true)
         }
     }
+}
+
+/// 开书动画层的根控制器：状态栏随动画淡出
+final class BookOverlayRootController: UIViewController {
+    var hidesStatusBar = false
+    override var prefersStatusBarHidden: Bool { hidesStatusBar }
+    override var preferredStatusBarUpdateAnimation: UIStatusBarAnimation { .fade }
 }
 
 // MARK: - 合上书
