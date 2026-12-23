@@ -20,7 +20,7 @@ struct PillTrack: View {
     var accessibilityValueText: String = ""
     var onBegin: () -> Void = {}
     /// 手指拖到的位置（原始值，未按格取整）
-    var onChange: (Double) -> Void
+    var onMove: (Double) -> Void
     var onEnd: () -> Void = {}
     /// 读屏「增大 / 减小」
     var onStep: (Int) -> Void = { _ in }
@@ -82,7 +82,7 @@ struct PillTrack: View {
                 PillTouchSlider(fraction: Double(fraction(value)), knob: knob, inset: Self.inset,
                                 title: accessibilityTitle, valueText: accessibilityValueText,
                                 onBegin: onBegin,
-                                onChange: { fraction in onChange(range.lowerBound + fraction * span) },
+                                onMove: { fraction in onMove(range.lowerBound + fraction * span) },
                                 onEnd: onEnd, onStep: onStep)
             }
         }
@@ -98,7 +98,7 @@ private struct PillTouchSlider: UIViewRepresentable {
     let title: String
     let valueText: String
     let onBegin: () -> Void
-    let onChange: (Double) -> Void
+    let onMove: (Double) -> Void
     let onEnd: () -> Void
     let onStep: (Int) -> Void
 
@@ -160,7 +160,7 @@ private struct PillTouchSlider: UIViewRepresentable {
                 tracking = true
                 parent?.onBegin()
             }
-            parent?.onChange(Double(slider.value))
+            parent?.onMove(Double(slider.value))
         }
 
         @objc func ended(_ slider: UISlider) {

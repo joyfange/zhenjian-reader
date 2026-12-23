@@ -155,7 +155,7 @@ struct ValueSlider: View {
         PillTrack(value: shownValue, range: range, step: step,
                   accessibilityTitle: title, accessibilityValueText: label(snap(shownValue)),
                   onBegin: { editingChanged(true) },
-                  onChange: { drag($0) },
+                  onMove: { drag($0) },
                   onEnd: { editingChanged(false) },
                   onStep: { direction in
                       value = snap(value + Double(direction) * step)
