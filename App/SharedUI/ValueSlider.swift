@@ -138,7 +138,10 @@ struct ValueSlider: View {
             HStack(spacing: 10) {
                 stepButton("minus", delta: -step)
                 Slider(value: Binding(get: { shownValue }, set: { drag($0) }), in: range,
-                       onEditingChanged: { isEditing in if !isEditing { endDrag() } })
+                       onEditingChanged: { isEditing in
+                           if !isEditing { endDrag() }
+                           onEditingChanged?(isEditing)
+                       })
                 .accessibilityLabel(title)
                 stepButton("plus", delta: step)
             }

@@ -120,6 +120,7 @@ class ReaderPagerController: UIViewController {
         guard isViewLoaded else { return }
         startHandle.isHidden = true
         endHandle.isHidden = true
+        updateSelectionScreenRect()
         guard let selection = vm.selection, selection.annotationID == nil, selection.range.length > 0,
               !vm.isVertical else { return }
         let first = selection.range.location
@@ -135,6 +136,38 @@ class ReaderPagerController: UIViewController {
         }
         view.bringSubviewToFront(startHandle)
         view.bringSubviewToFront(endHandle)
+    }
+
+    /// 选区在窗口里的上下范围（选中条据此避开选区）。起点在前一页时从屏幕顶算起，终点在后一页时算到屏幕底；
+    /// 竖排、找不到位置时为 nil（选中条留在底部）
+    private func updateSelectionScreenRect() {
+        var rect: CGRect?
+        if let selection = vm.selection, selection.range.length > 0, !vm.isVertical, view.window != nil {
+            let first = selection.range.location
+            let last = NSMaxRange(selection.range) - 1
+            var foundStart = false
+            var foundEnd = false
+            for page in visiblePages() where page.content.position.chapter == selection.chapter {
+                let textView = page.textView
+                if let caret = textView.caretRect(at: first, trailing: false) {
+                    let r = textView.convert(caret, to: nil)
+                    rect = rect.map { $0.union(r) } ?? r
+                    foundStart = true
+                }
+                if let caret = textView.caretRect(at: last, trailing: true) {
+                    let r = textView.convert(caret, to: nil)
+                    rect = rect.map { $0.union(r) } ?? r
+                    foundEnd = true
+                }
+            }
+            if var found = rect {
+                let screen = view.convert(view.bounds, to: nil)
+                if !foundStart { found = CGRect(x: found.minX, y: screen.minY, width: found.width, height: found.maxY - screen.minY) }
+                if !foundEnd { found = CGRect(x: found.minX, y: found.minY, width: found.width, height: screen.maxY - found.minY) }
+                rect = found
+            }
+        }
+        if vm.selectionScreenRect != rect { vm.selectionScreenRect = rect }
     }
 
     @objc private func handleSelectionDrag(_ gesture: UIPanGestureRecognizer) {
@@ -187,6 +220,8 @@ class ReaderPagerController: UIViewController {
         case .began:
             pressAnchor = nil
             pressMoved = false
+            // 背景可交互的弹窗开着：不在弹窗下面选字（选中条会被弹窗挡住）
+            if vm.backgroundSheetOpen { return }
             // 按在手柄上不动：交给手柄，不重新选
             if isOnSelectionHandle(recognizer.location(in: view)) { return }
             if vm.showMenu { vm.showMenu = false }
@@ -325,6 +360,12 @@ class ReaderPagerController: UIViewController {
     }
 
     @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
+        // 阅读设置等弹窗开着（背景可交互）：点正文和以前点压暗的背景一样，只收起弹窗
+        if vm.backgroundSheetOpen {
+            vm.showSettings = false
+            vm.showNoteSettings = false
+            return
+        }
         if isOnSelectionHandle(recognizer.location(in: view)) { return }
         if vm.showMenu {
             vm.showMenu = false
@@ -396,6 +437,7 @@ class ReaderPagerController: UIViewController {
 
     var canPullDownBookmark: Bool {
         !vm.showMenu && vm.selection == nil && vm.notePeek == nil && !vm.autoPaging && !vm.showReadAloud
+            && !vm.backgroundSheetOpen
     }
 
     private func pullHintText() -> String {

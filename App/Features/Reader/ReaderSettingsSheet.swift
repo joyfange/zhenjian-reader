@@ -14,6 +14,7 @@ struct ReaderSettingsSheet: View {
     @State private var fonts: [ImportedFont] = []
     @State private var message: String?
     @State private var confirmsReset = false
+    @AppStorage(ReaderMenuAutoHide.key) private var menuAutoHide = false
 
     /// 「我的」里按分区单独打开：字体与排版、主题与背景、翻页与显示
     enum Focus: String, Hashable {
@@ -131,6 +132,11 @@ struct ReaderSettingsSheet: View {
                 }
                 SettingsCard(title: "屏幕") {
                     Toggle("阅读时屏幕常亮", isOn: $settings.keepScreenOn)
+                    Toggle("菜单 5 秒不操作自动隐藏", isOn: $menuAutoHide)
+                    Text("呼出菜单后 5 秒没碰它就收起；打开样式面板、书籍卡片或拖滑杆时不会收。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .cardFootnote()
                 }
                 SettingsCard(title: "恢复") {
                     Button("恢复默认排版") { confirmsReset = true }
@@ -162,7 +168,7 @@ struct ReaderSettingsSheet: View {
             HStack(spacing: 12) {
                 Image(systemName: icon)
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(.tint)
+                    .themeIcon()
                     .frame(width: 24)
                 Text(title)
                 Spacer()

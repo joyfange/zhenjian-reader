@@ -184,7 +184,7 @@ struct TOCRulesView: View {
         .padding(.vertical, 2)
         .swipeActions(edge: .leading) {
             Button(rule.enable ? "停用" : "启用") { store.setEnabled(!rule.enable, ids: [rule.id]) }
-                .tint(rule.enable ? .orange : .green)
+                .tint(rule.enable ? .gray : .accentColor)
         }
         .swipeActions(edge: .trailing) {
             Button("删除", role: .destructive) { pendingDelete = [rule.id] }

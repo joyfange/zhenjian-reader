@@ -53,7 +53,7 @@ private struct AddBookHintCard: View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: icon)
                 .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(.tint)
+                .themeIcon()
                 .frame(width: 24)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.themed(.subheadline).weight(.semibold))

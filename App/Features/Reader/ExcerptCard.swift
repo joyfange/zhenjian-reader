@@ -142,17 +142,23 @@ struct ExcerptCardSheet: View {
     @AppStorage("reader.excerptCard.note") private var showsNote = true
     @State private var shared: ExportedFile?
     @State private var message: String?
+    /// 默认全屏；可以下拉到半屏（看着书再做卡片）
+    @State private var detent: PresentationDetent = .large
 
     private var style: ExcerptCardStyle { ExcerptCardStyle(rawValue: styleRaw) ?? .paper }
 
     var body: some View {
         NavigationStack {
+            // 卡片在上面单独滚动，选项钉在底部：摘录很长时开关也不会被顶出屏幕
             ScrollView {
-                VStack(spacing: 18) {
-                    card
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .shadow(color: .black.opacity(0.12), radius: 14, y: 6)
-                        .padding(.top, 8)
+                card
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .shadow(color: .black.opacity(0.12), radius: 14, y: 6)
+                    .padding(.top, 8)
+                    .padding(16)
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 12) {
                     GlassSegmented(options: ExcerptCardStyle.allCases.map { (value: $0.rawValue, title: $0.title) },
                                    selection: $styleRaw)
                     VStack(spacing: 0) {
@@ -169,7 +175,11 @@ struct ExcerptCardSheet: View {
                     .padding(.horizontal, 16)
                     .glassPanel(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
-                .padding(16)
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 8)
+                .background(.regularMaterial)
+                .overlay(alignment: .top) { Divider() }
             }
             .navigationTitle("摘抄卡片")
             .navigationBarTitleDisplayMode(.inline)
@@ -193,6 +203,7 @@ struct ExcerptCardSheet: View {
                 Button("好", role: .cancel) {}
             }
         }
+        .presentationDetents([.medium, .large], selection: $detent)
     }
 
     private var card: ExcerptCardView {

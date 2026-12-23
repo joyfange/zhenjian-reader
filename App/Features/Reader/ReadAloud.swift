@@ -1226,10 +1226,10 @@ struct ReadAloudPanel: View {
             } label: {
                 Image(systemName: speech.state == .playing ? "pause.fill" : "play.fill")
                     .font(.system(size: 24, weight: .bold))
-                    .foregroundStyle(panelTheme.isStandard ? Color(uiColor: .systemBackground) : .white)
+                    .foregroundStyle(ThemeTint.onFill(panelTheme))
                     .frame(width: 64, height: 64)
                     // 外观主题下跟随强调色（经典主题保持原样）
-                    .background(Circle().fill(panelTheme.isStandard ? Color.primary : Color.accentColor))
+                    .background(Circle().fill(ThemeTint.fill(panelTheme)))
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -1579,7 +1579,7 @@ struct ReadAloudScrubBar: View {
                 let travel = max(proxy.size.width - knob, 1)
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.primary.opacity(0.12)).frame(height: 6)
-                    Capsule().fill(appTheme.isStandard ? Color.primary : Color.accentColor)
+                    Capsule().fill(ThemeTint.fill(appTheme))
                         .frame(width: knob / 2 + travel * fraction, height: 6)
                     Capsule()
                         .fill(Color.white)
@@ -1899,7 +1899,7 @@ struct ReadAloudFollowPrompt: View {
                 }
                 .glassPanel(in: Capsule())
                 .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
-                .padding(.bottom, 34)
+                .padding(.bottom, vm.bottomChromeClearance)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }

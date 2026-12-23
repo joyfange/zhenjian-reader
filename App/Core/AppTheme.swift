@@ -1254,3 +1254,47 @@ struct ThemePageContainer<Content: View>: View {
         content.themePage(scope)
     }
 }
+
+// MARK: - 统一的主题强调色（v0.60.8）
+//
+// 全 App 只用这一套规则给图标、选中态上色，避免有的跟随主题、有的写死颜色：
+// · 线性图标、小面积强调（勾、箭头、标签字）：`.themeIcon()` / `.tint` —— 外观主题是主题强调色，经典主题是系统强调色；
+// · 大面积实心填充（选中胶囊、播放键、进度条）：`ThemeTint.fill(theme)` —— 经典主题用墨色，外观主题用强调色；
+//   填充上的字 / 符号用 `ThemeTint.onFill(theme)`；
+// · 阅读页的浮层按阅读主题的深浅色重新取一次强调色（`.readerChrome(dark:)`），夜间阅读时不会拿到日间的强调色。
+enum ThemeTint {
+    /// 大面积实心填充色
+    static func fill(_ theme: AppTheme) -> Color { theme.isStandard ? .primary : .accentColor }
+    /// 实心填充上的前景色
+    static func onFill(_ theme: AppTheme) -> Color { theme.isStandard ? Color(uiColor: .systemBackground) : .white }
+}
+
+/// 按当前（可能是阅读页覆盖过的）深浅色重新设置强调色；经典主题不改，保持系统原生外观
+struct ThemeTintModifier: ViewModifier {
+    @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        if theme.isStandard {
+            content
+        } else {
+            let accent = ResolvedAppPalette(theme: theme, dark: scheme == .dark).accent
+            content.tint(accent).accentColor(accent)
+        }
+    }
+}
+
+extension View {
+    /// 功能图标：整枚图标一个颜色（分层符号的次要层自动变浅），全 App 一致地跟随主题强调色。
+    /// 不用 palette 双色：单层符号没有第二层，会整枚变成文字色，看起来有的跟随主题、有的不跟随。
+    func themeIcon(active: Bool = true) -> some View {
+        self.symbolRenderingMode(.hierarchical)
+            .foregroundStyle(active ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+    }
+
+    /// 阅读页浮层：设成阅读主题的深浅色，并按它重新取主题强调色
+    func readerChrome(dark: Bool) -> some View {
+        self.modifier(ThemeTintModifier())
+            .environment(\.colorScheme, dark ? .dark : .light)
+    }
+}

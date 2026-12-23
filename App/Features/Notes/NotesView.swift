@@ -98,6 +98,8 @@ struct NotesView: View {
             .navigationTitle("笔记")
             .sheet(isPresented: $showStyleSettings) {
                 NoteStyleSettingsView(layout: settings.layoutStyle(systemDark: colorScheme == .dark))
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
             }
             .toolbar {
                 if !annotations.isEmpty {
@@ -126,7 +128,6 @@ struct NotesView: View {
                         },
                         BatchAction(title: "删除", icon: "trash", destructive: true) { confirmDelete = true }
                     ])
-                    .padding(.bottom, 64)
                 }
             }
             .overlay(alignment: .top) {

@@ -582,8 +582,15 @@ struct ReaderTipSettingsPage: View {
     private var footerPath: WritableKeyPath<ReaderTipConfig, ReaderTipBar> { editsStart ? \.startFooter : \.footer }
 
     var body: some View {
-        MinePage(title: "页眉与页脚") {
-            preview
+        // 预览钉在顶部、按阅读页真实的尺寸和边距画；最常调的边距紧跟在预览下面（v0.60.8）
+        MinePage(title: "页眉与页脚", pinned: {
+            PinnedPreviewDock(title: editsStart ? "预览 · 章节首页" : "预览", storageKey: "tipSettings.previewCollapsed") {
+                ReaderTipLivePreview(settings: settings, systemDark: systemDark, editsStart: editsStart)
+            }
+        }) {
+            if settings.showHeader || settings.showFooter {
+                positionSection
+            }
             presetRow
             MinePageSection(title: nil, footer: config.separateChapterStart
                             ? "章节首页（每章第一页）和正文页分别设置；下面的页眉、页脚格子按所选的页面编辑。"
@@ -633,8 +640,6 @@ struct ReaderTipSettingsPage: View {
             }
             if settings.showHeader || settings.showFooter {
                 styleSection
-                positionSection
-
             }
             MinePageSection(title: "方案", footer: "导出会把页眉页脚设置复制成一段文字，可以发给别人；别人复制后点「导入」即可。") {
                 actionRow("导出到剪贴板", icon: "square.and.arrow.up") {
@@ -816,38 +821,105 @@ struct ReaderTipSettingsPage: View {
         .buttonStyle(.plain)
     }
 
-    /// 实时预览：用当前阅读主题的颜色画一页；分开设置章节首页时预览正在编辑的那一种
-    private var preview: some View {
+}
+
+/// 页眉页脚设置页的实时预览（v0.60.8）：按阅读页真实的屏幕尺寸、安全区、正文边距和页眉页脚四边边距排版
+/// （和 PageGeometry 同一套算法），再整体缩小。只画页面顶部、底部两条（中间正文省略），
+/// 浅色竖线是正文左右边缘：页眉页脚的左右边距从这里算起。以前的预览只把边距除以 8 近似，调了看不出真实效果
+struct ReaderTipLivePreview: View {
+    @ObservedObject var settings: ReaderSettings
+    let systemDark: Bool
+    let editsStart: Bool
+
+    /// 阅读页的屏幕尺寸和安全区（取当前窗口；取不到时按常见的 6.1 英寸屏）
+    private static func screen() -> (size: CGSize, insets: UIEdgeInsets) {
+        if let window = BookOpener.keyWindow(), window.bounds.width > 1 {
+            return (window.bounds.size, window.safeAreaInsets)
+        }
+        return (CGSize(width: 393, height: 852), UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0))
+    }
+
+    var body: some View {
+        let screen = Self.screen()
+        let geometry = PageGeometry(size: screen.size, insets: screen.insets, margin: CGFloat(settings.margin),
+                                    verticalMargin: CGFloat(settings.verticalMargin),
+                                    showHeader: settings.showHeader, showFooter: settings.showFooter,
+                                    tips: settings.tipConfig)
+        let text = geometry.textFrame
+        let header = geometry.headerFrame
+        let footer = geometry.footerFrame
+        // 顶部一条：页眉上方留一点到正文头两行；底部一条：正文最后两行到页脚下方
+        let topStart = settings.showHeader ? max(min(header.minY - 14, text.minY - 40), 0) : max(text.minY - 30, 0)
+        let topEnd = min(text.minY + 26, screen.size.height / 2)
+        let bottomStart = max(text.maxY - 26, screen.size.height / 2)
+        let bottomEnd = settings.showFooter ? min(max(footer.maxY + 14, text.maxY + 30), screen.size.height)
+                                            : min(text.maxY + 30, screen.size.height)
+        let gap: CGFloat = 22
+        let total = max(topEnd - topStart, 1) + gap + max(bottomEnd - bottomStart, 1)
         let palette = settings.palette(for: settings.effectiveTheme(systemDark: systemDark))
-        let text = palette.textColor
         var values = ReaderTipValues.sample
-        if editingStart && config.separateChapterStart { values.page = 1 }
-        let bars = config.bars(chapterStart: values.isChapterStart)
-        return VStack(spacing: 0) {
-            if settings.showHeader {
-                TipBarPreview(position: .header, bar: bars.header, config: config, values: values, textColor: text)
-                    .frame(height: config.lineHeight)
-                    .padding(.bottom, 8)
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(0..<4, id: \.self) { index in
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(Color(uiColor: text).opacity(0.16))
-                        .frame(height: 6)
-                        .padding(.trailing, index == 3 ? 80 : 0)
-                }
-            }
-            .padding(.vertical, 8)
-            if settings.showFooter {
-                TipBarPreview(position: .footer, bar: bars.footer, config: config, values: values, textColor: text)
-                    .frame(height: config.lineHeight)
-                    .padding(.top, 8)
+        if editsStart { values.page = 1 }
+        let bars = settings.tipConfig.bars(chapterStart: values.isChapterStart)
+        return GeometryReader { proxy in
+            let scale = proxy.size.width / screen.size.width
+            VStack(spacing: 0) {
+                strip(geometry: geometry, palette: palette, values: values, bars: bars,
+                      from: topStart, to: topEnd, width: screen.size.width, scale: scale, top: true)
+                Text("⋯")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: proxy.size.width, height: gap * scale)
+                strip(geometry: geometry, palette: palette, values: values, bars: bars,
+                      from: bottomStart, to: bottomEnd, width: screen.size.width, scale: scale, top: false)
             }
         }
-        .padding(.horizontal, 18 + CGFloat(max(config.headerLeft + config.headerRight + config.footerLeft + config.footerRight, 0)) / 8)
-        .padding(.vertical, 14)
-        .background(Color(uiColor: palette.backgroundColor), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
+        .aspectRatio(screen.size.width / total, contentMode: .fit)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("页眉页脚预览")
+    }
+
+    private func strip(geometry: PageGeometry, palette: ReaderPalette, values: ReaderTipValues,
+                       bars: (header: ReaderTipBar?, footer: ReaderTipBar), from: CGFloat, to: CGFloat,
+                       width: CGFloat, scale: CGFloat, top: Bool) -> some View {
+        let height = max(to - from, 1)
+        let text = geometry.textFrame
+        let ink = Color(uiColor: palette.textColor)
+        // 正文占位线：顶部条画正文开头两行，底部条画正文末尾两行
+        let lines: [CGFloat] = top ? [text.minY + 4, text.minY + 18] : [text.maxY - 24, text.maxY - 10]
+        return ZStack(alignment: .topLeading) {
+            Color(uiColor: palette.backgroundColor)
+            // 正文左右边缘
+            Rectangle().fill(Color.accentColor.opacity(0.35))
+                .frame(width: 1, height: height)
+                .offset(x: text.minX)
+            Rectangle().fill(Color.accentColor.opacity(0.35))
+                .frame(width: 1, height: height)
+                .offset(x: text.maxX - 1)
+            ForEach(Array(lines.enumerated()), id: \.offset) { index, y in
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(ink.opacity(0.16))
+                    .frame(width: max(text.width - (index == 1 && !top ? text.width * 0.35 : 0), 1), height: 7)
+                    .offset(x: text.minX, y: y - from)
+            }
+            if top, geometry.showHeader, let bar = bars.header {
+                TipBarPreview(position: .header, bar: bar, config: settings.tipConfig, values: values,
+                              textColor: palette.textColor)
+                    .frame(width: geometry.headerFrame.width, height: geometry.headerFrame.height)
+                    .offset(x: geometry.headerFrame.minX, y: geometry.headerFrame.minY - from)
+            }
+            if !top, geometry.showFooter {
+                TipBarPreview(position: .footer, bar: bars.footer, config: settings.tipConfig, values: values,
+                              textColor: palette.textColor)
+                    .frame(width: geometry.footerFrame.width, height: geometry.footerFrame.height)
+                    .offset(x: geometry.footerFrame.minX, y: geometry.footerFrame.minY - from)
+            }
+        }
+        .frame(width: width, height: height, alignment: .topLeading)
+        .clipped()
+        .scaleEffect(scale, anchor: .topLeading)
+        .frame(width: width * scale, height: height * scale, alignment: .topLeading)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
     }
 }
 

@@ -61,11 +61,38 @@ struct HighlightStyleGlyph: View {
 struct HighlightStylePicker: View {
     let selected: HighlightStyle?
     var color: UIColor = HighlightColors.color(0)
+    /// 单行只画笔形（阅读页选中条用，矮一些；点按区仍是 44pt，名称留给读屏）
+    var compact = false
     let onPick: (HighlightStyle) -> Void
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
 
     var body: some View {
+        if compact { compactRow } else { grid }
+    }
+
+    private var compactRow: some View {
+        HStack(spacing: 6) {
+            ForEach(HighlightStyle.allCases) { style in
+                let isOn = selected == style
+                Button {
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    onPick(style)
+                } label: {
+                    HighlightStyleGlyph(style: style, color: color, size: 22)
+                        .frame(maxWidth: .infinity, minHeight: 28)
+                        .background(isOn ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.05), in: Capsule())
+                        .overlay(Capsule().stroke(isOn ? Color.accentColor.opacity(0.6) : Color.clear, lineWidth: 1))
+                        .expandedHitArea(vertical: 8)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(style.name)
+                .accessibilityAddTraits(isOn ? .isSelected : [])
+            }
+        }
+    }
+
+    private var grid: some View {
         LazyVGrid(columns: columns, spacing: 6) {
             ForEach(HighlightStyle.allCases) { style in
                 let isOn = selected == style
@@ -96,6 +123,8 @@ struct HighlightStylePicker: View {
 struct HighlightColorPicker: View {
     let selected: Int?
     var dotSize: CGFloat = 26
+    /// 点按区上下再扩多少（阅读页选中条里补到 44pt）
+    var hitPadding: CGFloat = 0
     let onPick: (Int) -> Void
     var onEdit: (() -> Void)? = nil
 
@@ -116,7 +145,7 @@ struct HighlightColorPicker: View {
                             }
                         }
                         .frame(maxWidth: .infinity, minHeight: 34)
-                        .contentShape(Rectangle())
+                        .expandedHitArea(vertical: hitPadding)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(HighlightColors.name(index) + "色")
@@ -129,7 +158,7 @@ struct HighlightColorPicker: View {
                         .frame(width: dotSize, height: dotSize)
                         .background(Color.primary.opacity(0.07), in: Circle())
                         .frame(maxWidth: .infinity, minHeight: 34)
-                        .contentShape(Rectangle())
+                        .expandedHitArea(vertical: hitPadding)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("笔记颜色与划线设置")
@@ -273,6 +302,8 @@ struct NoteEditor: View {
                 }
                 .padding(16)
             }
+            // 往下拖列表就收起键盘，键盘下面的标签行、图片也能看到（v0.60.8）
+            .scrollDismissesKeyboard(.interactively)
             .onChange(of: pickerItems) { _, items in
                 guard !items.isEmpty else { return }
                 let id = annotation.id
@@ -301,6 +332,10 @@ struct NoteEditor: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("取消") { dismiss() }
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("收起键盘") { focused = false }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("保存") {

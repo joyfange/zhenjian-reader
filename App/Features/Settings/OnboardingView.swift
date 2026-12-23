@@ -14,17 +14,17 @@ struct OnboardingView: View {
     }
 
     private let pages: [Page] = [
-        Page(icon: "square.and.arrow.down.on.square", tint: .blue, title: "把书放进书架",
+        Page(icon: "square.and.arrow.down.on.square", tint: .accentColor, title: "把书放进书架",
              detail: "支持 TXT、EPUB、MOBI / AZW3、PDF、Markdown、漫画 CBZ",
              points: [("plus.circle", "书架右上角「+」从「文件」导入"),
                       ("square.and.arrow.up", "在其他 App 里分享或「用枕简打开」"),
                       ("wifi", "「我的 › 局域网传书」用电脑浏览器拖进来")]),
-        Page(icon: "book.pages", tint: .orange, title: "舒服地读，安心地听",
+        Page(icon: "book.pages", tint: .accentColor, title: "舒服地读，安心地听",
              detail: "排版、主题、翻页方式都可以按自己的习惯调",
              points: [("hand.tap", "点屏幕中间呼出菜单，左右两侧翻页"),
                       ("highlighter", "长按文字划线、写笔记，汇总在「笔记」"),
                       ("headphones", "听书可后台和锁屏播放，退出书也不停")]),
-        Page(icon: "lock.shield", tint: .green, title: "你的书只属于你",
+        Page(icon: "lock.shield", tint: .accentColor, title: "你的书只属于你",
              detail: "不需要账号，不收集任何数据",
              points: [("iphone", "书籍、进度和笔记都只保存在这台设备"),
                       ("externaldrive.badge.icloud", "可以备份到文件或自己的 WebDAV"),

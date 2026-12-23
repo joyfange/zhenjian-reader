@@ -349,7 +349,8 @@ struct ReaderThemeSection: View {
         HStack(spacing: 10) {
             Image(systemName: icon)
                 .frame(width: 22)
-                .foregroundStyle(destructive ? Color.red : Color.accentColor)
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(destructive ? AnyShapeStyle(Color.red) : AnyShapeStyle(.tint))
             Text(title).foregroundStyle(destructive ? Color.red : Color.primary)
             Spacer(minLength: 8)
             if chevron {

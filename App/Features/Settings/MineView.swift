@@ -135,29 +135,24 @@ struct MineView: View {
 
 }
 
-/// 「我的」行图标：墨色为主、暖棕点缀（参照 主流阅读软件 的双色线性图标）
+/// 「我的」行图标：整枚图标用主题强调色（见 AppTheme.swift 的 themeIcon）。
+/// 以前用 palette 双色（墨色 + 点缀色）：只有带第二层的符号（如 info.circle、externaldrive.badge.icloud）
+/// 会染上强调色，单层符号（book、bell、wifi、lock、gearshape…）整枚是墨色，看起来一半跟随主题一半不跟随；
+/// 经典主题的点缀色还写死成暖棕。现在每个图标都一样跟随主题。
 struct MineRowIcon: View {
     let systemName: String
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.appTheme) private var appTheme
-
-    /// 点缀色：经典主题是暖棕，外观主题跟随强调色
-    private var detail: Color {
-        if !appTheme.isStandard { return Color.accentColor }
-        return colorScheme == .dark ? Color(red: 0.82, green: 0.67, blue: 0.52) : Color(red: 0.73, green: 0.57, blue: 0.42)
-    }
 
     var body: some View {
         if systemName == "textformat.size" {
             HStack(alignment: .firstTextBaseline, spacing: 0) {
-                Text("A").font(.system(size: 24, weight: .light)).foregroundStyle(.primary)
-                Text("A").font(.system(size: 13, weight: .medium)).foregroundStyle(detail)
+                Text("A").font(.system(size: 24, weight: .light))
+                Text("A").font(.system(size: 13, weight: .medium))
             }
+            .foregroundStyle(.tint)
         } else {
             Image(systemName: systemName)
                 .font(.system(size: 20, weight: .regular))
-                .symbolRenderingMode(.palette)
-                .foregroundStyle(.primary, detail)
+                .themeIcon()
         }
     }
 }
@@ -242,7 +237,7 @@ struct AboutView: View {
         HStack(alignment: .top, spacing: 14) {
             Image(systemName: icon)
                 .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
+                .themeIcon()
                 .frame(width: 26)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.themed(.subheadline).weight(.semibold))
@@ -282,6 +277,7 @@ struct ReadingSettingsHub: View {
     @ObservedObject private var titleStore = ChapterTitleLibrary.shared
     @ObservedObject private var tapZones = TapZoneStore.shared
     @AppStorage(ReaderOrientation.key) private var orientationRaw = 0
+    @AppStorage(ReaderMenuAutoHide.key) private var menuAutoHide = false
     @State private var confirmsReset = false
 
     private var dark: Bool { colorScheme == .dark }
@@ -318,6 +314,7 @@ struct ReadingSettingsHub: View {
                                      selection: $orientationRaw, minHeight: 50)
                 }
                 Toggle("阅读时屏幕常亮", isOn: $settings.keepScreenOn)
+                Toggle("菜单 5 秒不操作自动隐藏", isOn: $menuAutoHide)
             }
             MinePageSection(title: "文字处理", footer: "替换净化、正则高亮在「我的 › 文字规则」里。") {
                 PopoverPickerRow(title: "繁简转换",

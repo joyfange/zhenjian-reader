@@ -321,7 +321,7 @@ struct AppearanceRowLabel: View {
                 if let icon {
                     Image(systemName: icon)
                         .font(.system(size: 19, weight: .regular))
-                        .foregroundStyle(.tint)
+                        .themeIcon()
                         .frame(width: 26)
                 }
                 Text(title).foregroundStyle(.primary)

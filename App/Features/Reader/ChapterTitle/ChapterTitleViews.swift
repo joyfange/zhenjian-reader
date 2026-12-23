@@ -395,10 +395,11 @@ struct ChapterTitleHomePage: View {
     }
 
     var body: some View {
-        MinePage(title: "标题样式") {
-            previewCard
-            if bookID != nil { bookSection }
-            globalSection
+        // 预览钉在顶部不滚走，样式库紧跟在下面：点一个样式马上在预览里看到（v0.60.8）；
+        // 本书 / 全局的详细设置挪到样式库后面，当前是「只改本书」还是「改全局」显示在预览下面
+        MinePage(title: "标题样式", pinned: {
+            PinnedPreviewDock(storageKey: "titleHome.previewCollapsed") { previewCard }
+        }) {
             searchField
             if !matches(library.favoriteStyles).isEmpty { favoritesSection }
             if !matches(library.styles).isEmpty { myStylesSection }
@@ -407,6 +408,8 @@ struct ChapterTitleHomePage: View {
                 Text("没有找到「\(query)」相关的标题样式").font(.footnote).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity).padding(.vertical, 12)
             }
+            if bookID != nil { bookSection }
+            globalSection
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -489,14 +492,31 @@ struct ChapterTitleHomePage: View {
                              margin: CGFloat(settings.margin), tips: settings.showHeader ? settings.tipConfig : nil,
                              reader: TitlePreviewGeometry.reader(settings: settings),
                              chapter: chapterSource?.pick(chapterSource?.currentIndex))
-                .frame(height: 250)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.primary.opacity(0.08)))
-            HStack {
+                .frame(height: 170)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.primary.opacity(0.08)))
+            HStack(spacing: 8) {
                 Text(current.map { "正在使用：\($0.name)" } ?? "未使用标题样式（按阅读设置里的简单标题显示）")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                Spacer()
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if bookID != nil {
+                    // 点样式改的是哪一套：轻点切换（和下面「本书」里的选项是同一个）
+                    Button {
+                        applyToBook.toggle()
+                    } label: {
+                        Text(applyToBook ? "只改本书" : "改全局")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.accentColor.opacity(0.12), in: Capsule())
+                            .foregroundStyle(.tint)
+                            .expandedHitArea(vertical: 10)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(applyToBook ? "现在点样式只改本书，轻点改成改全局" : "现在点样式改全局，轻点改成只改本书")
+                }
                 if let current {
                     Button("编辑") { editing = TitleEditRequest(style: current.isPreset ? copyOf(current) : current, isNew: current.isPreset) }
                         .font(.footnote.weight(.semibold))

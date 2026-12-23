@@ -38,7 +38,7 @@ struct PDFReaderView: View {
             if model.showMenu {
                 menu
                     .transition(.opacity)
-                    .environment(\.colorScheme, palette.isDark || model.inverted ? .dark : .light)
+                    .readerChrome(dark: palette.isDark || model.inverted)
             }
         }
         .animation(.easeOut(duration: 0.2), value: model.showMenu)

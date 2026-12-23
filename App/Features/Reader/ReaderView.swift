@@ -21,6 +21,8 @@ struct ReaderView: View {
     @State private var restAnchor = Date()
     @State private var lastTurnAt = Date()
     @ObservedObject private var reminders = ReadingReminderStore.shared
+    /// 阅读设置弹窗的档位：每次打开从半屏开始，可以拉到小档（看着正文调）或全屏
+    @State private var settingsDetent: PresentationDetent = .medium
     private let onClose: () -> Void
 
     init(book: Book, settings: ReaderSettings, onClose: @escaping () -> Void) {
@@ -77,10 +79,11 @@ struct ReaderView: View {
                 ReaderMenu(vm: vm, settings: settings, systemDark: systemDark) { close() }
                     .allowsHitTesting(vm.showMenu)
                 ReadAloudCapsule(vm: vm, speech: vm.speech, barsVisible: vm.showMenu)
+                    .readerChrome(dark: palette.isDark)
                 AutoPageBar(vm: vm)
-                    .environment(\.colorScheme, palette.isDark ? .dark : .light)
+                    .readerChrome(dark: palette.isDark)
                 ReadAloudFollowPrompt(vm: vm, speech: vm.speech)
-                    .environment(\.colorScheme, palette.isDark ? .dark : .light)
+                    .readerChrome(dark: palette.isDark)
                 if vm.showReadAloud {
                     Color.black.opacity(0.001)
                         .ignoresSafeArea()
@@ -91,7 +94,7 @@ struct ReaderView: View {
                             .readerOverlayFrame(vm, ReaderViewModel.OverlayKey.readAloud)
                     }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .environment(\.colorScheme, palette.isDark ? .dark : .light)
+                    .readerChrome(dark: palette.isDark)
                 }
                 if let toast = vm.bookmarkToast {
                     VStack {
@@ -100,7 +103,7 @@ struct ReaderView: View {
                             .transition(.move(edge: .top).combined(with: .opacity))
                         Spacer()
                     }
-                    .environment(\.colorScheme, palette.isDark ? .dark : .light)
+                    .readerChrome(dark: palette.isDark)
                     .allowsHitTesting(false)
                     .task(id: toast.id) {
                         try? await Task.sleep(nanoseconds: 1_400_000_000)
@@ -114,7 +117,7 @@ struct ReaderView: View {
                             .transition(.move(edge: .top).combined(with: .opacity))
                         Spacer()
                     }
-                    .environment(\.colorScheme, palette.isDark ? .dark : .light)
+                    .readerChrome(dark: palette.isDark)
                     .allowsHitTesting(false)
                     .task(id: toast.id) {
                         try? await Task.sleep(nanoseconds: UInt64(toast.seconds * 1_000_000_000))
@@ -122,18 +125,15 @@ struct ReaderView: View {
                     }
                 }
                 JumpBackPill(vm: vm, speech: vm.speech)
-                    .environment(\.colorScheme, palette.isDark ? .dark : .light)
+                    .readerChrome(dark: palette.isDark)
                 if vm.selection != nil {
-                    VStack {
-                        Spacer()
-                        SelectionBar(vm: vm)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-                    .environment(\.colorScheme, palette.isDark ? .dark : .light)
+                    SelectionBarHost(vm: vm)
+                        .transition(.opacity)
+                        .readerChrome(dark: palette.isDark)
                 }
                 if let peek = vm.notePeek {
                     NotePeekBubble(vm: vm, peek: peek)
-                        .environment(\.colorScheme, palette.isDark ? .dark : .light)
+                        .readerChrome(dark: palette.isDark)
                         .transition(.opacity)
                 }
             }
@@ -274,6 +274,8 @@ struct ReaderView: View {
         .sheet(isPresented: $vm.showNoteSettings) {
             NoteStyleSettingsView(layout: vm.style) { vm.refreshDecorations() }
                 .presentationDetents([.medium, .large])
+                // 半屏时背景不压暗：改划线颜色、粗细时能直接看到页面上的划线
+                .presentationBackgroundInteraction(.enabled(upThrough: .medium))
                 .glassSheetBackground()
         }
         .sheet(isPresented: $vm.showTOC) {
@@ -285,7 +287,10 @@ struct ReaderView: View {
                                 focus: vm.settingsFocus, sampleTitle: vm.currentChapterTitle, bookID: vm.book.id.uuidString,
                                 sampleBody: vm.currentChapterSample, bookChapters: vm.chapters.map(\.title),
                                 chapterSource: vm.titleChapterSource)
-                .readerHalfSheet()
+                .readerSettingsSheet(detent: $settingsDetent)
+        }
+        .onChange(of: vm.showSettings) { _, shown in
+            if shown { settingsDetent = .medium }
         }
     }
 
@@ -358,12 +363,19 @@ struct ReaderMenu: View {
     @State private var showsStylePanel = false
     @State private var showsSpacing = false
     @State private var fonts: [ImportedFont] = []
+    /// 正在拖的滑杆（字号、亮度、章节进度、间距）：拖动时面板只留这一行，其余淡出，整页效果实时可见
+    @State private var draggingRow: String?
+    /// 菜单自动隐藏：每次在菜单上操作都会重新计时
+    @State private var menuActivity = 0
+    @AppStorage(ReaderMenuAutoHide.key) private var menuAutoHide = false
 
     private var isDark: Bool { settings.effectivePalette(systemDark: systemDark).isDark }
 
     /// 外观主题 › 界面效果 › 进度条跟随外观：滑杆用主题强调色
+    /// 关着时滑杆保持系统蓝（阅读页现在整体跟随主题强调色，这里要明确写出来，否则关掉也会跟着主题变）
     private var sliderTint: Color? {
-        guard !appTheme.isStandard, appTheme.customization.progressBarFollowsTheme else { return nil }
+        guard !appTheme.isStandard else { return nil }
+        guard appTheme.customization.progressBarFollowsTheme else { return Color(uiColor: .systemBlue) }
         return AppThemeColor.color(appTheme.swatches(dark: isDark).accent)
     }
 
@@ -372,6 +384,8 @@ struct ReaderMenu: View {
             if vm.showMenu {
                 VStack(spacing: 0) {
                     topBar
+                        .opacity(draggingRow == nil ? 1 : 0)
+                        .allowsHitTesting(draggingRow == nil)
                     if showsBookCard {
                         bookCard
                             .compositingGroup()
@@ -400,12 +414,12 @@ struct ReaderMenu: View {
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
-                .tint(sliderTint)
+                // 「进度条跟随外观」只管滑杆（见各 Slider 的 .tint(sliderTint)）；其余图标、开关跟随主题强调色
             }
         }
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: showsBookCard)
         .animation(.easeOut(duration: 0.22), value: showsStylePanel)
-        .environment(\.colorScheme, isDark ? .dark : .light)
+        .readerChrome(dark: isDark)
         .onChange(of: vm.showMenu) { _, shown in
             // 菜单收起后下次打开回到普通底栏
             if !shown {
@@ -413,6 +427,18 @@ struct ReaderMenu: View {
                 showsStylePanel = false
                 showsSpacing = false
             }
+            draggingRow = nil
+        }
+        .onChange(of: showsStylePanel) { _, _ in draggingRow = nil }
+        .onChange(of: showsSpacing) { _, _ in draggingRow = nil }
+        // 菜单自动隐藏（我的 › 阅读设置，默认关）：5 秒没碰菜单就收起；打开样式面板、书籍卡片、正在拖滑杆时不收
+        .task(id: AutoHideKey(shown: vm.showMenu, activity: menuActivity, busy: showsStylePanel || showsBookCard || draggingRow != nil,
+                              enabled: menuAutoHide)) {
+            guard menuAutoHide, vm.showMenu, !showsStylePanel, !showsBookCard, draggingRow == nil,
+                  !UIAccessibility.isVoiceOverRunning else { return }
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard !Task.isCancelled, vm.showMenu, !showsStylePanel, !showsBookCard, draggingRow == nil else { return }
+            vm.showMenu = false
         }
         .onAppear { fonts = FontStore.list() }
     }
@@ -465,6 +491,7 @@ struct ReaderMenu: View {
         }
         .padding(.horizontal, 14)
         .padding(.top, 6)
+        .simultaneousGesture(TapGesture().onEnded { menuActivity += 1 }, including: menuAutoHide ? .all : .subviews)
     }
 
     private var brightnessBinding: Binding<Double> {
@@ -511,7 +538,7 @@ struct ReaderMenu: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
-            .glassPanel(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .collapsibleGlass(collapsed: draggingRow != nil, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             HStack(spacing: 8) {
                 chatButton(.toc, symbol: "list.bullet", label: "目录") {
                     vm.showMenu = false
@@ -564,11 +591,13 @@ struct ReaderMenu: View {
                 }
                 .accessibilityLabel("更多")
             }
+            .dragFocus("-", dragging: draggingRow)
         }
         .frame(maxWidth: 560)
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
         .frame(maxWidth: .infinity)
+        .simultaneousGesture(TapGesture().onEnded { menuActivity += 1 }, including: menuAutoHide ? .all : .subviews)
     }
 
     private func chatButton(_ item: ThemeReaderToolbarItem?, symbol: String, label: String,
@@ -612,12 +641,14 @@ struct ReaderMenu: View {
                     showsStylePanel = true
                 }
             }
+            .dragFocus("-", dragging: draggingRow)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 16)
-        .glassPanel(in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .collapsibleGlass(collapsed: draggingRow != nil, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
+        .simultaneousGesture(TapGesture().onEnded { menuActivity += 1 }, including: menuAutoHide ? .all : .subviews)
     }
 
     // MARK: 书籍卡片
@@ -746,7 +777,7 @@ struct ReaderMenu: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 16)
         .frame(maxWidth: 560)
-        .glassPanel(in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .collapsibleGlass(collapsed: draggingRow != nil, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
         .onTapGesture {}
         .padding(.horizontal, 12)
@@ -759,15 +790,9 @@ struct ReaderMenu: View {
         return VStack(spacing: 12) {
             if !isComic { fontRow }
             brightnessRow
-            swatchRow(dark: false)
-            swatchRow(dark: true)
-            HStack(spacing: 8) {
-                Image(systemName: "circle.lefthalf.filled").font(.system(size: 14)).frame(width: 20)
-                Text("跟随系统深浅色").font(.subheadline)
-                Spacer()
-                Toggle("跟随系统深浅色", isOn: $settings.followSystemAppearance).labelsHidden()
-            }
-            pageModeRow
+            // 浅色、深色主题合成一行，「自动」（跟随系统深浅色）放在行首：面板矮两行，少挡正文
+            themeRow.dragFocus("-", dragging: draggingRow)
+            pageModeRow.dragFocus("-", dragging: draggingRow)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
                 if !isComic {
                     styleTile("间距设置", icon: "text.alignleft") { showsSpacing = true }
@@ -791,6 +816,7 @@ struct ReaderMenu: View {
                 styleTile("主题背景", icon: "paintpalette") { openSettings(.theme) }
                 styleTile("更多设置", icon: "ellipsis.circle") { openSettings(.all) }
             }
+            .dragFocus("-", dragging: draggingRow)
         }
     }
 
@@ -808,10 +834,12 @@ struct ReaderMenu: View {
             } label: {
                 Text("小").font(.system(size: 12, weight: .medium)).frame(width: 30, height: 30)
                     .background(Circle().fill(Color.primary.opacity(0.08)))
+                    .expandedHitArea(horizontal: 7, vertical: 7)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("字号减小")
-            Slider(value: $settings.fontSize, in: 12...40, step: 1)
+            Slider(value: $settings.fontSize, in: 12...40, step: 1, onEditingChanged: dragChanged("font"))
+                .tint(sliderTint)
                 .accessibilityLabel("字号")
                 .accessibilityValue("\(Int(settings.fontSize))")
             Button {
@@ -819,6 +847,7 @@ struct ReaderMenu: View {
             } label: {
                 Text("大").font(.system(size: 16, weight: .semibold)).frame(width: 30, height: 30)
                     .background(Circle().fill(Color.primary.opacity(0.08)))
+                    .expandedHitArea(horizontal: 7, vertical: 7)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("字号增大")
@@ -832,9 +861,11 @@ struct ReaderMenu: View {
                 .frame(height: 30)
                 .frame(maxWidth: 104)
                 .background(Capsule().fill(Color.primary.opacity(0.08)))
+                .expandedHitArea(vertical: 7)
             }
             .accessibilityLabel("字体")
         }
+        .dragFocus("font", dragging: draggingRow)
     }
 
     private var fontMenuItems: [PopoverMenuItem] {
@@ -865,41 +896,74 @@ struct ReaderMenu: View {
         return settings.theme == theme
     }
 
-    private func swatchRow(dark: Bool) -> some View {
+    /// 浅色、深色阅读主题一行排开（中间用太阳 / 月亮分开），行首是「自动」：跟随系统深浅色
+    private var themeRow: some View {
         HStack(spacing: 10) {
-            Image(systemName: dark ? "moon" : "sun.max").font(.system(size: 14)).frame(width: 20)
+            let follows = settings.followSystemAppearance
+            Button {
+                UISelectionFeedbackGenerator().selectionChanged()
+                settings.followSystemAppearance.toggle()
+            } label: {
+                VStack(spacing: 1) {
+                    Image(systemName: "circle.lefthalf.filled").font(.system(size: 13, weight: .medium))
+                    Text("自动").font(.system(size: 9, weight: .medium))
+                }
+                .foregroundStyle(follows ? Color.accentColor : Color.primary)
+                .frame(width: 34, height: 34)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(follows ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06)))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(follows ? Color.accentColor.opacity(0.6) : Color.clear, lineWidth: 1))
+                .expandedHitArea(horizontal: 5, vertical: 5)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("跟随系统深浅色")
+            .accessibilityValue(follows ? "已打开" : "已关闭")
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
-                    ForEach(ReaderThemeLibrary.themes(dark: dark), id: \.id) { theme in
-                        let palette = settings.palette(for: theme)
-                        let selected = isSwatchSelected(theme, dark: dark)
-                        Button {
-                            UISelectionFeedbackGenerator().selectionChanged()
-                            settings.select(theme)
-                        } label: {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.background.color)
-                                if let path = palette.backgroundImagePath, let image = ReaderImageCache.image(at: path) {
-                                    Image(uiImage: image).resizable().scaledToFill()
-                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                }
-                                Text("文").font(.system(size: 13, weight: .medium)).foregroundStyle(palette.text.color)
-                            }
-                            .frame(width: 34, height: 34)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.15),
-                                                  lineWidth: selected ? 2 : 0.75)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(theme.name)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    Image(systemName: "sun.max").font(.system(size: 12)).foregroundStyle(.secondary)
+                        .accessibilityLabel("浅色主题")
+                    ForEach(ReaderThemeLibrary.themes(dark: false), id: \.id) { theme in
+                        swatchButton(theme, dark: false)
+                    }
+                    Image(systemName: "moon").font(.system(size: 12)).foregroundStyle(.secondary)
+                        .padding(.leading, 4)
+                        .accessibilityLabel("深色主题")
+                    ForEach(ReaderThemeLibrary.themes(dark: true), id: \.id) { theme in
+                        swatchButton(theme, dark: true)
                     }
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, 5)
             }
         }
+    }
+
+    private func swatchButton(_ theme: ReaderTheme, dark: Bool) -> some View {
+        let palette = settings.palette(for: theme)
+        let selected = isSwatchSelected(theme, dark: dark)
+        return Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            settings.select(theme)
+        } label: {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.background.color)
+                if let path = palette.backgroundImagePath, let image = ReaderImageCache.image(at: path) {
+                    Image(uiImage: image).resizable().scaledToFill()
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                Text("文").font(.system(size: 13, weight: .medium)).foregroundStyle(palette.text.color)
+            }
+            .frame(width: 34, height: 34)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.15),
+                                  lineWidth: selected ? 2 : 0.75)
+            )
+            .expandedHitArea(horizontal: 5, vertical: 5)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(theme.name)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var pageModeRow: some View {
@@ -920,6 +984,7 @@ struct ReaderMenu: View {
                             .frame(maxWidth: .infinity, minHeight: 30)
                             .background { if selected { Capsule().fill(Color.accentColor) } }
                             .contentShape(Capsule())
+                            .expandedHitArea(vertical: 7)
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(selected ? .isSelected : [])
@@ -968,6 +1033,7 @@ struct ReaderMenu: View {
                             .font(.system(size: 15, weight: .semibold))
                             .frame(width: 32, height: 32)
                             .background(Circle().fill(Color.primary.opacity(0.08)))
+                            .expandedHitArea(horizontal: 6, vertical: 6)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("返回")
@@ -984,6 +1050,7 @@ struct ReaderMenu: View {
                     .font(.footnote)
                 }
             }
+            .dragFocus("-", dragging: draggingRow)
             spacingSlider("行距", value: $settings.lineSpacing, range: 0...40, step: 1)
             spacingSlider("段距", value: $settings.paragraphSpacing, range: 0...60, step: 1)
             spacingSlider("字距", value: $settings.letterSpacing, range: 0...0.5, step: 0.01, digits: 2)
@@ -997,6 +1064,7 @@ struct ReaderMenu: View {
                 Spacer()
                 Toggle("两端对齐", isOn: $settings.justified).labelsHidden()
             }
+            .dragFocus("-", dragging: draggingRow)
         }
     }
 
@@ -1010,13 +1078,30 @@ struct ReaderMenu: View {
                     .font(.footnote.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
-            Slider(value: value, in: range, step: step)
+            Slider(value: value, in: range, step: step, onEditingChanged: dragChanged("spacing." + title))
+                .tint(sliderTint)
                 .accessibilityLabel(title)
+        }
+        .dragFocus("spacing." + title, dragging: draggingRow)
+    }
+
+    /// 滑杆开始 / 结束拖动：拖动时面板只留这一行
+    private func dragChanged(_ id: String) -> (Bool) -> Void {
+        { editing in
+            withAnimation(.easeOut(duration: 0.18)) {
+                if editing {
+                    draggingRow = id
+                } else if draggingRow == id {
+                    draggingRow = nil
+                }
+            }
+            if !editing { menuActivity += 1 }
         }
     }
 
     private var chapterControls: some View {
-        ChapterProgressRow(vm: vm)
+        ChapterProgressRow(vm: vm, sliderTint: sliderTint, onDragging: dragChanged("chapter"))
+            .dragFocus("chapter", dragging: draggingRow)
     }
 
     private var oldChapterControls: some View {
@@ -1050,7 +1135,8 @@ struct ReaderMenu: View {
     private var brightnessRow: some View {
             HStack(spacing: 10) {
                 Image(systemName: "sun.min").font(.footnote).foregroundStyle(.secondary)
-                Slider(value: brightnessBinding, in: 0.02...1)
+                Slider(value: brightnessBinding, in: 0.02...1, onEditingChanged: dragChanged("brightness"))
+                    .tint(sliderTint)
                     .opacity(settings.useSystemBrightness ? 0.45 : 1)
                 Image(systemName: "sun.max").font(.footnote).foregroundStyle(.secondary)
                 Button {
@@ -1062,9 +1148,11 @@ struct ReaderMenu: View {
                         .padding(.vertical, 5)
                         .foregroundStyle(settings.useSystemBrightness ? Color.white : Color.primary)
                         .background(settings.useSystemBrightness ? Color.accentColor : Color.primary.opacity(0.08), in: Capsule())
+                        .expandedHitArea(horizontal: 2, vertical: 9)
                 }
                 .buttonStyle(.plain)
             }
+            .dragFocus("brightness", dragging: draggingRow)
     }
 
     private func menuButton(_ title: String, item: ThemeReaderToolbarItem?, icon: String,
@@ -1488,6 +1576,65 @@ struct TOCView: View {
 
 // MARK: - 选中文字后的操作条
 
+/// 选中条的位置：默认在底部；选区在下半屏会被挡住时改到顶部（两边都会挡时放在挡得少的一边）。
+/// 只在挡住时才换边，拖手柄时不会来回跳；始终在安全区内，横屏也不出屏
+struct SelectionBarHost: View {
+    @ObservedObject var vm: ReaderViewModel
+    @State private var barHeight: CGFloat = 230
+    @State private var atTop = false
+
+    var body: some View {
+        GeometryReader { proxy in
+            let frame = proxy.frame(in: .global)
+            // 选中条始终是同一个视图（只换上下的留白），换边时它的状态（选好的笔、查词弹窗）不会丢
+            VStack(spacing: 0) {
+                if !atTop { Spacer(minLength: 0) }
+                bar.padding(.top, atTop ? 6 : 0)
+                if atTop { Spacer(minLength: 0) }
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .onAppear { place(in: frame) }
+            .onChange(of: vm.selectionScreenRect) { _, _ in place(in: frame) }
+            .onChange(of: barHeight) { _, _ in place(in: frame) }
+            .onChange(of: frame) { _, newValue in place(in: newValue) }
+        }
+        .animation(.easeOut(duration: 0.2), value: atTop)
+    }
+
+    private var bar: some View {
+        SelectionBar(vm: vm)
+            .frame(maxWidth: 600)
+            .frame(maxWidth: .infinity)
+            .background {
+                GeometryReader { barProxy in
+                    Color.clear
+                        .onAppear { barHeight = barProxy.size.height }
+                        .onChange(of: barProxy.size.height) { _, newValue in barHeight = newValue }
+                }
+            }
+    }
+
+    private func place(in frame: CGRect) {
+        guard let selection = vm.selectionScreenRect, frame.height > 0 else {
+            if atTop { atTop = false }
+            return
+        }
+        let gap: CGFloat = 6
+        // 底部放置时选中条的上沿、顶部放置时的下沿
+        let bottomBarTop = frame.maxY - barHeight
+        let topBarBottom = frame.minY + barHeight + 6
+        let overlapBottom = max(0, selection.maxY + gap - bottomBarTop)
+        let overlapTop = max(0, topBarBottom - (selection.minY - gap))
+        let wantsTop: Bool
+        if atTop {
+            wantsTop = overlapTop == 0 || overlapTop <= overlapBottom
+        } else {
+            wantsTop = overlapBottom > 0 && overlapTop < overlapBottom
+        }
+        if wantsTop != atTop { atTop = wantsTop }
+    }
+}
+
 struct SelectionBar: View {
     @ObservedObject var vm: ReaderViewModel
     @State private var lookup: DictionaryLookup?
@@ -1502,15 +1649,16 @@ struct SelectionBar: View {
                 Text(Annotation.clean(selection.text))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(1)
                 // 划线：先选笔，再点颜色划上；点中已有划线时两样都能直接改。和已有划线重叠时自动合并 / 拆开
                 let shownStyle = existing?.style ?? pendingStyle
                 HighlightStylePicker(selected: shownStyle,
-                                     color: HighlightColors.color(existing?.colorIndex ?? HighlightStyle.lastColor)) { style in
+                                     color: HighlightColors.color(existing?.colorIndex ?? HighlightStyle.lastColor),
+                                     compact: true) { style in
                     pendingStyle = style
                     vm.setSelectionStyle(style)
                 }
-                HighlightColorPicker(selected: existing?.colorIndex, onPick: { index in
+                HighlightColorPicker(selected: existing?.colorIndex, hitPadding: 5, onPick: { index in
                     vm.highlightSelection(color: index, style: existing == nil ? pendingStyle : nil)
                 }, onEdit: { vm.showNoteSettings = true })
                 // 写想法：像一个输入框，点一下弹出想法编辑（可附图、加 #标签，上拉全屏）；已有想法时显示开头
@@ -1552,7 +1700,7 @@ struct SelectionBar: View {
                             Text("分享").font(.caption2)
                         }
                         .frame(maxWidth: .infinity, minHeight: 40)
-                        .contentShape(Rectangle())
+                        .expandedHitArea(vertical: 2)
                     }
                     .buttonStyle(.plain)
                     barButton("查词", icon: "character.book.closed") {
@@ -1582,7 +1730,9 @@ struct SelectionBar: View {
             .padding(.horizontal, 12)
             .padding(.bottom, 10)
             .sheet(item: $lookup) { item in
+                // 查词半屏就够：上面还能看到选中的那句
                 DictionaryView(term: item.term).ignoresSafeArea()
+                    .presentationDetents([.medium, .large])
             }
             .sheet(item: $excerpt) { item in
                 ExcerptCardSheet(request: item)
@@ -1610,7 +1760,7 @@ struct SelectionBar: View {
                 Text(title).font(.caption2)
             }
             .frame(maxWidth: .infinity, minHeight: 40)
-            .contentShape(Rectangle())
+            .expandedHitArea(vertical: 2)
         }
         .buttonStyle(.plain)
     }
@@ -1645,17 +1795,20 @@ struct NotePeekBubble: View {
         GeometryReader { proxy in
             let origin = proxy.frame(in: .global).origin
             let anchor = peek.anchor.offsetBy(dx: -origin.x, dy: -origin.y)
-            let width = max(min(proxy.size.width - 32, 340), 120)
+            // 这里忽略了安全区（proxy 的 insets 为 0）：按窗口真实的安全区留边（横屏时左右是刘海、iPad 没有刘海）
+            let insets = BookOpener.keyWindow()?.safeAreaInsets ?? UIEdgeInsets(top: 47, left: 0, bottom: 34, right: 0)
+            let sideLeft = max(insets.left, 0) + 16
+            let sideRight = max(insets.right, 0) + 16
+            let width = max(min(proxy.size.width - sideLeft - sideRight, 340), 120)
             let height = proxy.size.height
-            // 这里忽略了安全区（insets 为 0），按刘海 / 灵动岛和底部横条留出余量
-            let safeTop: CGFloat = 54
-            let safeBottom: CGFloat = 30
+            let safeTop: CGFloat = max(insets.top, 20) + 8
+            let safeBottom: CGFloat = max(insets.bottom, 0) + 10
             // 标记在屏幕下半部分、或下面放不下时放在标记上面
             let roomBelow = height - safeBottom - (anchor.maxY + 10)
             let above = anchor.midY > height * 0.55 || roomBelow < cardHeight
             let rawY = above ? anchor.minY - 10 - cardHeight : anchor.maxY + 10
             let y = min(max(rawY, safeTop), max(height - safeBottom - cardHeight, safeTop))
-            let x = min(max(anchor.midX - width / 2, 16), max(proxy.size.width - width - 16, 16))
+            let x = min(max(anchor.midX - width / 2, sideLeft), max(proxy.size.width - width - sideRight, sideLeft))
             ZStack(alignment: .topLeading) {
                 // 点卡片外：收起
                 Color.clear
@@ -1757,7 +1910,7 @@ struct NotePeekBubble: View {
                 .font(.system(size: 16, weight: .regular))
                 .foregroundStyle(.secondary)
                 .frame(width: 44, height: 36)
-                .contentShape(Rectangle())
+                .expandedHitArea(vertical: 4)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -1943,7 +2096,8 @@ struct BookSearchView: View {
     }
 }
 
-/// 自动翻页时底部的小胶囊：每页秒数调节、停止
+/// 自动翻页时底部的小胶囊：每页秒数调节、停止。
+/// 按钮点按区 44pt；整颗胶囊吃掉点按并登记到 overlayRects（点胶囊空白处不会翻页）；放在页脚文字上方，不压页脚
 struct AutoPageBar: View {
     @ObservedObject var vm: ReaderViewModel
 
@@ -1951,32 +2105,41 @@ struct AutoPageBar: View {
         VStack {
             Spacer()
             if vm.autoPaging && !vm.showMenu && vm.selection == nil {
-                HStack(spacing: 14) {
+                HStack(spacing: 18) {
                     Image(systemName: "book.pages").font(.footnote)
                     Button {
                         vm.autoPageSeconds = max(3, vm.autoPageSeconds - (vm.autoPageSeconds > 20 ? 5 : 1))
                     } label: {
-                        Image(systemName: "minus").frame(width: 26, height: 26).contentShape(Rectangle())
+                        Image(systemName: "minus").frame(width: 26, height: 26)
+                            .expandedHitArea(horizontal: 9, vertical: 9)
                     }
+                    .accessibilityLabel("每屏少停一会")
                     Text("每屏 \(Int(vm.autoPageSeconds)) 秒")
                         .font(.footnote.monospacedDigit())
                         .frame(minWidth: 70)
                     Button {
                         vm.autoPageSeconds = min(120, vm.autoPageSeconds + (vm.autoPageSeconds >= 20 ? 5 : 1))
                     } label: {
-                        Image(systemName: "plus").frame(width: 26, height: 26).contentShape(Rectangle())
+                        Image(systemName: "plus").frame(width: 26, height: 26)
+                            .expandedHitArea(horizontal: 9, vertical: 9)
                     }
+                    .accessibilityLabel("每屏多停一会")
                     Button {
                         vm.stopAutoPage()
                     } label: {
-                        Image(systemName: "xmark").font(.footnote.weight(.semibold)).frame(width: 26, height: 26).contentShape(Rectangle())
+                        Image(systemName: "xmark").font(.footnote.weight(.semibold)).frame(width: 26, height: 26)
+                            .expandedHitArea(horizontal: 9, vertical: 9)
                     }
+                    .accessibilityLabel("停止自动翻页")
                 }
                 .buttonStyle(.plain)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .glassPanel(in: Capsule(), interactive: true)
-                .padding(.bottom, 26)
+                .contentShape(Capsule())
+                .onTapGesture {}
+                .readerOverlayFrame(vm, ReaderViewModel.OverlayKey.autoPage)
+                .padding(.bottom, vm.bottomChromeClearance)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -2039,7 +2202,7 @@ struct JumpBackPill: View {
                         .padding(.leading, 14)
                         .padding(.trailing, 8)
                         .frame(height: 40)
-                        .contentShape(Rectangle())
+                        .expandedHitArea(vertical: 2)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("返回跳转前的位置：\(origin.title)")
@@ -2050,7 +2213,7 @@ struct JumpBackPill: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .frame(width: 36, height: 40)
-                            .contentShape(Rectangle())
+                            .expandedHitArea(horizontal: 4, vertical: 2)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("不用返回")
@@ -2060,7 +2223,7 @@ struct JumpBackPill: View {
                 .contentShape(Capsule())
                 .onTapGesture {}
                 .readerOverlayFrame(vm, ReaderViewModel.OverlayKey.jumpBack)
-                .padding(.bottom, 40)
+                .padding(.bottom, vm.bottomChromeClearance)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -2095,6 +2258,10 @@ struct BookmarkToastView: View {
 
 struct ChapterProgressRow: View {
     @ObservedObject var vm: ReaderViewModel
+    /// 外观主题 › 进度条跟随外观（nil：滑杆不跟随）
+    var sliderTint: Color? = nil
+    /// 开始 / 结束拖动（菜单拖动时只留这一行）
+    var onDragging: ((Bool) -> Void)? = nil
     /// 拖动中的目标章节；松手才跳转
     @State private var dragging: Double?
 
@@ -2131,12 +2298,14 @@ struct ChapterProgressRow: View {
                     Slider(value: Binding(get: { dragging ?? Double(current) },
                                           set: { dragging = $0 }),
                            in: 0...Double(count - 1), step: 1) { editing in
+                        onDragging?(editing)
                         if !editing, let target = dragging {
                             let index = Int(target.rounded())
                             dragging = nil
                             if index != current { vm.jump(toChapter: index, remember: true) }
                         }
                     }
+                    .tint(sliderTint)
                     .accessibilityLabel("章节进度")
                     .accessibilityValue("第 \(shownIndex + 1) 章，共 \(count) 章")
                 } else {
@@ -2155,9 +2324,71 @@ struct ChapterProgressRow: View {
                 .frame(height: 28)
                 .background(Capsule().fill(Color.primary.opacity(0.08)))
                 .contentShape(Capsule())
+                .expandedHitArea(vertical: 8)
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.35)
+    }
+}
+
+// MARK: - 菜单：拖滑杆时只留一行、自动隐藏（v0.60.8）
+
+/// 菜单 5 秒无操作自动隐藏（我的 › 阅读设置 › 翻页与显示）；默认关
+enum ReaderMenuAutoHide {
+    static let key = "reader.menuAutoHide"
+}
+
+/// 自动隐藏计时的依据：这些有变化就重新计时
+struct AutoHideKey: Hashable {
+    let shown: Bool
+    let activity: Int
+    let busy: Bool
+    let enabled: Bool
+}
+
+/// 拖动滑杆时：正在拖的那一行留下（垫一块小玻璃），其余淡出、不接点按。
+/// 只改透明度和背景，不换视图，拖动中的滑杆不会被重建（手势不会断）
+private struct DragFocusModifier: ViewModifier {
+    let id: String
+    let dragging: String?
+
+    func body(content: Content) -> some View {
+        let others = dragging != nil && dragging != id
+        content
+            .opacity(others ? 0 : 1)
+            .allowsHitTesting(!others)
+            .background {
+                if dragging == id {
+                    Color.clear
+                        .glassPanel(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .padding(-10)
+                        .allowsHitTesting(false)
+                }
+            }
+    }
+}
+
+/// 面板的玻璃底：拖滑杆时收起（只留正在拖的那一行），内容本身不变
+private struct CollapsibleGlassModifier<S: Shape>: ViewModifier {
+    let collapsed: Bool
+    let shape: S
+
+    func body(content: Content) -> some View {
+        content.background {
+            if !collapsed {
+                Color.clear.glassPanel(in: shape)
+            }
+        }
+    }
+}
+
+extension View {
+    fileprivate func dragFocus(_ id: String, dragging: String?) -> some View {
+        modifier(DragFocusModifier(id: id, dragging: dragging))
+    }
+
+    fileprivate func collapsibleGlass<S: Shape>(collapsed: Bool, in shape: S) -> some View {
+        modifier(CollapsibleGlassModifier(collapsed: collapsed, shape: shape))
     }
 }

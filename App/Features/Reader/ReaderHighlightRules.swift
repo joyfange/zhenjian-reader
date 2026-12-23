@@ -427,7 +427,7 @@ struct ReaderHighlightSettingsPage: View {
                     }
                     NavigationLink {
                         ReaderHighlightRuleEditor(rule: ReaderHighlightRule(id: "custom." + UUID().uuidString, name: "",
-                                                                             pattern: ""), isNew: true)
+                                                                             pattern: ""), isNew: true, settings: settings)
                     } label: {
                         Label("添加规则", systemImage: "plus")
                             .foregroundStyle(Color.accentColor)
@@ -470,7 +470,7 @@ struct ReaderHighlightSettingsPage: View {
     private func ruleRow(_ rule: ReaderHighlightRule) -> some View {
         HStack(spacing: 10) {
             NavigationLink {
-                ReaderHighlightRuleEditor(rule: rule, isNew: false)
+                ReaderHighlightRuleEditor(rule: rule, isNew: false, settings: settings)
             } label: {
                 HStack(spacing: 10) {
                     Circle()
@@ -510,10 +510,15 @@ private struct ReaderHighlightPreview: View {
     let rules: [ReaderHighlightRule]
     @ObservedObject var settings: ReaderSettings
     let systemDark: Bool
-    var sample = "他抬头问道：“今晚还走吗？”她只是笑：‘再说吧。’窗外有人喊「开船了」，信上写着『三更』。【系统提示：任务已更新】"
+    var sample = ReaderHighlightPreview.defaultSample
+    /// 指定用日间 / 夜间阅读主题预览（规则编辑页按正在改的浅色 / 深色颜色预览）；nil 按当前阅读主题
+    var forceDark: Bool? = nil
+
+    static let defaultSample = "他抬头问道：“今晚还走吗？”她只是笑：‘再说吧。’窗外有人喊「开船了」，信上写着『三更』。【系统提示：任务已更新】"
 
     var body: some View {
-        let palette = settings.effectivePalette(systemDark: systemDark)
+        let palette = forceDark.map { settings.palette(for: $0 ? settings.nightTheme : settings.dayTheme) }
+            ?? settings.effectivePalette(systemDark: systemDark)
         let style = settings.layoutStyle(systemDark: systemDark)
         let text = NSMutableAttributedString(string: sample, attributes: [
             .font: style.font(size: min(settings.fontSize, 20), weight: style.bodyWeight),
@@ -556,6 +561,8 @@ private struct HighlightLabel: UIViewRepresentable {
 private struct ReaderHighlightRuleEditor: View {
     @State var rule: ReaderHighlightRule
     let isNew: Bool
+    /// 有它时顶部钉一块实时预览（用阅读主题和正文字体画这条规则的效果）
+    var settings: ReaderSettings? = nil
     @ObservedObject private var store = ReaderHighlightStore.shared
     @Environment(\.dismiss) private var dismiss
     @State private var editingDark = false
@@ -576,8 +583,29 @@ private struct ReaderHighlightRuleEditor: View {
     private var colorPath: WritableKeyPath<ReaderHighlightRule, String> { editingDark ? \.darkColor : \.lightColor }
     private var backgroundPath: WritableKeyPath<ReaderHighlightRule, String> { editingDark ? \.darkBackground : \.lightBackground }
 
+    /// 预览用：这一条规则（不管开没开），正则写错时不画
+    private var previewRules: [ReaderHighlightRule] {
+        guard !rule.pattern.isEmpty, rule.regexError == nil else { return [] }
+        var value = rule
+        value.enabled = true
+        return [value]
+    }
+
+    private var previewSample: String {
+        let typed = sample.trimmingCharacters(in: .whitespacesAndNewlines)
+        return rule.builtIn || typed.isEmpty ? ReaderHighlightPreview.defaultSample : typed
+    }
+
     var body: some View {
-        MinePage(title: isNew ? "添加规则" : (rule.builtIn ? rule.name : "编辑规则")) {
+        // 预览钉在顶部（v0.60.8）：调颜色、色块浓度、字号时一直看得到效果；按正在改的浅色 / 深色预览
+        MinePage(title: isNew ? "添加规则" : (rule.builtIn ? rule.name : "编辑规则"), pinned: {
+            if let settings {
+                PinnedPreviewDock(storageKey: "highlightRule.previewCollapsed") {
+                    ReaderHighlightPreview(rules: previewRules, settings: settings, systemDark: editingDark,
+                                           sample: previewSample, forceDark: editingDark)
+                }
+            }
+        }) {
             MinePageSection(title: "规则", footer: rule.builtIn ? "内置规则的名称和正则不能改。" : (rule.regexError ?? "例如 “[^“”\\n]*” 匹配双引号里的对话。")) {
                 if rule.builtIn {
                     HStack { Text("名称"); Spacer(); Text(rule.name).foregroundStyle(.secondary) }.frame(minHeight: 50)

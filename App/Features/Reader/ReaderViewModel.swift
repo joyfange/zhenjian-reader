@@ -183,6 +183,9 @@ final class ReaderViewModel: ObservableObject {
         toast = ReaderToast(text: text, icon: icon, seconds: seconds)
     }
 
+    /// 选区在窗口里的位置（由翻页控制器算好）：选中条放在不挡住选区的一边
+    @Published var selectionScreenRect: CGRect?
+
     /// 阅读页上浮着的 SwiftUI 面板（想法气泡、选中条、返回胶囊、朗读面板）在窗口里的位置：
     /// 翻页手势不接这些区域里的触摸，点面板上的按钮不会被当成点正文（翻页、收起面板）
     var overlayRects: [String: CGRect] = [:]
@@ -194,6 +197,7 @@ final class ReaderViewModel: ObservableObject {
         if selection != nil { active.append(OverlayKey.selection) }
         if jumpOrigin != nil { active.append(OverlayKey.jumpBack) }
         if showReadAloud { active.append(OverlayKey.readAloud) }
+        if autoPaging && !showMenu && selection == nil { active.append(OverlayKey.autoPage) }
         return active.contains { overlayRects[$0]?.contains(windowPoint) == true }
     }
 
@@ -202,6 +206,16 @@ final class ReaderViewModel: ObservableObject {
         static let selection = "selection"
         static let jumpBack = "jumpBack"
         static let readAloud = "readAloud"
+        static let autoPage = "autoPage"
+    }
+
+    /// 底部浮层（自动翻页条、返回胶囊、朗读跟随提示）离底部安全区的距离：放在页脚文字上方 12pt，永不压住页脚。
+    /// 页脚关掉时离安全区 12pt
+    var bottomChromeClearance: CGFloat {
+        let g = geometry
+        guard g.showFooter, g.size.height > 0 else { return 12 }
+        let occupied = g.size.height - g.footerFrame.minY
+        return min(max(occupied - g.insets.bottom, 0), 160) + 12
     }
 
     // MARK: 跳转后返回（目录、搜索、笔记、进度条跳走后，可以一键回到跳之前读到的地方）
@@ -239,6 +253,9 @@ final class ReaderViewModel: ObservableObject {
     func stopAutoPage() {
         if autoPaging { autoPaging = false }
     }
+
+    /// 背景不压暗、正文还能翻页的弹窗（阅读设置、笔记颜色与划线）开着：点正文只收起弹窗，不呼出菜单、不选字
+    var backgroundSheetOpen: Bool { showSettings || showNoteSettings }
 
     /// 菜单、面板、选择打开时自动阅读暂停
     var autoPagePaused: Bool {

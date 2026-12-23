@@ -84,6 +84,18 @@ extension View {
 
 
 extension View {
+    /// 阅读页的设置类弹窗（v0.60.8）：比半屏多一个小档（只占屏幕底部一小块）；中档及以下背景不压暗、
+    /// 正文可以左右翻页看效果（点正文收起弹窗，见 ReaderPagerController.handleTap）。全屏档照旧压暗。
+    /// 部署目标是 iOS 17，这几个 API（iOS 16 / 16.4）都可用
+    func readerSettingsSheet(detent: Binding<PresentationDetent>) -> some View {
+        self
+            .presentationDetents([.height(ReaderSheetMetrics.small), .medium, .large], selection: detent)
+            .presentationDragIndicator(.visible)
+            .presentationContentInteraction(.scrolls)
+            .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+            .glassSheetBackground()
+    }
+
     /// 阅读页弹出的页面：参照 主流阅读软件 半屏弹出（可上拉到全屏），带拖动条
     func readerHalfSheet() -> some View {
         self
@@ -92,4 +104,10 @@ extension View {
             .presentationContentInteraction(.scrolls)
             .glassSheetBackground()
     }
+}
+
+/// 阅读页弹窗的档位
+enum ReaderSheetMetrics {
+    /// 小档：导航栏 + 两三行设置，上面大半屏是正文
+    static let small: CGFloat = 260
 }

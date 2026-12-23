@@ -37,10 +37,27 @@ struct MinePageDivider: View {
     var body: some View { CardBreak() }
 }
 
-/// 页面骨架：滚动 + 统一边距 + 行内标题
-struct MinePage<Content: View>: View {
+/// 页面骨架：滚动 + 统一边距 + 行内标题。
+/// pinned：钉在顶部、不随页面滚走的预览（v0.60.8：页眉页脚、标题样式等「边调边看」的页面）
+struct MinePage<Content: View, Pinned: View>: View {
     let title: String
-    @ViewBuilder var content: Content
+    private let pinned: Pinned
+    private let hasPinned: Bool
+    private let content: Content
+
+    init(title: String, @ViewBuilder content: () -> Content) where Pinned == EmptyView {
+        self.title = title
+        self.pinned = EmptyView()
+        self.hasPinned = false
+        self.content = content()
+    }
+
+    init(title: String, @ViewBuilder pinned: () -> Pinned, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.pinned = pinned()
+        self.hasPinned = true
+        self.content = content()
+    }
 
     var body: some View {
         ScrollView {
@@ -52,10 +69,82 @@ struct MinePage<Content: View>: View {
                 .frame(maxWidth: .infinity)
         }
         .scrollContentBackground(.hidden)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if hasPinned { pinned }
+        }
         .themePage(.settings)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .hidesRootTabBar()
+    }
+}
+
+/// 钉住的预览浮窗（通用版，样子和标题编辑器的预览浮窗一致）：标题行可收起 / 展开（按页面分别记住），
+/// 键盘弹出时暂时收起。内容由页面自己给（要按真实参数画）
+struct PinnedPreviewDock<Content: View>: View {
+    let title: String
+    /// 记住收起状态用的键
+    let storageKey: String
+    let content: Content
+    @AppStorage private var collapsed: Bool
+    @State private var keyboardShown = false
+
+    init(title: String = "预览", storageKey: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.storageKey = storageKey
+        self.content = content()
+        _collapsed = AppStorage(wrappedValue: false, storageKey)
+    }
+
+    private var isCollapsed: Bool { collapsed || keyboardShown }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Button {
+                if keyboardShown {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    collapsed = false
+                } else {
+                    collapsed.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "eye").font(.footnote)
+                    Text(title).font(.subheadline.weight(.semibold))
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.up")
+                        .font(.caption.weight(.bold))
+                        .rotationEffect(.degrees(isCollapsed ? 180 : 0))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isCollapsed ? "展开\(title)" : "收起\(title)")
+            if !isCollapsed {
+                content
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 8)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .background {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(.regularMaterial)
+                .shadow(color: .black.opacity(0.14), radius: 14, y: 4)
+        }
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.primary.opacity(0.06)))
+        .frame(maxWidth: 720)
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity)
+        .animation(.spring(response: 0.32, dampingFraction: 0.88), value: collapsed)
+        .animation(.easeOut(duration: 0.2), value: keyboardShown)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardShown = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardShown = false }
     }
 }
 

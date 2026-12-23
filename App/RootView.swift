@@ -144,16 +144,6 @@ struct RootView: View {
             }
             .modifier(AppThemeChrome(foreground: false))
             .modifier(ThemeLaunchHost())
-            .overlay(alignment: .bottom) {
-                if speech.isActive, router.openBook == nil {
-                    ReadAloudMiniBar(speech: speech) { openSpeakingBook() }
-                        .modifier(AppThemeForeground())
-                        .frame(maxWidth: 560)
-                        .padding(.bottom, classicBar ? ClassicTabBar.height + 8 : Self.miniBarBottom)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-            }
-            .animation(.easeOut(duration: 0.22), value: speech.isActive)
             .fullScreenCover(item: $router.openBook) { book in
                 Group {
                     if book.format == "pdf" {
@@ -164,12 +154,15 @@ struct RootView: View {
                 }
                 .environment(\.themeInReader, true)
                 .modifier(AppThemeForeground())
+                // 阅读页（以及从它弹出的目录、设置等）挂在 AppThemeChrome 外面，拿不到主题强调色：在这里补上
+                .modifier(ThemeTintModifier())
                 .preferredColorScheme(AppAppearance(rawValue: appearanceRaw)?.scheme)
             }
             .preferredColorScheme(AppAppearance(rawValue: appearanceRaw)?.scheme)
             .sheet(isPresented: Binding(get: { !onboarded && router.openBook == nil }, set: { if !$0 { onboarded = true } })) {
                 OnboardingView { onboarded = true }
                     .modifier(AppThemeForeground())
+                    .modifier(ThemeTintModifier())
                     .interactiveDismissDisabled()
             }
             .onChange(of: scenePhase) { _, phase in
@@ -199,25 +192,25 @@ struct RootView: View {
     private var tabs: some View {
         if #available(iOS 18, *) {
             TabView(selection: $tab) {
-                Tab(value: RootTab.bookshelf) { BookshelfView().modifier(ClassicTabContent(classic: classicBar)) } label: { tabLabel(.bookshelf) }
-                Tab(value: RootTab.notes) { NotesView().modifier(ClassicTabContent(classic: classicBar)) } label: { tabLabel(.notes) }
-                Tab(value: RootTab.stats) { StatsView().modifier(ClassicTabContent(classic: classicBar)) } label: { tabLabel(.stats) }
-                Tab(value: RootTab.mine) { MineView().modifier(ClassicTabContent(classic: classicBar)) } label: { tabLabel(.mine) }
+                Tab(value: RootTab.bookshelf) { BookshelfView().modifier(ClassicTabContent(classic: classicBar, openSpeaking: { openSpeakingBook() })) } label: { tabLabel(.bookshelf) }
+                Tab(value: RootTab.notes) { NotesView().modifier(ClassicTabContent(classic: classicBar, openSpeaking: { openSpeakingBook() })) } label: { tabLabel(.notes) }
+                Tab(value: RootTab.stats) { StatsView().modifier(ClassicTabContent(classic: classicBar, openSpeaking: { openSpeakingBook() })) } label: { tabLabel(.stats) }
+                Tab(value: RootTab.mine) { MineView().modifier(ClassicTabContent(classic: classicBar, openSpeaking: { openSpeakingBook() })) } label: { tabLabel(.mine) }
                 // 用 hidden 而不是 if 增删：标签栏结构不变，开关「显示搜索按钮」立即生效且不重置各页面
                 Tab(value: RootTab.search, role: .search) {
-                    LibrarySearchView().modifier(ClassicTabContent(classic: classicBar))
+                    LibrarySearchView().modifier(ClassicTabContent(classic: classicBar, openSpeaking: { openSpeakingBook() }))
                 } label: { tabLabel(.search) }
                 .hidden(!showsSearch)
             }
             .modifier(TabBarMinimizeModifier(enabled: !appTheme.isStandard && appTheme.customization.tabBarMinimizesOnScroll))
         } else {
             TabView(selection: $tab) {
-                BookshelfView().modifier(ClassicTabContent(classic: classicBar)).tabItem { tabLabel(.bookshelf) }.tag(RootTab.bookshelf)
-                NotesView().modifier(ClassicTabContent(classic: classicBar)).tabItem { tabLabel(.notes) }.tag(RootTab.notes)
-                StatsView().modifier(ClassicTabContent(classic: classicBar)).tabItem { tabLabel(.stats) }.tag(RootTab.stats)
-                MineView().modifier(ClassicTabContent(classic: classicBar)).tabItem { tabLabel(.mine) }.tag(RootTab.mine)
+                BookshelfView().modifier(ClassicTabContent(classic: classicBar, openSpeaking: { openSpeakingBook() })).tabItem { tabLabel(.bookshelf) }.tag(RootTab.bookshelf)
+                NotesView().modifier(ClassicTabContent(classic: classicBar, openSpeaking: { openSpeakingBook() })).tabItem { tabLabel(.notes) }.tag(RootTab.notes)
+                StatsView().modifier(ClassicTabContent(classic: classicBar, openSpeaking: { openSpeakingBook() })).tabItem { tabLabel(.stats) }.tag(RootTab.stats)
+                MineView().modifier(ClassicTabContent(classic: classicBar, openSpeaking: { openSpeakingBook() })).tabItem { tabLabel(.mine) }.tag(RootTab.mine)
                 if showsSearch {
-                    LibrarySearchView().modifier(ClassicTabContent(classic: classicBar)).tabItem { tabLabel(.search) }.tag(RootTab.search)
+                    LibrarySearchView().modifier(ClassicTabContent(classic: classicBar, openSpeaking: { openSpeakingBook() })).tabItem { tabLabel(.search) }.tag(RootTab.search)
                 }
             }
         }
@@ -255,12 +248,6 @@ struct RootView: View {
         return Image(uiImage: symbol.withTintColor(color, renderingMode: .alwaysOriginal)).renderingMode(.original)
     }
 
-    /// 迷你播放条放在标签栏上方
-    private static var miniBarBottom: CGFloat {
-        if #available(iOS 26, *) { return 66 }
-        return 56
-    }
-
     /// 启动页面、启动时继续阅读（其他设置），只在冷启动时执行一次
     private func handleLaunch() async {
         guard !launched else { return }
@@ -289,10 +276,17 @@ struct RootView: View {
     }
 }
 
-/// 经典底栏：隐藏系统标签栏，底部留出自绘底栏的位置
+/// 每个标签页的外壳：经典底栏（隐藏系统标签栏，底部留出自绘底栏的位置）+ 听书迷你播放条。
+/// 底部避让收归这一处：迷你播放条是底部安全区的一层，叠在标签栏 / 经典底栏之上；
+/// 页面自己的批量操作条（safeAreaInset）再叠在它上面，列表底部也自动让出位置，三者不再互相压住，
+/// 各页面不用再写死底部留白。
 struct ClassicTabContent: ViewModifier {
     let classic: Bool
+    /// 点迷你播放条：回到正在朗读的书
+    var openSpeaking: () -> Void = {}
     @ObservedObject private var visibility = RootTabBarVisibility.shared
+    @ObservedObject private var speech = ReadAloudController.shared
+    @ObservedObject private var router = AppRouter.shared
 
     func body(content: Content) -> some View {
         // 非经典底栏时不写 toolbar(.automatic)：写在页面栈外层会压过二级页面的 .hidden，二级页面底栏藏不掉
@@ -300,9 +294,22 @@ struct ClassicTabContent: ViewModifier {
             // 文字颜色只给页面内容，不给标签栏（见 AppThemeChrome.foreground）
             .modifier(AppThemeForeground())
             .modifier(ClassicSystemBarHidden(hidden: classic))
+            // 内层：迷你播放条（在经典底栏之上）
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if speech.isActive, router.openBook == nil {
+                    ReadAloudMiniBar(speech: speech, onOpen: openSpeaking)
+                        .modifier(AppThemeForeground())
+                        .frame(maxWidth: 560)
+                        .frame(maxWidth: .infinity)
+                        .padding(.bottom, 8)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            // 外层：经典底栏占的位置（贴着屏幕底）
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if classic, visibility.hiddenCount == 0 { Color.clear.frame(height: ClassicTabBar.height) }
             }
+            .animation(.easeOut(duration: 0.22), value: speech.isActive)
     }
 }
 

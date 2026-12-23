@@ -453,11 +453,11 @@ struct BookshelfView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 9)
-            .foregroundStyle(selected ? (appTheme.isStandard ? Color(uiColor: .systemBackground) : .white) : Color.primary)
+            .foregroundStyle(selected ? ThemeTint.onFill(appTheme) : Color.primary)
             .background {
                 // 外观主题下选中项用主题强调色（经典主题保持原样）；只在胶囊内部淡入淡出，不跨胶囊移动
                 Capsule()
-                    .fill(appTheme.isStandard ? Color.primary : Color.accentColor)
+                    .fill(ThemeTint.fill(appTheme))
                     .opacity(selected ? 1 : 0)
             }
             .contentShape(Capsule())
@@ -568,9 +568,9 @@ struct BookshelfView: View {
         if shelfStore.pinned.contains(book.id) && !selecting {
             Image(systemName: "pin.fill")
                 .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(.white)
+                .foregroundStyle(ThemeTint.onFill(appTheme))
                 .padding(5)
-                .background(Circle().fill(Color.accentColor))
+                .background(Circle().fill(ThemeTint.fill(appTheme)))
         }
     }
 
@@ -734,7 +734,7 @@ struct ContinueReadingCard: View {
     @Environment(\.appTheme) private var appTheme
 
     private var progress: Double { min(max(book.progress, 0), 1) }
-    private var tint: Color { appTheme.isStandard ? .primary : .accentColor }
+    private var tint: Color { ThemeTint.fill(appTheme) }
 
     var body: some View {
         HStack(spacing: 12) {
