@@ -185,6 +185,7 @@ class ReaderPagerController: UIViewController {
             // 按在手柄上不动：交给手柄，不重新选
             if isOnSelectionHandle(recognizer.location(in: view)) { return }
             if vm.showMenu { vm.showMenu = false }
+            if vm.notePeek != nil { vm.notePeek = nil }
             // 长按插图：打开全书插图浏览（不选文字）
             if let hit = hitPage(at: recognizer.location(in: view)),
                let path = hit.textView.imagePath(at: hit.textView.convert(recognizer.location(in: view), from: view)),
@@ -328,6 +329,19 @@ class ReaderPagerController: UIViewController {
             vm.clearMarks()
             return
         }
+        if vm.notePeek != nil {
+            vm.notePeek = nil
+            return
+        }
+        // 点在想法标记（划线末尾的小圆）上：弹出想法气泡
+        if let hit = hitPage(at: recognizer.location(in: view)) {
+            let local = hit.textView.convert(recognizer.location(in: view), from: view)
+            if let id = hit.textView.noteBadge(at: local), let rect = hit.textView.noteBadgeRect(for: id) {
+                UISelectionFeedbackGenerator().selectionChanged()
+                vm.showNotePeek(id: id, anchor: hit.textView.convert(rect, to: nil))
+                return
+            }
+        }
         // 点在插图上（中间区域）打开大图；左右两侧仍用来翻页
         let tapX = recognizer.location(in: view).x
         let middle = tapX > view.bounds.width * 0.3 && tapX < view.bounds.width * 0.7
@@ -376,7 +390,7 @@ class ReaderPagerController: UIViewController {
     }
 
     var canPullDownBookmark: Bool {
-        !vm.showMenu && vm.selection == nil && !vm.autoPaging && !vm.showReadAloud
+        !vm.showMenu && vm.selection == nil && vm.notePeek == nil && !vm.autoPaging && !vm.showReadAloud
     }
 
     private func pullHintText() -> String {
@@ -798,12 +812,19 @@ final class ScrollPager: ReaderPagerController, UITableViewDataSource, UITableVi
     private var isAdjusting = false
 
     private var rowHeight: CGFloat { max(vm.geometry.textFrame.height, 1) }
+    /// 章首头图「顶到屏幕顶边」时正文区上方那一截（滚动时跟着章首一起走）
+    private let topHeaderHost = UIView()
+    private var topHeaderKey: String?
+    private var topHeaderScrim: UIView?
 
     override func viewDidLoad() {
         super.viewDidLoad()
         backgroundImage.contentMode = .scaleAspectFill
         backgroundImage.clipsToBounds = true
         view.addSubview(backgroundImage)
+        topHeaderHost.clipsToBounds = true
+        topHeaderHost.isUserInteractionEnabled = false
+        view.addSubview(topHeaderHost)
 
         table.dataSource = self
         table.delegate = self
@@ -836,6 +857,73 @@ final class ScrollPager: ReaderPagerController, UITableViewDataSource, UITableVi
         if table.frame != tableFrame { table.frame = tableFrame }
         header.frame = geometry.headerFrame
         footer.frame = geometry.footerFrame
+        topHeaderHost.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: max(text.minY, 0))
+        updateTopHeader()
+    }
+
+    /// 章首头图开了「顶到屏幕顶边」：章首这一页的顶边在正文区顶边或更上面时（停在章首、或往下读时），
+    /// 头图往上那一截画在正文区上方（屏幕顶边到正文区之间），跟着内容一起滚走；章首还在正文区下面（往回翻到上一章末尾）时不画，
+    /// 免得盖住上一章的字。页眉按头图的设置隐藏或压在图上（垫一层纸色渐变）
+    private func updateTopHeader() {
+        guard isViewLoaded else { return }
+        let textTop = vm.geometry.textFrame.minY
+        var found: (key: String, image: UIImage, top: CGFloat, bottom: CGFloat, mode: Int)?
+        if textTop > 0.5 {
+            for cell in table.visibleCells {
+                guard let pageCell = cell as? ScrollPageCell, let item = pageCell.topBleedHeader,
+                      let image = ReaderImageCache.image(at: item.path) else { continue }
+                // 这一页的顶边在屏幕上的位置
+                let cellTop = table.frame.minY + cell.frame.minY - table.contentOffset.y
+                let naturalTop = cellTop + item.rect.minY
+                // 章首在正文区顶边下面：不往上延伸
+                if cellTop > table.frame.minY + 0.5 { continue }
+                let bottom = cellTop + item.rect.maxY
+                guard bottom > 0 else { continue }
+                found = (item.path, image, naturalTop - textTop, bottom, item.headerTopMode ?? 0)
+                break
+            }
+        }
+        guard let found else {
+            if topHeaderKey != nil {
+                topHeaderHost.subviews.forEach { $0.removeFromSuperview() }
+                topHeaderScrim?.removeFromSuperview()
+                topHeaderScrim = nil
+                topHeaderKey = nil
+                header.alpha = 1
+            }
+            return
+        }
+        // 位置每次都更新；图片换了才重建
+        let width = view.bounds.width
+        let key = found.key + "|\(width)"
+        if topHeaderKey != key || topHeaderHost.subviews.isEmpty {
+            topHeaderHost.subviews.forEach { $0.removeFromSuperview() }
+            topHeaderHost.addSubview(BleedImageLayout.titleHeaderView(image: found.image, width: width, visibleTop: found.top,
+                                                                      bottom: found.bottom))
+            topHeaderKey = key
+        } else if let container = topHeaderHost.subviews.first {
+            container.frame = CGRect(x: 0, y: found.top, width: width, height: max(found.bottom - found.top, 1))
+            if let imageView = container.subviews.first {
+                let fullHeight = found.image.size.width > 0 ? width * found.image.size.height / found.image.size.width : container.bounds.height
+                imageView.frame = CGRect(x: 0, y: container.bounds.height - fullHeight, width: width, height: fullHeight)
+            }
+        }
+        // 页眉：隐藏（头图露在页眉处时）或压在图上
+        let visibleInBand = min(found.bottom, textTop) - max(found.top, 0)
+        if found.mode == 1 {
+            header.alpha = 1
+            if topHeaderScrim == nil, vm.geometry.showHeader {
+                let scrim = BleedImageLayout.headerScrim(color: vm.style.palette.backgroundColor, width: width,
+                                                         height: vm.geometry.headerFrame.maxY + 14)
+                view.insertSubview(scrim, aboveSubview: topHeaderHost)
+                topHeaderScrim = scrim
+            }
+            topHeaderScrim?.alpha = visibleInBand > 1 ? 1 : 0
+        } else {
+            topHeaderScrim?.removeFromSuperview()
+            topHeaderScrim = nil
+            header.alpha = visibleInBand > vm.geometry.headerFrame.height * 0.5 ? 0 : 1
+        }
     }
 
     override func reload() {
@@ -855,6 +943,8 @@ final class ScrollPager: ReaderPagerController, UITableViewDataSource, UITableVi
         isAdjusting = false
         lastReported = vm.position
         updateLabels(vm.position)
+        topHeaderKey = nil
+        updateTopHeader()
     }
 
     private func buildWindow(around chapter: Int) {
@@ -902,6 +992,7 @@ final class ScrollPager: ReaderPagerController, UITableViewDataSource, UITableVi
         table.layoutIfNeeded()
         table.contentOffset = offset
         isAdjusting = false
+        updateTopHeader()
     }
 
     /// 滚动模式的自动阅读：平滑向下滚，速度为每屏 N 秒
@@ -939,6 +1030,8 @@ final class ScrollPager: ReaderPagerController, UITableViewDataSource, UITableVi
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         if vm.selection != nil { updateSelectionHandles() }
+        if vm.notePeek != nil { vm.notePeek = nil }
+        updateTopHeader()
         guard !isAdjusting, !rows.isEmpty else { return }
         let y = scrollView.contentOffset.y
         let index = min(max(Int((y + rowHeight * 0.5) / rowHeight), 0), rows.count - 1)
@@ -998,6 +1091,7 @@ final class ScrollPager: ReaderPagerController, UITableViewDataSource, UITableVi
             table.contentOffset = CGPoint(x: 0, y: CGFloat(newIndex) * rowHeight + within)
         }
         isAdjusting = false
+        updateTopHeader()
     }
 }
 
@@ -1007,6 +1101,8 @@ private final class ScrollPageCell: UITableViewCell {
     private(set) var content: PageContent?
     private let chapterImage = UIImageView()
     private var bleedViews: [UIView] = []
+    /// 这一页是章首、头图开了「顶到屏幕顶边」：正文区上方那一截由滚动视图画（ScrollPager.updateTopHeader）
+    private(set) var topBleedHeader: BleedImageItem?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -1031,6 +1127,7 @@ private final class ScrollPageCell: UITableViewCell {
         pageView.setNeedsDisplay()
         bleedViews.forEach { $0.removeFromSuperview() }
         bleedViews = []
+        topBleedHeader = nil
         // 滚动模式：页与页首尾相接，图只能铺到这一页（章首）的顶边；顶到屏幕顶边的头图露出靠下的部分（和翻页模式正文区里看到的一致）
         let pageWidth = max(contentView.bounds.width, textFrame.maxX + textFrame.minX)
         for item in pageView.bleedImages() {
@@ -1039,6 +1136,7 @@ private final class ScrollPageCell: UITableViewCell {
             let imageView: UIView
             if item.isTitleHeader {
                 imageView = BleedImageLayout.titleHeaderView(image: image, width: pageWidth, visibleTop: item.rect.minY, bottom: item.rect.maxY)
+                if item.headerTopMode != nil, item.isAtTop { topBleedHeader = item }
             } else {
                 imageView = BleedImageLayout.illustrationView(
                     image: image, frame: CGRect(x: 0, y: top, width: pageWidth, height: max(item.rect.maxY - top, 1)))

@@ -1494,6 +1494,96 @@ enum ChapterTitleTypesetter {
         return output
     }
 
+    /// 竖排：标题画成一张竖着的题签卡片——章名一字一行、序号在右边一列（标题样式的「竖排」排法），
+    /// 字体、颜色、描边阴影、卡片、标记、角花都照样式画；放在本章最右边单独一列，和正文隔开「标题下方间距」。
+    /// 头图、副标题、首字下沉在竖排里不画。卡片比一列还长时整体缩小到一列放得下
+    static func verticalBlock(title: String, style: ChapterTitleStyle, layout: LayoutStyle, env: TitleEnvironment) -> NSAttributedString? {
+        var vertical = style
+        vertical.layout.arrangement = .vertical
+        vertical.layout.fullPage = false
+        vertical.volume.fullPage = false
+        vertical.header.image.enabled = false
+        vertical.dropCap.enabled = false
+        let parts = TitleDisplayParts.make(title: title, subtitle: nil, style: vertical, readerConversion: layout.conversion)
+        guard let result = ChapterTitleRenderer.render(parts: parts, style: vertical, env: env, includeHeader: false) else { return nil }
+        // 一列最长 = 正文区高度；最宽 = 正文区宽度的 45%
+        let maxHeight = max(env.pageHeight * 0.96, 60)
+        let maxWidth = max(env.width * 0.45, 40)
+        let key = "vcard|\(result.cardPath)|\(maxWidth)|\(maxHeight)"
+        guard let card = TitleRenderCache.path(key: key, make: { trimmedColumns(result.card) }) else { return nil }
+        let natural = card.image.size
+        guard natural.width > 1, natural.height > 1 else { return nil }
+        let factor = min(1, maxWidth / natural.width, maxHeight / natural.height)
+        let drawn = CGSize(width: max(floor(natural.width * factor), 1), height: max(floor(natural.height * factor), 1))
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .natural
+        paragraph.lineSpacing = 0
+        paragraph.paragraphSpacingBefore = 0
+        paragraph.paragraphSpacing = CGFloat(max(style.layout.bottomSpacing, 0))
+        var attrs: [NSAttributedString.Key: Any] = [
+            .font: tinyFont,
+            .paragraphStyle: paragraph,
+            .foregroundColor: UIColor.clear,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): UIColor.clear.cgColor,
+        ]
+        let output = NSMutableAttributedString()
+        var cardAttrs = attrs
+        // 竖排的一列里：占位的「宽」是沿列方向的长度（卡片的高），「高」是列宽（卡片的宽）；图片按占位矩形直接画，不旋转
+        if let delegate = ImageRun.delegate(width: drawn.height, height: drawn.width) {
+            cardAttrs[NSAttributedString.Key(kCTRunDelegateAttributeName as String)] = delegate
+        } else {
+            return nil
+        }
+        cardAttrs[.readerImagePath] = card.path
+        cardAttrs[.readerTitleCard] = NSNumber(value: true)
+        output.append(NSAttributedString(string: "\u{FFFC}", attributes: cardAttrs))
+        // 隐藏的标题文字（搜索、朗读用）
+        let hidden = title.replacingOccurrences(of: "\n", with: " ")
+        attrs[.readerTitleCard] = NSNumber(value: true)
+        if !hidden.isEmpty { output.append(NSAttributedString(string: hidden, attributes: attrs)) }
+        return output
+    }
+
+    /// 去掉卡片图左右两边的透明部分（竖排卡片只占画布中间一条）
+    private static func trimmedColumns(_ image: UIImage) -> UIImage? {
+        guard let cg = image.cgImage else { return image }
+        let width = cg.width, height = cg.height
+        guard width > 0, height > 0, width * height < 40_000_000 else { return image }
+        var data = [UInt8](repeating: 0, count: width * height * 4)
+        let found: (Int, Int)? = data.withUnsafeMutableBytes { buffer -> (Int, Int)? in
+            guard let base = buffer.baseAddress,
+                  let context = CGContext(data: base, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            context.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+            let bytes = buffer.bindMemory(to: UInt8.self)
+            var minX = width
+            var maxX = -1
+            for y in 0..<height {
+                let row = y * width * 4
+                var x = 0
+                while x < width {
+                    if bytes[row + x * 4 + 3] > 6 {
+                        if x < minX { minX = x }
+                        if x > maxX { maxX = x }
+                    }
+                    // 这一行已经在已知范围之内的部分不用再看
+                    if x >= minX && x < maxX { x = maxX } else { x += 1 }
+                }
+            }
+            return maxX >= minX ? (minX, maxX) : nil
+        }
+        guard let bounds = found else { return nil }
+        let minX = bounds.0
+        let maxX = bounds.1
+        let pad = Int(ceil(4 * image.scale))
+        let left = max(minX - pad, 0)
+        let right = min(maxX + pad, width - 1)
+        guard let cropped = cg.cropping(to: CGRect(x: left, y: 0, width: right - left + 1, height: height)) else { return image }
+        return UIImage(cgImage: cropped, scale: image.scale, orientation: .up)
+    }
+
     /// 竖排或画不出来时：只按章名的字体、字号、颜色排一行文字
     static func simple(title: String, style: ChapterTitleStyle, layout: LayoutStyle, env: TitleEnvironment) -> NSAttributedString {
         let parts = TitleDisplayParts.make(title: title, subtitle: nil, style: style, readerConversion: layout.conversion)
@@ -1522,7 +1612,7 @@ enum ChapterTitleTypesetter {
 
     static func replaceHeading(in base: NSAttributedString, range original: NSRange, chapterTitle: String, layout: LayoutStyle,
                                geometry: PageGeometry, chapterIndex: Int) -> (text: NSAttributedString, delta: Int, range: NSRange)? {
-        guard let style = layout.chapterTitle, !layout.vertical, NSMaxRange(original) <= base.length else { return nil }
+        guard let style = layout.chapterTitle, NSMaxRange(original) <= base.length else { return nil }
         let heading = (base.string as NSString).substring(with: original)
             .replacingOccurrences(of: "\u{2028}", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
@@ -1538,8 +1628,15 @@ enum ChapterTitleTypesetter {
             range = NSRange(location: 0, length: NSMaxRange(original))
         }
         let env = TitleEnvironment(layout: layout, width: geometry.textFrame.width, geometry: geometry, chapterIndex: chapterIndex)
-        let block = NSMutableAttributedString(attributedString: self.block(title: titleText, subtitle: nil, style: style, layout: layout,
-                                                                          env: env, includeHeader: !skip))
+        let made: NSAttributedString
+        if layout.vertical {
+            // 竖排：竖着的题签卡片；画不出来就保留书里原来的标题
+            guard let vertical = verticalBlock(title: titleText, style: style, layout: layout, env: env) else { return nil }
+            made = vertical
+        } else {
+            made = self.block(title: titleText, subtitle: nil, style: style, layout: layout, env: env, includeHeader: !skip)
+        }
+        let block = NSMutableAttributedString(attributedString: made)
         guard block.length > 0 else { return nil }
         let endsWithBreak = range.length > 0 && [0x0A, 0x2028, 0x2029].contains((base.string as NSString).character(at: NSMaxRange(range) - 1))
         // 补出来的标题（原文没有标题）后面也要换行
@@ -1553,12 +1650,12 @@ enum ChapterTitleTypesetter {
         let fullPage = style.layout.fullPage
         normalizeSpacing(after: range.location + block.length, in: replaced, mode: style.layout.bookSpacing,
                          titleGap: fullPage ? 0 : CGFloat(max(style.layout.bottomSpacing, 0)), bodySize: CGFloat(layout.fontSize))
-        if style.dropCap.enabled {
+        if style.dropCap.enabled, !layout.vertical {
             let inserted = TitleDropCapper.apply(to: replaced, from: range.location + block.length, width: env.width,
                                                  style: style, env: env)
-            if let at = inserted {
-                shiftDecorations(in: replaced, after: at, by: 1)
-                delta += 1
+            if let inserted {
+                shiftDecorations(in: replaced, after: inserted.at, by: inserted.count)
+                delta += inserted.count
             }
         }
         return (replaced, delta, range)
@@ -1765,10 +1862,12 @@ enum TitleDropCapper {
     private static let breaks: Set<unichar> = [0x0A, 0x2029, 0x2028]
     private static let openers: Set<Character> = ["“", "「", "『", "《", "（", "(", "\"", "'", "‘", "〈", "【"]
 
-    /// 给 from 之后的第一段加首字下沉。需要把段落拆开时在拆分处插入一个段落分隔符，返回插入位置；没插入返回 nil
+    /// 给 from 之后的第一段加首字下沉。段落保持一段（v0.60.6 起不再拆段）：下沉字旁边第 2～N 行开头各插一个
+    /// 和下沉字等宽的透明占位（U+FFFC），整段仍是同一个段落，两端对齐、段距、按段选择都不受影响。
+    /// 返回第一个插入的位置和插入了几个字符（后面的块装饰、锚点要跟着挪）；没插入返回 nil
     @discardableResult
     static func apply(to text: NSMutableAttributedString, from start: Int, width: CGFloat, style: ChapterTitleStyle,
-                      env: TitleEnvironment) -> Int? {
+                      env: TitleEnvironment) -> (at: Int, count: Int)? {
         let string = text.string as NSString
         let length = string.length
         guard start < length, width > 60 else { return nil }
@@ -1855,9 +1954,12 @@ enum TitleDropCapper {
         let typesetter = CTTypesetterCreateWithAttributedString(rest as CFAttributedString)
         var offset = 0
         var used = 0
+        /// 下沉字旁边每一行在 rest 里的起点
+        var lineStarts: [Int] = []
         while used < Int(lines), offset < rest.length {
             let count = CTTypesetterSuggestLineBreak(typesetter, offset, Double(available))
             if count <= 0 { break }
+            lineStarts.append(offset)
             offset += count
             used += 1
         }
@@ -1897,7 +1999,13 @@ enum TitleDropCapper {
             text.addAttribute(.paragraphStyle, value: indented, range: NSRange(location: paraStart, length: paraEnd - paraStart))
             return nil
         }
-        // 拆段：下沉字旁边的几行缩进，后面恢复
+        // 下沉字旁边第 2～N 行：行首各插一个和下沉字等宽的透明占位，整段不拆开
+        let lineWidth = available + capWidth
+        if let inserted = insertSpacers(in: text, restStart: restStart, lineStarts: Array(lineStarts.dropFirst()), paraStart: paraStart,
+                                        paraEnd: paraEnd, capWidth: capWidth, lineWidth: lineWidth, bodyParagraph: bodyParagraph) {
+            return inserted
+        }
+        // 占位排不准（极少见）：退回旧做法，在拆分处插一个段落分隔符
         let split = restStart + offset
         indented.paragraphSpacing = 0
         let separatorAttrs = text.attributes(at: max(split - 1, 0), effectiveRange: nil)
@@ -1913,6 +2021,65 @@ enum TitleDropCapper {
         following.firstLineHeadIndent = bodyParagraph.headIndent
         following.paragraphSpacingBefore = 0
         text.addAttribute(.paragraphStyle, value: following, range: NSRange(location: split + 1, length: paraEnd + 1 - (split + 1)))
-        return split
+        return (split, 1)
+    }
+
+    /// 在下沉字旁边各行的行首插入透明占位，并用同样的宽度试排整段，确认每个占位都正好落在行首；
+    /// 对不上就撤回、返回 nil（由调用方退回拆段做法）
+    private static func insertSpacers(in text: NSMutableAttributedString, restStart: Int, lineStarts: [Int], paraStart: Int, paraEnd: Int,
+                                      capWidth: CGFloat, lineWidth: CGFloat, bodyParagraph: NSParagraphStyle) -> (at: Int, count: Int)? {
+        guard !lineStarts.isEmpty, lineWidth > 40 else { return nil }
+        let original = text.attributedSubstring(from: NSRange(location: paraStart, length: paraEnd - paraStart))
+        // 整段一个段落样式：首行不再缩进（缩进的空白已隐藏、下沉字在最左边）
+        let whole = bodyParagraph.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
+        whole.firstLineHeadIndent = bodyParagraph.headIndent
+        text.addAttribute(.paragraphStyle, value: whole, range: NSRange(location: paraStart, length: paraEnd - paraStart))
+        // 从后往前插，前面的位置不变
+        var positions: [Int] = []
+        for start in lineStarts.reversed() {
+            let at = restStart + start
+            guard at > paraStart, at < paraEnd + positions.count else { continue }
+            var attrs = text.attributes(at: at, effectiveRange: nil)
+            attrs.removeValue(forKey: .readerImagePath)
+            attrs.removeValue(forKey: .readerImageFitSize)
+            attrs.removeValue(forKey: .readerImageAnchorTop)
+            attrs.removeValue(forKey: .readerTitleCard)
+            attrs.removeValue(forKey: .kern)
+            attrs.removeValue(forKey: .underlineStyle)
+            attrs[.foregroundColor] = UIColor.clear
+            attrs[NSAttributedString.Key(kCTForegroundColorAttributeName as String)] = UIColor.clear.cgColor
+            guard let delegate = ImageRun.delegate(width: capWidth, height: 1) else { return undo(text, original, paraStart, inserted: positions.count) }
+            attrs[NSAttributedString.Key(kCTRunDelegateAttributeName as String)] = delegate
+            text.insert(NSAttributedString(string: "\u{FFFC}", attributes: attrs), at: at)
+            positions.append(at)
+        }
+        guard positions.count == lineStarts.count else { return undo(text, original, paraStart, inserted: positions.count) }
+        // 试排：每个占位都必须是一行的第一个字
+        let newEnd = paraEnd + positions.count
+        let paragraph = text.attributedSubstring(from: NSRange(location: paraStart, length: newEnd - paraStart))
+        let typesetter = CTTypesetterCreateWithAttributedString(paragraph as CFAttributedString)
+        var starts = Set<Int>()
+        var cursor = 0
+        var guardCount = 0
+        while cursor < paragraph.length, guardCount < 400 {
+            guardCount += 1
+            let count = CTTypesetterSuggestLineBreak(typesetter, cursor, Double(lineWidth))
+            if count <= 0 { break }
+            cursor += count
+            starts.insert(cursor)
+        }
+        // 插完以后第 k 个占位（按位置从前往后）在 restStart + 行起点 + k（前面每插一个，后面的都往后挪一位）
+        let sortedStarts = lineStarts.sorted()
+        let finalPositions = sortedStarts.enumerated().map { restStart + $0.element + $0.offset }
+        let expected = finalPositions.map { $0 - paraStart }
+        guard expected.allSatisfy({ starts.contains($0) }) else { return undo(text, original, paraStart, inserted: positions.count) }
+        return (finalPositions.first ?? restStart, positions.count)
+    }
+
+    /// 撤回占位：整段换回原来的样子
+    private static func undo(_ text: NSMutableAttributedString, _ original: NSAttributedString, _ paraStart: Int,
+                             inserted: Int) -> (at: Int, count: Int)? {
+        text.replaceCharacters(in: NSRange(location: paraStart, length: original.length + inserted), with: original)
+        return nil
     }
 }

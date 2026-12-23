@@ -27,6 +27,7 @@ struct NotesView: View {
     @State private var editing: Annotation?
     @State private var excerpt: ExcerptCardRequest?
     @State private var toast: String?
+    @State private var showStyleSettings = false
     /// 「回顾」换一条时加一
     @AppStorage("reader.notes.reviewShift") private var reviewShift = 0
     @AppStorage("reader.notes.reviewHidden") private var reviewHidden = false
@@ -52,7 +53,7 @@ struct NotesView: View {
             }
             guard filter.matches(annotation) else { return false }
             guard !keyword.isEmpty else { return true }
-            return annotation.text.localizedCaseInsensitiveContains(keyword)
+            return annotation.displayText.localizedCaseInsensitiveContains(keyword)
                 || annotation.note.localizedCaseInsensitiveContains(keyword)
                 || annotation.chapterTitle.localizedCaseInsensitiveContains(keyword)
                 || (bookMap[annotation.bookID]?.title.localizedCaseInsensitiveContains(keyword) ?? false)
@@ -95,6 +96,9 @@ struct NotesView: View {
                 }
             }
             .navigationTitle("笔记")
+            .sheet(isPresented: $showStyleSettings) {
+                NoteStyleSettingsView(layout: settings.layoutStyle(systemDark: colorScheme == .dark))
+            }
             .toolbar {
                 if !annotations.isEmpty {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -262,7 +266,7 @@ struct NotesView: View {
                 open(item, book: book)
             } label: {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(item.text)
+                    Text(item.displayText)
                         .font(.system(.body, design: .serif))
                         .lineSpacing(4)
                         .lineLimit(6)
@@ -340,7 +344,7 @@ struct NotesView: View {
                   systemImage: "square.and.pencil")
         }
         Button {
-            UIPasteboard.general.string = annotation.text
+            UIPasteboard.general.string = annotation.displayText
             show("已复制原文")
         } label: { Label("复制原文", systemImage: "doc.on.doc") }
         Button {
@@ -349,7 +353,7 @@ struct NotesView: View {
         } label: { Label("复制（带出处）", systemImage: "quote.opening") }
         if !annotation.isBookmark {
             Button {
-                excerpt = ExcerptCardRequest(text: String(annotation.text.prefix(600)), bookTitle: book.title, author: book.author,
+                excerpt = ExcerptCardRequest(text: String(annotation.displayText.prefix(600)), bookTitle: book.title, author: book.author,
                                              chapter: annotation.chapterTitle, note: annotation.note, coverPath: book.coverPath)
             } label: { Label("书摘卡片", systemImage: "photo.artframe") }
         }
@@ -387,6 +391,8 @@ struct NotesView: View {
         if reviewHidden {
             items.append(PopoverMenuItem(title: "显示今日回顾", icon: "sparkles") { reviewHidden = false })
         }
+        items.append(PopoverMenuItem(title: "笔记颜色与划线", subtitle: "改颜色、改名字，线离字多远、多粗", icon: "paintpalette",
+                                     afterDismiss: true) { showStyleSettings = true })
         return items
     }
 

@@ -110,8 +110,14 @@ struct ReaderView: View {
                     }
                     .environment(\.colorScheme, palette.isDark ? .dark : .light)
                 }
+                if let peek = vm.notePeek {
+                    NotePeekBubble(vm: vm, peek: peek)
+                        .environment(\.colorScheme, palette.isDark ? .dark : .light)
+                        .transition(.opacity)
+                }
             }
             .animation(.easeOut(duration: 0.2), value: vm.selection)
+            .animation(.easeOut(duration: 0.16), value: vm.notePeek)
             .animation(.spring(response: 0.32, dampingFraction: 0.86), value: vm.bookmarkToast?.id)
             .animation(.easeOut(duration: 0.22), value: vm.showMenu)
             .animation(.spring(response: 0.34, dampingFraction: 0.88), value: vm.showReadAloud)
@@ -211,7 +217,12 @@ struct ReaderView: View {
             NoteEditor(annotation: annotation, knownTags: vm.knownTags) { note, color, style in
                 vm.update(annotation, note: note, color: color, style: style)
             }
-                .presentationDetents([.medium])
+                .presentationDetents([.medium, .large])
+                .glassSheetBackground()
+        }
+        .sheet(isPresented: $vm.showNoteSettings) {
+            NoteStyleSettingsView(layout: vm.style) { vm.refreshDecorations() }
+                .presentationDetents([.medium, .large])
                 .glassSheetBackground()
         }
         .sheet(isPresented: $vm.showTOC) {
@@ -221,7 +232,8 @@ struct ReaderView: View {
         .sheet(isPresented: $vm.showSettings) {
             ReaderSettingsSheet(settings: settings, isEPUB: ["epub", "mobi"].contains(vm.book.format), systemDark: systemDark,
                                 focus: vm.settingsFocus, sampleTitle: vm.currentChapterTitle, bookID: vm.book.id.uuidString,
-                                sampleBody: vm.currentChapterSample, bookChapters: vm.chapters.map(\.title))
+                                sampleBody: vm.currentChapterSample, bookChapters: vm.chapters.map(\.title),
+                                chapterSource: vm.titleChapterSource)
                 .readerHalfSheet()
         }
     }
@@ -1033,6 +1045,9 @@ struct TOCView: View {
     @State private var excerpt: ExcerptCardRequest?
     @State private var exportURL: ExportedFile?
     @State private var editingNote: Annotation?
+    /// 笔记范围：0 全书 · 1 本章 · 2 本页
+    @State private var noteScope = 0
+    @State private var pageIDs = Set<UUID>()
 
     private var bookmarks: [Annotation] { vm.annotations.filter(\.isBookmark) }
     private var highlights: [Annotation] { vm.annotations.filter { !$0.isBookmark } }
@@ -1270,7 +1285,40 @@ struct TOCView: View {
 
     /// 笔记：可按位置 / 时间排，按颜色、样式、想法、#标签筛选；按位置排时按章分组
     private var shownHighlights: [Annotation] {
-        (NoteSort(rawValue: noteSortRaw) ?? .position).sorted(highlights.filter { noteFilter.matches($0) })
+        let chapter = vm.position.chapter
+        let scoped = highlights.filter { item in
+            switch noteScope {
+            case 1: return item.chapterIndex == chapter
+            case 2: return pageIDs.contains(item.id)
+            default: return true
+            }
+        }
+        return (NoteSort(rawValue: noteSortRaw) ?? .position).sorted(scoped.filter { noteFilter.matches($0) })
+    }
+
+    /// 全书 / 本章 / 本页
+    private var scopeBar: some View {
+        HStack(spacing: 6) {
+            ForEach(0..<3, id: \.self) { value in
+                let title = ["全书", "本章", "本页"][value]
+                let isOn = noteScope == value
+                Button {
+                    if value == 2 { pageIDs = vm.annotationIDsOnCurrentPage() }
+                    noteScope = value
+                } label: {
+                    Text(title)
+                        .font(.caption.weight(isOn ? .semibold : .regular))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .foregroundStyle(isOn ? Color.white : Color.primary)
+                        .background(isOn ? Color.accentColor : Color.primary.opacity(0.07), in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isOn ? .isSelected : [])
+            }
+            Spacer()
+        }
     }
 
     private var highlightGroups: [(chapter: Int, items: [Annotation])] {
@@ -1291,15 +1339,20 @@ struct TOCView: View {
         let byPosition = (NoteSort(rawValue: noteSortRaw) ?? .position) == .position
         return List {
             if highlights.isEmpty {
-                emptyRow("还没有划线和想法", detail: "长按正文选中一句，选一支笔（荧光笔、直线、波浪线、删除线）和颜色就划上了；点「想法」可以写批注。")
+                emptyRow("还没有划线和想法", detail: "长按正文选中一句，选一支笔（荧光笔、直线、波浪线、虚线、删除线、字色）和颜色就划上了；点「写想法」可以写批注、附图。")
             } else {
+                scopeBar
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 0, trailing: 16))
                 NoteFilterBar(filter: $noteFilter, sortRaw: $noteSortRaw, tags: noteTagList(highlights),
-                              count: noteFilter.isActive ? shownHighlights.count : nil)
+                              count: noteFilter.isActive || noteScope != 0 ? shownHighlights.count : nil)
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
                 if shownHighlights.isEmpty {
-                    emptyRow("没有符合条件的笔记", detail: "换个筛选条件试试")
+                    emptyRow(noteScope == 2 ? "这一页没有划线" : (noteScope == 1 ? "这一章没有划线" : "没有符合条件的笔记"),
+                             detail: noteScope != 0 ? "切到「全书」看全部" : "换个筛选条件试试")
                 }
             }
             if byPosition {
@@ -1351,12 +1404,12 @@ struct TOCView: View {
             Button { editingNote = item } label: {
                 Label(item.hasNote ? "编辑想法、颜色和样式" : "写想法、改颜色和样式", systemImage: "square.and.pencil")
             }
-            Button { UIPasteboard.general.string = item.text } label: { Label("复制原文", systemImage: "doc.on.doc") }
+            Button { UIPasteboard.general.string = item.displayText } label: { Label("复制原文", systemImage: "doc.on.doc") }
             Button {
                 UIPasteboard.general.string = item.citation(bookTitle: vm.book.title, author: vm.book.author)
             } label: { Label("复制（带出处）", systemImage: "quote.opening") }
             Button {
-                excerpt = ExcerptCardRequest(text: String(item.text.prefix(600)), bookTitle: vm.book.title, author: vm.book.author,
+                excerpt = ExcerptCardRequest(text: String(item.displayText.prefix(600)), bookTitle: vm.book.title, author: vm.book.author,
                                              chapter: item.chapterTitle, note: item.note, coverPath: vm.book.coverPath)
             } label: { Label("书摘卡片", systemImage: "photo.artframe") }
             Divider()
@@ -1393,32 +1446,70 @@ struct SelectionBar: View {
 
     var body: some View {
         if let selection = vm.selection {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(selection.text)
+            let existing = vm.selectionAnnotation
+            VStack(alignment: .leading, spacing: 10) {
+                Text(Annotation.clean(selection.text))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
-                // 划线：先选笔（荧光笔 / 直线 / 波浪线 / 删除线），再点颜色划上；点中已有划线时两样都能直接改
-                let existing = vm.selectionAnnotation
+                // 划线：先选笔，再点颜色划上；点中已有划线时两样都能直接改。和已有划线重叠时自动合并 / 拆开
                 let shownStyle = existing?.style ?? pendingStyle
                 HighlightStylePicker(selected: shownStyle,
                                      color: HighlightColors.color(existing?.colorIndex ?? HighlightStyle.lastColor)) { style in
                     pendingStyle = style
                     vm.setSelectionStyle(style)
                 }
-                HighlightColorPicker(selected: existing?.colorIndex) { index in
+                HighlightColorPicker(selected: existing?.colorIndex, onPick: { index in
                     vm.highlightSelection(color: index, style: existing == nil ? pendingStyle : nil)
+                }, onEdit: { vm.showNoteSettings = true })
+                // 写想法：像一个输入框，点一下弹出想法编辑（可附图、加 #标签，上拉全屏）；已有想法时显示开头
+                Button {
+                    if existing == nil { HighlightStyle.last = pendingStyle }
+                    vm.noteForSelection()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: existing?.hasNote == true ? "text.bubble.fill" : "square.and.pencil")
+                            .font(.footnote)
+                            .foregroundStyle(.tint)
+                        Text(existing?.hasNote == true ? (existing?.note ?? "") : "写下想法…  #标签、图片")
+                            .font(.footnote)
+                            .foregroundStyle(existing?.hasNote == true ? .primary : .tertiary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if let existing, NoteAttachments.count(for: existing.id) > 0 {
+                            Label("\(NoteAttachments.count(for: existing.id))", systemImage: "photo")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(existing?.hasNote == true ? "编辑想法" : "写想法")
                 // 操作按钮单独一行，按钮多了也不挤
                 HStack(spacing: 0) {
-                    barButton("想法", icon: "square.and.pencil") { vm.noteForSelection() }
                     barButton("复制", icon: "doc.on.doc") { vm.copySelection() }
+                    ShareLink(item: shareText(selection)) {
+                        VStack(spacing: 3) {
+                            Image(systemName: "square.and.arrow.up").font(.system(size: 16))
+                            Text("分享").font(.caption2)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                     barButton("查词", icon: "character.book.closed") {
-                        let term = selection.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let term = Annotation.clean(selection.text).trimmingCharacters(in: .whitespacesAndNewlines)
                         if !term.isEmpty { lookup = DictionaryLookup(term: String(term.prefix(40))) }
                     }
                     barButton("卡片", icon: "photo.artframe") {
-                        let text = selection.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let text = Annotation.clean(selection.text).trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !text.isEmpty else { return }
                         excerpt = ExcerptCardRequest(text: String(text.prefix(600)), bookTitle: vm.book.title,
                                                      author: vm.book.author,
@@ -1427,7 +1518,7 @@ struct SelectionBar: View {
                     }
                     barButton("净化", icon: "wand.and.stars") { vm.replaceSelection() }
                     if selection.annotationID != nil {
-                        barButton("删除", icon: "trash") { vm.deleteSelectionAnnotation() }
+                        barButton("擦除", icon: "eraser") { vm.deleteSelectionAnnotation() }
                     }
                 }
             }
@@ -1444,6 +1535,19 @@ struct SelectionBar: View {
         }
     }
 
+    /// 分享：带出处的引用（有想法时附上想法）
+    private func shareText(_ selection: TextSelection) -> String {
+        if let existing = vm.selectionAnnotation {
+            return existing.citation(bookTitle: vm.book.title, author: vm.book.author)
+        }
+        var lines = ["「\(Annotation.clean(selection.text).trimmingCharacters(in: .whitespacesAndNewlines))」"]
+        var source = "—— 《\(vm.book.title)》"
+        if !vm.book.author.isEmpty { source += " \(vm.book.author)" }
+        if vm.chapters.indices.contains(selection.chapter) { source += " · \(vm.chapters[selection.chapter].title)" }
+        lines.append(source)
+        return lines.joined(separator: "\n")
+    }
+
     private func barButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 3) {
@@ -1454,6 +1558,95 @@ struct SelectionBar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+// MARK: - 想法气泡（点划线末尾的想法标记弹出）
+
+struct NotePeekBubble: View {
+    @ObservedObject var vm: ReaderViewModel
+    let peek: ReaderViewModel.NotePeek
+
+    private static let relative: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.unitsStyle = .short
+        return formatter
+    }()
+
+    private func timeText(_ date: Date) -> String {
+        Date().timeIntervalSince(date) < 60 ? "刚刚" : Self.relative.localizedString(for: date, relativeTo: Date())
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let origin = proxy.frame(in: .global).origin
+            let anchor = peek.anchor.offsetBy(dx: -origin.x, dy: -origin.y)
+            let width = min(proxy.size.width - 32, 340)
+            // 标记在屏幕下半部分时气泡放在上面，否则放在下面
+            let above = anchor.midY > proxy.size.height * 0.55
+            let x = min(max(anchor.midX - width / 2, 16), proxy.size.width - width - 16)
+            ZStack(alignment: .topLeading) {
+                Color.black.opacity(0.001)
+                    .onTapGesture { vm.notePeek = nil }
+                if let annotation = vm.annotations.first(where: { $0.id == peek.id }) {
+                    card(annotation)
+                        .frame(width: width)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .alignmentGuide(.top) { dimension in above ? -(anchor.minY - 10 - dimension.height) : -(anchor.maxY + 10) }
+                        .alignmentGuide(.leading) { _ in -x }
+                }
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+        }
+        .ignoresSafeArea()
+    }
+
+    private func card(_ annotation: Annotation) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(Color(uiColor: HighlightColors.color(annotation.colorIndex)))
+                    .frame(width: 3, height: 14)
+                Text(annotation.displayText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            ScrollView {
+                Text(annotation.note)
+                    .font(.themed(.subheadline))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+            .frame(maxHeight: 180)
+            .fixedSize(horizontal: false, vertical: true)
+            NoteImageStrip(id: annotation.id, side: 48)
+            HStack(spacing: 14) {
+                Text(timeText(annotation.updatedAt ?? annotation.createdAt))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                ForEach(annotation.tags.prefix(3), id: \.self) { tag in
+                    Text("#" + tag).font(.caption2).foregroundStyle(.tint)
+                }
+                Spacer()
+                Button {
+                    UIPasteboard.general.string = annotation.citation(bookTitle: vm.book.title, author: vm.book.author)
+                    vm.notePeek = nil
+                } label: { Image(systemName: "doc.on.doc") }
+                    .accessibilityLabel("复制（带出处）")
+                Button { vm.selectAnnotation(id: annotation.id) } label: { Image(systemName: "highlighter") }
+                    .accessibilityLabel("改笔、改颜色或擦除")
+                Button { vm.editNote(id: annotation.id) } label: { Image(systemName: "square.and.pencil") }
+                    .accessibilityLabel("编辑想法")
+            }
+            .font(.footnote)
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+        }
+        .padding(14)
+        .glassPanel(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
     }
 }
 

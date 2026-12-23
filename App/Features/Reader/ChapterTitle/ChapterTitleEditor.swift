@@ -24,9 +24,12 @@ final class TitlePreviewSession: ObservableObject {
     let original: ChapterTitleStyle
     /// 当前书的章节名（预览可以换成本书任意一章）
     let bookChapters: [String]
+    /// 真实章节排版：当前章 / 从目录挑的章用阅读页同一套排版预览
+    let chapterSource: TitleChapterSource?
 
     init(style: ChapterTitleStyle, settings: ReaderSettings, systemDark: Bool, sampleTitle: String?, sampleBody: String?,
-         bookChapters: [String] = []) {
+         bookChapters: [String] = [], chapterSource: TitleChapterSource? = nil) {
+        self.chapterSource = chapterSource
         self.style = style
         self.original = style
         self.settings = settings
@@ -70,6 +73,14 @@ final class TitlePreviewSession: ObservableObject {
     var previewBody: String {
         let body = sampleBody?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return sampleIndex == -1 && !body.isEmpty ? body : TitleSamples.body
+    }
+
+    /// 预览排的真实章节：当前章（-1）或从目录挑的章（-2）；内置示例标题时为 nil（用示例正文）
+    var previewChapter: TitleChapterPick? {
+        guard let chapterSource else { return nil }
+        if sampleIndex == -1 { return chapterSource.pick(chapterSource.currentIndex) }
+        if sampleIndex == -2, let chosenTitle { return chapterSource.pick(chapterSource.index(ofTitle: chosenTitle)) }
+        return nil
     }
 
     /// 阅读页的页面几何（按当前窗口和阅读设置算，和阅读页一样）：编辑页算头图实际大小、取景框比例用
@@ -118,7 +129,7 @@ struct TitlePreviewDock: View {
             if size != .collapsed {
                 TitlePagePreview(style: session.shownStyle, layout: session.layout, title: session.previewTitle,
                                  body: session.previewBody, margin: session.margin, tips: session.tips,
-                                 reader: session.readerGeometry)
+                                 reader: session.readerGeometry, chapter: session.previewChapter)
                     .frame(height: previewHeight)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.primary.opacity(0.08)))
@@ -268,7 +279,8 @@ struct ChapterTitleEditorPage: View {
     var applyBookID: String? = nil
 
     init(original: ChapterTitleStyle, isNew: Bool, settings: ReaderSettings, systemDark: Bool,
-         sampleTitle: String? = nil, sampleBody: String? = nil, applyBookID: String? = nil, bookChapters: [String] = []) {
+         sampleTitle: String? = nil, sampleBody: String? = nil, applyBookID: String? = nil, bookChapters: [String] = [],
+         chapterSource: TitleChapterSource? = nil) {
         self.original = original
         self.isNew = isNew
         self.settings = settings
@@ -278,7 +290,7 @@ struct ChapterTitleEditorPage: View {
         self.applyBookID = applyBookID
         _session = StateObject(wrappedValue: TitlePreviewSession(style: original, settings: settings, systemDark: systemDark,
                                                                  sampleTitle: sampleTitle, sampleBody: sampleBody,
-                                                                 bookChapters: bookChapters))
+                                                                 bookChapters: bookChapters, chapterSource: chapterSource))
     }
 
     enum Tab: String, CaseIterable, Identifiable {

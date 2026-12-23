@@ -16,11 +16,54 @@ struct TitlePagePreview: UIViewRepresentable {
     /// 阅读页真实的页面几何（屏幕大小、安全区、边距、页眉页脚）：给了就按真实页面排版再缩小显示，
     /// 头图高度（「最高占页面」按整页算）、顶边延伸、页眉位置都和阅读页一模一样；nil = 按预览框大小排（旧做法）
     var reader: PageGeometry? = nil
+    /// 真实章节：给了就用阅读页同一套排版排这一章的开头（EPUB 书自带的 CSS 间距、TXT 原文都和阅读页一样），不用 body
+    var chapter: TitleChapterPick? = nil
 
     func makeUIView(context: Context) -> TitlePreviewCanvas { TitlePreviewCanvas() }
 
     func updateUIView(_ view: TitlePreviewCanvas, context: Context) {
-        view.update(style: style, layout: layout, title: title, body: body, margin: margin, tips: tips, reader: reader)
+        view.update(style: style, layout: layout, title: title, body: body, margin: margin, tips: tips, reader: reader, chapter: chapter)
+    }
+}
+
+/// 标题预览用的真实章节来源（阅读页传进来）：章节材料 + 当前章
+struct TitleChapterSource: @unchecked Sendable {
+    let builder: ChapterTextBuilder
+    let currentIndex: Int
+    /// 哪本书（预览判断要不要重排）
+    let id: String
+
+    /// 按章名找章（目录里挑的章）
+    func index(ofTitle title: String) -> Int? {
+        let wanted = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return builder.chapters.firstIndex { $0.title.trimmingCharacters(in: .whitespacesAndNewlines) == wanted }
+    }
+
+    func pick(_ index: Int?) -> TitleChapterPick? {
+        guard let index, builder.chapters.indices.contains(index) else { return nil }
+        return TitleChapterPick(source: self, index: index)
+    }
+}
+
+/// 预览要排的那一章
+struct TitleChapterPick: Equatable, @unchecked Sendable {
+    let source: TitleChapterSource
+    let index: Int
+
+    static func == (lhs: TitleChapterPick, rhs: TitleChapterPick) -> Bool {
+        lhs.source.id == rhs.source.id && lhs.index == rhs.index
+    }
+
+    /// 阅读页同一套排版排这一章，只留开头（预览只看第一页，长章节不必整章分页）
+    func text(style: LayoutStyle, geometry: PageGeometry) -> NSAttributedString {
+        let full = source.builder.make(index: index, style: style, geometry: geometry).text
+        let limit = 5000
+        guard full.length > limit else { return full }
+        // 截在段落末尾，免得半个字符或半段
+        let string = full.string as NSString
+        let paragraph = string.paragraphRange(for: NSRange(location: limit, length: 0))
+        let end = min(max(NSMaxRange(paragraph), limit), full.length)
+        return full.attributedSubstring(from: NSRange(location: 0, length: end))
     }
 }
 
@@ -65,7 +108,8 @@ final class TitlePreviewCanvas: UIView {
     private var margin: CGFloat = 24
     private var tips: ReaderTipConfig?
     private var reader: PageGeometry?
-    private var rendered: (ChapterTitleStyle?, LayoutStyle, String, String, CGFloat, CGSize, ReaderTipConfig?, PageGeometry?)?
+    private var chapter: TitleChapterPick?
+    private var rendered: (ChapterTitleStyle?, LayoutStyle, String, String, CGFloat, CGSize, ReaderTipConfig?, PageGeometry?, TitleChapterPick?)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -82,7 +126,8 @@ final class TitlePreviewCanvas: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func update(style: ChapterTitleStyle?, layout: LayoutStyle, title: String, body: String, margin: CGFloat,
-                tips: ReaderTipConfig? = nil, reader: PageGeometry? = nil) {
+                tips: ReaderTipConfig? = nil, reader: PageGeometry? = nil, chapter: TitleChapterPick? = nil) {
+        self.chapter = chapter
         self.style = style
         layoutStyle = layout
         self.title = title
@@ -97,8 +142,8 @@ final class TitlePreviewCanvas: UIView {
         super.layoutSubviews()
         guard bounds.width > 40, bounds.height > 40 else { return }
         if let rendered, rendered.0 == style, rendered.1 == layoutStyle, rendered.2 == title, rendered.3 == bodyText,
-           rendered.4 == margin, rendered.5 == bounds.size, rendered.6 == tips, rendered.7 == reader { return }
-        rendered = (style, layoutStyle, title, bodyText, margin, bounds.size, tips, reader)
+           rendered.4 == margin, rendered.5 == bounds.size, rendered.6 == tips, rendered.7 == reader, rendered.8 == chapter { return }
+        rendered = (style, layoutStyle, title, bodyText, margin, bounds.size, tips, reader, chapter)
         render()
     }
 
@@ -145,6 +190,7 @@ final class TitlePreviewCanvas: UIView {
         let title = self.title
         let renderLayout = layout
         let body = bodyText
+        let chapter = self.chapter
         let gate = self.gate
         let token = gate.next()
         // 排版和画标题图放到后台：滑块拖动、页面滚动时主线程不卡；旧的结果在新结果出来前继续显示
@@ -152,8 +198,14 @@ final class TitlePreviewCanvas: UIView {
         renderTask = Task { [weak self] in
             let made = await Task.detached(priority: .userInitiated) { () -> TitleRenderBox<(CTFramesetter, NSRange)>? in
                 guard gate.isLatest(token) else { return nil }
-                let text = ChapterTypesetter.make(title: title, raw: body, style: renderLayout, width: frame.width, chapterIndex: 11,
+                let text: NSAttributedString
+                if let chapter {
+                    // 真实章节：和阅读页同一套排版（EPUB 走书自带 CSS 的转换和标题替换，TXT 走原文）
+                    text = chapter.text(style: renderLayout, geometry: geometry)
+                } else {
+                    text = ChapterTypesetter.make(title: title, raw: body, style: renderLayout, width: frame.width, chapterIndex: 11,
                                                   geometry: geometry)
+                }
                 let framesetter = CTFramesetterCreateWithAttributedString(text as CFAttributedString)
                 let pages = Paginator.paginate(framesetter, length: text.length, size: frame.size)
                 return TitleRenderBox((framesetter, pages.first ?? NSRange(location: 0, length: 0)))
@@ -299,6 +351,8 @@ struct ChapterTitleHomePage: View {
     var isRichBook = true
     /// 当前书的章节名（预览里可以换成本书的任意一章）
     var bookChapters: [String] = []
+    /// 真实章节排版（阅读页传进来）
+    var chapterSource: TitleChapterSource? = nil
 
     @ObservedObject private var library = ChapterTitleLibrary.shared
     /// 「所有书都用它」确认
@@ -376,7 +430,8 @@ struct ChapterTitleHomePage: View {
         .navigationDestination(item: $editing) { request in
             ChapterTitleEditorPage(original: request.style, isNew: request.isNew, settings: settings, systemDark: systemDark,
                                    sampleTitle: sampleTitle, sampleBody: sampleBody,
-                                   applyBookID: applyToBook ? bookID : nil, bookChapters: bookChapters)
+                                   applyBookID: applyToBook ? bookID : nil, bookChapters: bookChapters,
+                                   chapterSource: chapterSource)
         }
         .navigationDestination(isPresented: $showsManage) { ChapterTitleManagePage() }
         .sheet(isPresented: $showsImportCode) {
@@ -432,7 +487,8 @@ struct ChapterTitleHomePage: View {
         VStack(alignment: .leading, spacing: 8) {
             TitlePagePreview(style: current, layout: layout, title: previewTitle, body: previewBody,
                              margin: CGFloat(settings.margin), tips: settings.showHeader ? settings.tipConfig : nil,
-                             reader: TitlePreviewGeometry.reader(settings: settings))
+                             reader: TitlePreviewGeometry.reader(settings: settings),
+                             chapter: chapterSource?.pick(chapterSource?.currentIndex))
                 .frame(height: 250)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.primary.opacity(0.08)))

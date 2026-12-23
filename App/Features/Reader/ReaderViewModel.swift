@@ -34,6 +34,8 @@ struct PageHighlight {
     let underline: Bool
     /// 划线样式（选区、朗读、搜索都是荧光笔式底色）
     var style: HighlightStyle = .marker
+    /// 对应的划线（点想法标记时找回它）；选区、朗读、搜索为 nil
+    var annotationID: UUID? = nil
 }
 
 /// 正在选中的文字（新选中，或点中已有的高亮）
@@ -67,6 +69,84 @@ struct PageContent {
     var vertical = false
     /// 页眉页脚用的数据
     var tips = ReaderTipValues()
+}
+
+/// 把一章排成阅读页用的富文本：阅读页和标题样式的预览（真实章节）共用这一套，预览和阅读页一模一样
+struct ChapterTextBuilder: @unchecked Sendable {
+    let isEPUB: Bool
+    let chapters: [Chapter]
+    let rawChapters: [Chapter]
+    let source: NSString
+    let processor: TextProcessor
+    let contentRoot: URL
+
+    struct Output {
+        var text: NSAttributedString
+        var background: String?
+        var anchors: [String: Int]
+    }
+
+    func make(index: Int, style: LayoutStyle, geometry: PageGeometry) -> Output {
+        let chapter = chapters[index]
+        var text: NSAttributedString
+        var background: String?
+        var anchors: [String: Int] = [:]
+        if isEPUB {
+            if let href = chapter.href {
+                // 每次都重新转换：标题替换会改动转换结果里的块装饰（位置平移），不能复用上一次的结果
+                let converted = HTMLAttributedConverter.convert(fileURL: contentRoot.appending(path: href), style: style,
+                                                                maxImageSize: geometry.textFrame.size,
+                                                                bleedWidth: geometry.size.width)
+                var base: NSAttributedString = converted.text
+                anchors = converted.anchors
+                // 章节标题样式：把章首的 h1–h3 换成标题样式排出的标题（和 TXT 一样）；在替换净化之前做，位置才准
+                // 章节里没有 h1–h3 时（标题样式开了「按目录补标题」）：第一段就是章名就换掉它，否则在章首补一个
+                var headingRange = converted.titleRange
+                if headingRange == nil, let titleStyle = style.chapterTitle, titleStyle.cleanup.insertMissing, !style.vertical,
+                   ChapterTitleTypesetter.hasVisibleText(base) {
+                    headingRange = ChapterTitleTypesetter.missingHeadingRange(in: base, chapterTitle: chapter.title)
+                }
+                if let range = headingRange,
+                   let result = ChapterTitleTypesetter.replaceHeading(in: base, range: range, chapterTitle: chapter.title,
+                                                                      layout: style, geometry: geometry, chapterIndex: index) {
+                    base = result.text
+                    let used = result.range
+                    anchors = anchors.mapValues { $0 >= NSMaxRange(used) ? $0 + result.delta : min($0, used.location) }
+                }
+                if processor.isIdentity {
+                    text = base
+                } else {
+                    let processed = NSMutableAttributedString(attributedString: base)
+                    processor.content(processed)
+                    text = processed
+                }
+                background = converted.backgroundImagePath
+                // 正则高亮：EPUB 正文也生效
+                if !style.highlightRules.isEmpty, text.length > 0 {
+                    let marked = NSMutableAttributedString(attributedString: text)
+                    ReaderHighlighter.apply(style.highlightRules, to: marked, range: NSRange(location: 0, length: marked.length),
+                                            dark: style.palette.isDark, vertical: style.vertical)
+                    text = marked
+                }
+                if style.vertical {
+                    let vertical = NSMutableAttributedString(attributedString: text)
+                    VerticalText.prepare(vertical, bodyStart: 0, indent: 4, advance: CGFloat(style.fontSize) + style.kern)
+                    text = vertical
+                }
+                anchors = anchors.mapValues { min($0, text.length) }
+            } else {
+                text = ChapterTypesetter.make(title: chapter.title, raw: "无法读取本章内容", style: style)
+            }
+        } else {
+            var raw = source.substring(with: NSRange(location: chapter.start, length: chapter.length))
+            if !processor.isIdentity {
+                raw = processor.content(ReaderViewModel.dropLeadingTitle(raw, title: rawChapters[index].title))
+            }
+            text = ChapterTypesetter.make(title: chapter.title, raw: raw, style: style, width: geometry.textFrame.width,
+                                          chapterIndex: index, geometry: geometry)
+        }
+        return Output(text: text, background: background, anchors: anchors)
+    }
 }
 
 @MainActor
@@ -138,6 +218,14 @@ final class ReaderViewModel: ObservableObject {
     }
     @Published private(set) var annotations: [Annotation] = []
     @Published var noteEditing: Annotation?
+    /// 点想法标记弹出的想法气泡：哪条划线、标记在窗口里的位置
+    struct NotePeek: Equatable {
+        let id: UUID
+        let anchor: CGRect
+    }
+    @Published var notePeek: NotePeek?
+    /// 笔记颜色与划线设置
+    @Published var showNoteSettings = false
     /// 选中文字后新建的净化规则（主流阅读软件）
     @Published var replaceDraft: ReplaceRule?
     /// 搜索跳转后标出的关键词
@@ -159,6 +247,18 @@ final class ReaderViewModel: ObservableObject {
 
     private let isEPUB: Bool
     private let contentRoot: URL
+
+    /// 排一章用的材料（章节、原文、净化规则）：阅读页排版和标题预览共用
+    var textBuilder: ChapterTextBuilder {
+        ChapterTextBuilder(isEPUB: isEPUB, chapters: chapters, rawChapters: rawChapters, source: source,
+                           processor: processor, contentRoot: contentRoot)
+    }
+
+    /// 标题样式预览用的真实章节（当前章，或从目录挑的一章）
+    var titleChapterSource: TitleChapterSource? {
+        guard isConfigured, chapters.indices.contains(position.chapter) else { return nil }
+        return TitleChapterSource(builder: textBuilder, currentIndex: position.chapter, id: book.id.uuidString)
+    }
 
     init(book: Book) {
         self.book = book
@@ -225,7 +325,7 @@ final class ReaderViewModel: ObservableObject {
     }
 
     /// 去掉正文开头和章节名相同的那一行（处理前先去掉，免得章节名改写后正文里又多出一行原标题）
-    private static func dropLeadingTitle(_ raw: String, title: String) -> String {
+    nonisolated static func dropLeadingTitle(_ raw: String, title: String) -> String {
         let trimSet = ChapterTypesetter.trimSet
         let cleanTitle = title.trimmingCharacters(in: trimSet)
         guard !cleanTitle.isEmpty else { return raw }
@@ -266,6 +366,7 @@ final class ReaderViewModel: ObservableObject {
 
         geometry = newGeometry
         style = newStyle
+        HighlightColors.setThemeAccent(TitleThemeColors(palette: newStyle.palette).accent)
         processor = ReplaceRuleStore.shared.processor(bookTitle: book.title, conversion: newStyle.conversion)
         rebuildDisplayChapters()
         cache.removeAll()
@@ -282,63 +383,10 @@ final class ReaderViewModel: ObservableObject {
 
     func layout(for index: Int) -> ChapterLayout {
         if let cached = cache[index] { return cached }
-        let chapter = chapters[index]
-        var text: NSAttributedString
-        var background: String?
-        var anchors: [String: Int] = [:]
-        if isEPUB {
-            if let href = chapter.href {
-                let converted = HTMLAttributedConverter.convert(fileURL: contentRoot.appending(path: href), style: style,
-                                                                maxImageSize: geometry.textFrame.size,
-                                                                bleedWidth: geometry.size.width)
-                var base: NSAttributedString = converted.text
-                anchors = converted.anchors
-                // 章节标题样式：把章首的 h1–h3 换成标题样式排出的标题（和 TXT 一样）；在替换净化之前做，位置才准
-                // 章节里没有 h1–h3 时（标题样式开了「按目录补标题」）：第一段就是章名就换掉它，否则在章首补一个
-                var headingRange = converted.titleRange
-                if headingRange == nil, let titleStyle = style.chapterTitle, titleStyle.cleanup.insertMissing, !style.vertical,
-                   ChapterTitleTypesetter.hasVisibleText(base) {
-                    headingRange = ChapterTitleTypesetter.missingHeadingRange(in: base, chapterTitle: chapter.title)
-                }
-                if let range = headingRange,
-                   let result = ChapterTitleTypesetter.replaceHeading(in: base, range: range, chapterTitle: chapter.title,
-                                                                      layout: style, geometry: geometry, chapterIndex: index) {
-                    base = result.text
-                    let used = result.range
-                    anchors = anchors.mapValues { $0 >= NSMaxRange(used) ? $0 + result.delta : min($0, used.location) }
-                }
-                if processor.isIdentity {
-                    text = base
-                } else {
-                    let processed = NSMutableAttributedString(attributedString: base)
-                    processor.content(processed)
-                    text = processed
-                }
-                background = converted.backgroundImagePath
-                // 正则高亮：EPUB 正文也生效
-                if !style.highlightRules.isEmpty, text.length > 0 {
-                    let marked = NSMutableAttributedString(attributedString: text)
-                    ReaderHighlighter.apply(style.highlightRules, to: marked, range: NSRange(location: 0, length: marked.length),
-                                            dark: style.palette.isDark, vertical: style.vertical)
-                    text = marked
-                }
-                if style.vertical {
-                    let vertical = NSMutableAttributedString(attributedString: text)
-                    VerticalText.prepare(vertical, bodyStart: 0, indent: 4, advance: CGFloat(style.fontSize) + style.kern)
-                    text = vertical
-                }
-                anchors = anchors.mapValues { min($0, text.length) }
-            } else {
-                text = ChapterTypesetter.make(title: chapter.title, raw: "无法读取本章内容", style: style)
-            }
-        } else {
-            var raw = source.substring(with: NSRange(location: chapter.start, length: chapter.length))
-            if !processor.isIdentity {
-                raw = processor.content(Self.dropLeadingTitle(raw, title: rawChapters[index].title))
-            }
-            text = ChapterTypesetter.make(title: chapter.title, raw: raw, style: style, width: geometry.textFrame.width,
-                                          chapterIndex: index, geometry: geometry)
-        }
+        let built = textBuilder.make(index: index, style: style, geometry: geometry)
+        let text = built.text
+        let background = built.background
+        let anchors = built.anchors
         let framesetter = CTFramesetterCreateWithAttributedString(text as CFAttributedString)
         let pages = Paginator.paginate(framesetter, length: text.length, size: geometry.textFrame.size, vertical: style.vertical)
         let layout = ChapterLayout(text: text, framesetter: framesetter, pages: pages, backgroundImagePath: background,
@@ -387,7 +435,7 @@ final class ReaderViewModel: ObservableObject {
         let bookmarked = annotations.contains {
             $0.isBookmark && $0.chapterIndex == p.chapter && $0.offset >= range.location && $0.offset < max(pageEnd, range.location + 1)
         }
-        return PageContent(position: p, framesetter: speechFramesetter(for: p.chapter, layout: layout, page: range) ?? layout.framesetter,
+        return PageContent(position: p, framesetter: decoratedFramesetter(for: p.chapter, layout: layout, page: range) ?? layout.framesetter,
                            range: range,
                            backgroundImagePath: p.page == 0 ? layout.backgroundImagePath : nil,
                            chapterTitle: chapters[p.chapter].title,
@@ -406,6 +454,7 @@ final class ReaderViewModel: ObservableObject {
     /// 翻页完成后记录进度
     func didShow(_ p: PagePosition) {
         if p != position { pagesTurned += 1 }
+        if p != position, notePeek != nil { notePeek = nil }
         position = p
         book.chapterIndex = p.chapter
         book.chapterOffset = offset(of: p)
@@ -619,7 +668,51 @@ final class ReaderViewModel: ObservableObject {
         }
         let anywhere = text.range(of: needle)
         if anywhere.location != NSNotFound { return anywhere }
+        if let found = locateIgnoringPlaceholders(needle, near: offset, in: text) { return found }
         return locateByEnds(needle, near: offset, in: text)
+    }
+
+    /// 原文里有占位符（首字下沉旁边每行开头的占位、插图）而位置随排版变了：两边都去掉占位符再比
+    private static func locateIgnoringPlaceholders(_ needle: String, near offset: Int, in text: NSString) -> NSRange? {
+        let skip: Set<unichar> = [0xFFFC, 0x2029]
+        let source = needle as NSString
+        var pattern: [unichar] = []
+        pattern.reserveCapacity(source.length)
+        for index in 0..<source.length where !skip.contains(source.character(at: index)) { pattern.append(source.character(at: index)) }
+        guard !pattern.isEmpty else { return nil }
+        let windowStart = max(0, offset - 3000)
+        let windowEnd = min(text.length, offset + source.length + 3000)
+        guard windowEnd > windowStart else { return nil }
+        // 去掉占位符后的文字，记下每个字在原文里的位置
+        var chars: [unichar] = []
+        var positions: [Int] = []
+        chars.reserveCapacity(windowEnd - windowStart)
+        positions.reserveCapacity(windowEnd - windowStart)
+        for index in windowStart..<windowEnd {
+            let char = text.character(at: index)
+            if skip.contains(char) { continue }
+            chars.append(char)
+            positions.append(index)
+        }
+        guard chars.count >= pattern.count else { return nil }
+        let first = pattern[0]
+        var start = 0
+        while start + pattern.count <= chars.count {
+            if chars[start] == first {
+                var matched = true
+                for step in 1..<pattern.count where chars[start + step] != pattern[step] {
+                    matched = false
+                    break
+                }
+                if matched {
+                    let begin = positions[start]
+                    let end = positions[start + pattern.count - 1] + 1
+                    return NSRange(location: begin, length: end - begin)
+                }
+            }
+            start += 1
+        }
+        return nil
     }
 
     /// 原文有出入时：开头 8 个字和结尾 8 个字都在附近找到、且间距合理，就把这一段当作划线
@@ -648,8 +741,9 @@ final class ReaderViewModel: ObservableObject {
     private func pageHighlights(chapter: Int) -> [PageHighlight] {
         var result = resolvedRanges(chapter: chapter).map { annotation, range in
             PageHighlight(range: range,
-                          color: HighlightColors.color(annotation.colorIndex).withAlphaComponent(annotation.style == .marker ? 0.35 : 0.9),
-                          underline: annotation.hasNote, style: annotation.style)
+                          color: HighlightColors.color(annotation.colorIndex)
+                              .withAlphaComponent(annotation.style == .marker ? 0.35 : (annotation.style == .textColor ? 1 : 0.9)),
+                          underline: annotation.hasNote, style: annotation.style, annotationID: annotation.id)
         }
         // 朗读底色框：正在读的段落底下铺一层高亮色
         if let mark = speechMark, mark.chapter == chapter, let box = speech.boxHighlightColor(dark: style.palette.isDark) {
@@ -747,14 +841,104 @@ final class ReaderViewModel: ObservableObject {
             if let style { existing.style = style }
             existing.updatedAt = Date()
         } else {
-            let annotation = Annotation(bookID: book.id, kind: AnnotationKind.highlight, chapterIndex: selection.chapter,
-                                        offset: selection.range.location, length: selection.range.length,
-                                        text: selection.text, chapterTitle: chapters[selection.chapter].title, colorIndex: color)
-            annotation.style = style ?? HighlightStyle.last
-            context.insert(annotation)
+            _ = context
+            _ = placeHighlight(chapter: selection.chapter, range: selection.range, color: color, style: style ?? HighlightStyle.last)
         }
         self.selection = nil
         save()
+    }
+
+    /// 新划线放进书里：
+    /// · 和同一支笔、同一颜色的划线重叠或首尾相接 → 合并成一条（最早那条留下，想法按原文顺序接在一起，图片一起带上）；
+    /// · 和别的笔或颜色的划线重叠 → 新划线盖住的那部分从旧划线里去掉：旧划线被截短，或从中间拆成两段（想法留在前一段）；
+    ///   整条都被盖住的旧划线并进新划线，它的想法接在后面，不会丢。
+    /// 返回新划线（或合并后留下的那条）
+    private func placeHighlight(chapter: Int, range: NSRange, color: Int, style: HighlightStyle) -> Annotation? {
+        guard let context, chapters.indices.contains(chapter) else { return nil }
+        let text = layout(for: chapter).text.string as NSString
+        guard range.location >= 0, range.length > 0, NSMaxRange(range) <= text.length else { return nil }
+        let existing = resolvedRanges(chapter: chapter)
+        func touches(_ a: NSRange, _ b: NSRange) -> Bool { a.location <= NSMaxRange(b) && b.location <= NSMaxRange(a) }
+        // 同一支笔同一颜色：连锁合并（合并后又挨上的也一起并进来）
+        var merged = range
+        var absorbed = Set<UUID>()
+        var changed = true
+        while changed {
+            changed = false
+            for (item, itemRange) in existing where !absorbed.contains(item.id) && item.style == style && item.colorIndex == color
+                && touches(itemRange, merged) {
+                merged = NSUnionRange(merged, itemRange)
+                absorbed.insert(item.id)
+                changed = true
+            }
+        }
+        let same = existing.filter { absorbed.contains($0.0.id) }
+        var notes: [String] = []
+        func addNote(_ note: String) {
+            let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, !notes.contains(trimmed) { notes.append(trimmed) }
+        }
+        for (item, _) in same.sorted(by: { $0.1.location < $1.1.location }) { addNote(item.note) }
+        let survivor: Annotation
+        if let oldest = same.min(by: { $0.0.createdAt < $1.0.createdAt })?.0 {
+            survivor = oldest
+        } else {
+            survivor = Annotation(bookID: book.id, kind: AnnotationKind.highlight, chapterIndex: chapter,
+                                  offset: range.location, length: range.length, text: text.substring(with: range),
+                                  chapterTitle: chapters[chapter].title, colorIndex: color)
+            survivor.style = style
+            context.insert(survivor)
+        }
+        for (item, _) in same where item.id != survivor.id {
+            NoteAttachments.move(from: item.id, to: survivor.id)
+            context.delete(item)
+        }
+        // 别的笔 / 颜色：去掉被盖住的部分
+        func trimmed(_ piece: NSRange) -> NSRange {
+            var r = piece
+            while r.length > 0, let scalar = UnicodeScalar(text.character(at: r.location)), Self.skippable.contains(scalar) {
+                r.location += 1
+                r.length -= 1
+            }
+            while r.length > 0, let scalar = UnicodeScalar(text.character(at: NSMaxRange(r) - 1)), Self.skippable.contains(scalar) {
+                r.length -= 1
+            }
+            return r
+        }
+        func place(_ annotation: Annotation, at piece: NSRange) {
+            annotation.offset = piece.location
+            annotation.length = piece.length
+            annotation.text = text.substring(with: piece)
+            annotation.updatedAt = Date()
+        }
+        for (item, itemRange) in existing where !absorbed.contains(item.id) && NSIntersectionRange(itemRange, merged).length > 0 {
+            let left = trimmed(NSRange(location: itemRange.location, length: max(merged.location - itemRange.location, 0)))
+            let right = trimmed(NSRange(location: NSMaxRange(merged), length: max(NSMaxRange(itemRange) - NSMaxRange(merged), 0)))
+            switch (left.length > 0, right.length > 0) {
+            case (false, false):
+                addNote(item.note)
+                NoteAttachments.move(from: item.id, to: survivor.id)
+                context.delete(item)
+            case (true, false):
+                place(item, at: left)
+            case (false, true):
+                place(item, at: right)
+            case (true, true):
+                place(item, at: left)
+                let tail = Annotation(bookID: book.id, kind: AnnotationKind.highlight, chapterIndex: chapter,
+                                      offset: right.location, length: right.length, text: text.substring(with: right),
+                                      chapterTitle: item.chapterTitle, colorIndex: item.colorIndex)
+                tail.style = item.style
+                tail.createdAt = item.createdAt
+                context.insert(tail)
+            }
+        }
+        place(survivor, at: merged)
+        survivor.colorIndex = color
+        survivor.style = style
+        survivor.note = notes.joined(separator: "\n")
+        if same.isEmpty && notes.isEmpty { survivor.updatedAt = nil }
+        return survivor
     }
 
     /// 点样式：已有划线直接改（选区留着，可以接着改颜色）；新选区只记下来，点颜色时一起用
@@ -792,15 +976,46 @@ final class ReaderViewModel: ObservableObject {
             noteEditing = existing
             return
         }
-        let annotation = Annotation(bookID: book.id, kind: AnnotationKind.highlight, chapterIndex: selection.chapter,
-                                    offset: selection.range.location, length: selection.range.length,
-                                    text: selection.text, chapterTitle: chapters[selection.chapter].title,
-                                    colorIndex: HighlightStyle.lastColor)
-        annotation.style = HighlightStyle.last
-        context.insert(annotation)
+        _ = context
+        guard let annotation = placeHighlight(chapter: selection.chapter, range: selection.range,
+                                              color: HighlightStyle.lastColor, style: HighlightStyle.last) else { return }
         self.selection = nil
         save()
         noteEditing = annotation
+    }
+
+    /// 点了想法标记：弹出想法气泡
+    func showNotePeek(id: UUID, anchor: CGRect) {
+        selection = nil
+        notePeek = NotePeek(id: id, anchor: anchor)
+    }
+
+    /// 气泡里点「编辑」
+    func editNote(id: UUID) {
+        notePeek = nil
+        if let annotation = annotations.first(where: { $0.id == id }) { noteEditing = annotation }
+    }
+
+    /// 气泡里点「划线」：像点中划线一样打开选中条（可以换笔、换颜色、删除）
+    func selectAnnotation(id: UUID) {
+        notePeek = nil
+        guard let annotation = annotations.first(where: { $0.id == id }) else { return }
+        select(annotation, chapter: annotation.chapterIndex)
+    }
+
+    /// 改了笔记颜色、划线位置粗细后重画当前页
+    func refreshDecorations() {
+        inkCache.removeAll()
+        decorationToken += 1
+    }
+
+    /// 当前这一页上的划线（目录 › 笔记「本页」用）
+    func annotationIDsOnCurrentPage() -> Set<UUID> {
+        guard isConfigured, chapters.indices.contains(position.chapter) else { return [] }
+        let pages = layout(for: position.chapter).pages
+        guard position.page < pages.count else { return [] }
+        let page = pages[position.page]
+        return Set(resolvedRanges(chapter: position.chapter).filter { NSIntersectionRange($0.1, page).length > 0 }.map { $0.0.id })
     }
 
     func saveNote(_ annotation: Annotation, text: String) {
@@ -827,6 +1042,7 @@ final class ReaderViewModel: ObservableObject {
     }
 
     func delete(_ annotation: Annotation) {
+        NoteAttachments.removeAll(for: annotation.id)
         context?.delete(annotation)
         save()
     }
@@ -850,7 +1066,7 @@ final class ReaderViewModel: ObservableObject {
 
     func copySelection() {
         guard let selection else { return }
-        UIPasteboard.general.string = selection.text
+        UIPasteboard.general.string = Annotation.clean(selection.text)
         self.selection = nil
     }
 
@@ -930,7 +1146,7 @@ final class ReaderViewModel: ObservableObject {
         guard chapters.indices.contains(chapter) else { return }
         speechMark = (chapter, range)
         speechSpot = (chapter, range.location)
-        speechCache = nil
+        inkCache.removeAll()
         if follow, !speechFollowSuspended, showPage(containing: range.location, chapter: chapter) { return }
         decorationToken += 1
     }
@@ -988,39 +1204,55 @@ final class ReaderViewModel: ObservableObject {
         if speechFollowSuspended { speechFollowSuspended = false }
         guard speechMark != nil else { return }
         speechMark = nil
-        speechCache = nil
+        inkCache.removeAll()
         decorationToken += 1
     }
 
     /// 高亮开关或颜色改了
     func speechStyleChanged() {
-        speechCache = nil
+        inkCache.removeAll()
         decorationToken += 1
     }
 
-    private struct SpeechCache {
+    /// 换了字色的整章排版：「字色」划线把那段字换成划线颜色，听书正在读的句子换成朗读字色（压在字色上面）。
+    /// 只改颜色不改字形，分页和原来完全一样；按章缓存，划线或朗读位置变了才重做
+    private struct InkCache {
         let text: NSAttributedString
-        let range: NSRange
-        let color: UIColor
+        let signature: String
         let framesetter: CTFramesetter
     }
 
-    private var speechCache: SpeechCache?
+    private var inkCache: [Int: InkCache] = [:]
 
-    /// 正在读的段落改用高亮色：给这一章做一份改了文字颜色的排版（字形位置与原排版完全相同）
-    private func speechFramesetter(for chapter: Int, layout: ChapterLayout, page: NSRange) -> CTFramesetter? {
-        guard let mark = speechMark, mark.chapter == chapter,
-              mark.range.location < NSMaxRange(page), NSMaxRange(mark.range) > page.location,
-              NSMaxRange(mark.range) <= layout.text.length,
-              let color = speech.textHighlightColor(dark: style.palette.isDark) else { return nil }
-        if let cache = speechCache, cache.text === layout.text, cache.range == mark.range, cache.color == color {
-            return cache.framesetter
+    private func decoratedFramesetter(for chapter: Int, layout: ChapterLayout, page: NSRange) -> CTFramesetter? {
+        var marks: [(range: NSRange, color: UIColor)] = []
+        for (annotation, range) in resolvedRanges(chapter: chapter)
+            where annotation.style == .textColor && range.length > 0 && NSMaxRange(range) <= layout.text.length {
+            marks.append((range, HighlightColors.color(annotation.colorIndex).withAlphaComponent(1)))
+        }
+        if let mark = speechMark, mark.chapter == chapter,
+           mark.range.location < NSMaxRange(page), NSMaxRange(mark.range) > page.location,
+           NSMaxRange(mark.range) <= layout.text.length,
+           let color = speech.textHighlightColor(dark: style.palette.isDark) {
+            marks.append((mark.range, color))
+        }
+        // 这一页上没有换色的字：用原来的排版
+        guard marks.contains(where: { $0.range.location < NSMaxRange(page) && NSMaxRange($0.range) > page.location }) else { return nil }
+        let signature = marks.map { mark -> String in
+            let rgba = RGBAColor(mark.color)
+            return "\(mark.range.location),\(mark.range.length),\(rgba.hexString),\(rgba.alpha)"
+        }.joined(separator: ";")
+        if let cached = inkCache[chapter], cached.text === layout.text, cached.signature == signature {
+            return cached.framesetter
         }
         let copy = NSMutableAttributedString(attributedString: layout.text)
-        copy.addAttribute(.foregroundColor, value: color, range: mark.range)
-        copy.addAttribute(NSAttributedString.Key(kCTForegroundColorAttributeName as String), value: color.cgColor, range: mark.range)
+        for mark in marks {
+            copy.addAttribute(.foregroundColor, value: mark.color, range: mark.range)
+            copy.addAttribute(NSAttributedString.Key(kCTForegroundColorAttributeName as String), value: mark.color.cgColor, range: mark.range)
+        }
         let framesetter = CTFramesetterCreateWithAttributedString(copy as CFAttributedString)
-        speechCache = SpeechCache(text: layout.text, range: mark.range, color: color, framesetter: framesetter)
+        if inkCache.count > 4 { inkCache = inkCache.filter { abs($0.key - chapter) <= 1 } }
+        inkCache[chapter] = InkCache(text: layout.text, signature: signature, framesetter: framesetter)
         return framesetter
     }
 

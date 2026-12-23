@@ -89,10 +89,13 @@ enum ChapterTypesetter {
                                                        env: titleEnv, includeHeader: true))
             if !lines.isEmpty { result.append(ChapterTitleTypesetter.lineBreak()) }
         } else if !cleanTitle.isEmpty, let titleStyle = style.chapterTitle, let titleEnv {
-            // 竖排：只按章名的字体、字号、颜色排一行
-            let simple = NSMutableAttributedString(attributedString: ChapterTitleTypesetter.simple(
-                title: cleanTitle, style: titleStyle, layout: style, env: titleEnv))
-            if !lines.isEmpty { simple.append(NSAttributedString(string: "\n", attributes: simple.attributes(at: max(simple.length - 1, 0), effectiveRange: nil))) }
+            // 竖排：竖着的题签卡片（画不出来时只按章名的字体、字号、颜色排一行）
+            let made = ChapterTitleTypesetter.verticalBlock(title: cleanTitle, style: titleStyle, layout: style, env: titleEnv)
+                ?? ChapterTitleTypesetter.simple(title: cleanTitle, style: titleStyle, layout: style, env: titleEnv)
+            let simple = NSMutableAttributedString(attributedString: made)
+            if !lines.isEmpty, simple.length > 0 {
+                simple.append(NSAttributedString(string: "\n", attributes: simple.attributes(at: max(simple.length - 1, 0), effectiveRange: nil)))
+            }
             result.append(simple)
         } else if !cleanTitle.isEmpty {
             let titleParagraph = NSMutableParagraphStyle()
@@ -245,23 +248,56 @@ final class CoreTextPageView: UIView {
         context.translateBy(x: 0, y: bounds.height)
         context.scaleBy(x: 1, y: -1)
         let frame = makeFrame(framesetter)
+        let below = highlights.filter { $0.style != .strike }
+        let above = highlights.filter { $0.style == .strike }
         if vertical {
-            PageDecorationPainter.drawVerticalHighlights(highlights.filter { $0.style != .strike }, in: frame, context: context)
+            PageDecorationPainter.drawVerticalHighlights(below, in: frame, bounds: bounds, context: context)
             CTFrameDraw(frame, context)
             // 删除线压在字上面
-            PageDecorationPainter.drawVerticalHighlights(highlights.filter { $0.style == .strike }, in: frame, context: context)
+            PageDecorationPainter.drawVerticalHighlights(above, in: frame, bounds: bounds, context: context)
             drawImages(in: frame, context: context)
+            PageDecorationPainter.drawBadges(PageDecorationPainter.noteBadges(highlights, in: frame, bounds: bounds, vertical: true),
+                                             context: context)
             return
         }
         drawImages(in: frame, context: context, anchoredOnly: true)
         PageDecorationPainter.drawBackgrounds(in: frame, pageRange: range, bounds: bounds, context: context)
-        PageDecorationPainter.drawHighlights(highlights.filter { $0.style != .strike }, in: frame, context: context)
+        PageDecorationPainter.drawHighlights(below, in: frame, bounds: bounds, context: context)
         drawTextEffects(in: frame, context: context, beforeText: true)
         CTFrameDraw(frame, context)
         drawTextEffects(in: frame, context: context, beforeText: false)
-        // 删除线压在字上面（荧光笔、直线、波浪线在字下面）
-        PageDecorationPainter.drawHighlights(highlights.filter { $0.style == .strike }, in: frame, context: context)
+        // 删除线压在字上面（荧光笔、直线、波浪线、虚线在字下面）
+        PageDecorationPainter.drawHighlights(above, in: frame, bounds: bounds, context: context)
         drawImages(in: frame, context: context)
+        // 想法标记画在最上面
+        PageDecorationPainter.drawBadges(PageDecorationPainter.noteBadges(highlights, in: frame, bounds: bounds, vertical: false),
+                                         context: context)
+    }
+
+    /// 点在哪条想法的标记上（视图坐标）：返回那条划线的 id（标记周围多留 12pt 好点中）
+    func noteBadge(at point: CGPoint) -> UUID? {
+        guard let framesetter, range.length > 0, highlights.contains(where: \.underline) else { return nil }
+        let frame = makeFrame(framesetter)
+        let flipped = CGPoint(x: point.x, y: bounds.height - point.y)
+        let badges = PageDecorationPainter.noteBadges(highlights, in: frame, bounds: bounds, vertical: vertical)
+        var best: (id: UUID, distance: CGFloat)?
+        for badge in badges {
+            guard let id = badge.id else { continue }
+            let distance = hypot(badge.center.x - flipped.x, badge.center.y - flipped.y)
+            guard distance <= badge.radius + 12 else { continue }
+            if best == nil || distance < best!.distance { best = (id, distance) }
+        }
+        return best?.id
+    }
+
+    /// 某条想法标记在视图坐标里的位置（弹出想法气泡时指向它）
+    func noteBadgeRect(for id: UUID) -> CGRect? {
+        guard let framesetter, range.length > 0 else { return nil }
+        let frame = makeFrame(framesetter)
+        guard let badge = PageDecorationPainter.noteBadges(highlights, in: frame, bounds: bounds, vertical: vertical)
+            .first(where: { $0.id == id }) else { return nil }
+        let r = badge.radius
+        return CGRect(x: badge.center.x - r, y: bounds.height - badge.center.y - r, width: r * 2, height: r * 2)
     }
 
     /// 标题样式的文字阴影（文字下面先带阴影画一遍）和删除线（文字之后画）
@@ -602,8 +638,199 @@ enum PageDecorationPainter {
         }
     }
 
-    /// 竖排高亮：每列里被选中的部分画一块底色，有笔记的在左侧加虚线
-    static func drawVerticalHighlights(_ highlights: [PageHighlight], in frame: CTFrame, context: CGContext) {
+    // MARK: 划线（荧光笔、直线、波浪线、虚线、删除线、字色）与想法标记
+
+    /// 一种字体里汉字字形的上下边（相对基线，向上为正）。线画在字形下面，按字号的比例留空
+    struct InkMetrics {
+        var em: CGFloat
+        var top: CGFloat
+        var bottom: CGFloat
+    }
+
+    private static let inkLock = NSLock()
+    private static var inkCache: [String: InkMetrics] = [:]
+
+    static func ink(of font: UIFont) -> InkMetrics {
+        let size = font.pointSize
+        let key = "\(font.fontName)|\(size)"
+        inkLock.lock()
+        if let cached = inkCache[key] {
+            inkLock.unlock()
+            return cached
+        }
+        inkLock.unlock()
+        let ctFont = font as CTFont
+        // 没有汉字字形的字体（纯西文）：按字体的上下伸部估计（含 g、p 的降部）
+        var metrics = InkMetrics(em: size, top: max(font.capHeight, font.ascender * 0.8), bottom: -abs(font.descender) * 0.8)
+        var characters: [UniChar] = [0x56FD] // 「国」：方块字的字身
+        var glyphs: [CGGlyph] = [0]
+        if CTFontGetGlyphsForCharacters(ctFont, &characters, &glyphs, 1), glyphs[0] != 0 {
+            let box = CTFontGetBoundingRectsForGlyphs(ctFont, .horizontal, &glyphs, nil, 1)
+            if box.height > size * 0.3, box.height < size * 2 {
+                metrics.top = box.maxY
+                metrics.bottom = box.minY
+            }
+        }
+        inkLock.lock()
+        if inkCache.count > 300 { inkCache.removeAll() }
+        inkCache[key] = metrics
+        inkLock.unlock()
+        return metrics
+    }
+
+    /// 一行（或行里某一段）文字的字形上下边：取这段里最大的字号、最高的顶、最低的底。插图、占位不算
+    static func lineInk(_ line: CTLine, range: NSRange?) -> InkMetrics? {
+        guard let runs = CTLineGetGlyphRuns(line) as? [CTRun] else { return nil }
+        var result: InkMetrics?
+        for run in runs {
+            let cf = CTRunGetStringRange(run)
+            if let range, NSIntersectionRange(range, NSRange(location: cf.location, length: cf.length)).length == 0 { continue }
+            let attributes = CTRunGetAttributes(run) as NSDictionary
+            if attributes[kCTRunDelegateAttributeName as String] != nil { continue }
+            guard let font = attributes[NSAttributedString.Key.font.rawValue] as? UIFont, font.pointSize >= 2 else { continue }
+            let metrics = PageDecorationPainter.ink(of: font)
+            if var current = result {
+                current.em = max(current.em, metrics.em)
+                current.top = max(current.top, metrics.top)
+                current.bottom = min(current.bottom, metrics.bottom)
+                result = current
+            } else {
+                result = metrics
+            }
+        }
+        return result
+    }
+
+    /// 线的粗细：随字号变（字号的 6.5%，1～2.6pt），再乘设置里的粗细
+    static func lineWidth(em: CGFloat, weighted: Bool = true) -> CGFloat {
+        min(max(em * 0.065, 1.0), 2.6) * (weighted ? CGFloat(HighlightLineSettings.weight) : 1)
+    }
+
+    /// 波浪线的振幅
+    static func waveAmplitude(em: CGFloat) -> CGFloat { max(em * 0.075, 1.1) }
+
+    /// 横排：线（或想法标记）的 y（CoreText 坐标，y 向上）。
+    /// 在这段字的字形底下面空出「字号 × 间距」，并且不碰到自己的字、不碰到下一行的字（行距再紧也一样），不出页面
+    static func underlineY(line index: Int, lines: [CTLine], origins: [CGPoint], range: NSRange, half: CGFloat,
+                           bounds: CGRect) -> (y: CGFloat, em: CGFloat) {
+        let line = lines[index]
+        let origin = origins[index]
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        _ = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+        let own = lineInk(line, range: range) ?? InkMetrics(em: max(ascent + descent, 6) / 1.3, top: ascent * 0.85, bottom: -descent * 0.6)
+        let em = max(own.em, 6)
+        let glyphBottom = origin.y + own.bottom
+        var y = glyphBottom - CGFloat(HighlightLineSettings.gap) * em - half
+        // 至少离自己的字形底一点点
+        let highest = glyphBottom - half - max(0.8, em * 0.03)
+        // 下一行字形顶上面留一点
+        var lowest = bounds.minY + half + 0.5
+        if index + 1 < lines.count {
+            var nextAscent: CGFloat = 0
+            var nextDescent: CGFloat = 0
+            _ = CTLineGetTypographicBounds(lines[index + 1], &nextAscent, &nextDescent, nil)
+            let next = lineInk(lines[index + 1], range: nil) ?? InkMetrics(em: em, top: nextAscent, bottom: -nextDescent)
+            lowest = max(lowest, origins[index + 1].y + next.top + half + max(1, em * 0.06))
+        }
+        if y < lowest { y = lowest }
+        // 两头都顾不上（行距小到几乎为 0）时：贴着自己的字形底
+        if y > highest { y = highest }
+        return (y, em)
+    }
+
+    /// 竖排：线（或想法标记）的 x。竖排的字转了 90°，字身的「上」在右边：线画在这一列的右侧（列的右边界 = 基线 + ascent，
+    /// 和荧光笔底色的右边一致），再空出「字号 × 间距」的一半；不碰到右边那一列（上一行）的字，不出页面
+    static func sideLineX(line index: Int, lines: [CTLine], origins: [CGPoint], range: NSRange, half: CGFloat,
+                          bounds: CGRect) -> (x: CGFloat, em: CGFloat) {
+        let line = lines[index]
+        let origin = origins[index]
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        _ = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+        let own = lineInk(line, range: range) ?? InkMetrics(em: max(ascent + descent, 6) / 1.3, top: ascent * 0.85, bottom: -descent * 0.6)
+        let em = max(own.em, 6)
+        let columnRight = origin.x + max(ascent, own.top)
+        var x = columnRight + CGFloat(HighlightLineSettings.gap) * em * 0.5 + half
+        // 至少离字形一点点
+        let nearest = origin.x + own.top + half + max(0.8, em * 0.03)
+        var farthest = bounds.maxX - half - 0.5
+        if index > 0 {
+            var prevAscent: CGFloat = 0
+            var prevDescent: CGFloat = 0
+            _ = CTLineGetTypographicBounds(lines[index - 1], &prevAscent, &prevDescent, nil)
+            // 右边那一列的左边界（按排版高度算，不管字形怎么摆都不会碰到字）
+            farthest = min(farthest, origins[index - 1].x - prevDescent - half - max(1, em * 0.06))
+        }
+        if x > farthest { x = farthest }
+        if x < nearest { x = nearest }
+        return (x, em)
+    }
+
+    /// 想法标记（一个带「…」的小圆）的位置：划线结尾那个字的后面，压在线上
+    struct NoteBadge {
+        let id: UUID?
+        let center: CGPoint
+        let radius: CGFloat
+        let color: UIColor
+    }
+
+    static func badgeRadius(em: CGFloat) -> CGFloat { min(max(em * 0.28, 5.5), 9) }
+
+    static func noteBadges(_ highlights: [PageHighlight], in frame: CTFrame, bounds: CGRect, vertical: Bool) -> [NoteBadge] {
+        let noted = highlights.filter(\.underline)
+        guard !noted.isEmpty, let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else { return [] }
+        var origins = [CGPoint](repeating: .zero, count: lines.count)
+        CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
+        var result: [NoteBadge] = []
+        for (index, line) in lines.enumerated() {
+            let cfRange = CTLineGetStringRange(line)
+            let lineRange = NSRange(location: cfRange.location, length: cfRange.length)
+            for highlight in noted {
+                let overlap = NSIntersectionRange(lineRange, highlight.range)
+                guard overlap.length > 0, NSMaxRange(overlap) == NSMaxRange(highlight.range) else { continue }
+                let color = highlight.color.withAlphaComponent(1)
+                if vertical {
+                    guard let rect = VerticalText.rect(of: overlap, line: line, origin: origins[index]) else { continue }
+                    let place = sideLineX(line: index, lines: lines, origins: origins, range: overlap, half: 0, bounds: bounds)
+                    let radius = badgeRadius(em: place.em)
+                    let x = min(max(place.x, bounds.minX + radius), bounds.maxX - radius)
+                    let y = min(max(rect.minY, bounds.minY + radius), bounds.maxY - radius)
+                    result.append(NoteBadge(id: highlight.annotationID, center: CGPoint(x: x, y: y), radius: radius, color: color))
+                } else {
+                    let endX = CTLineGetOffsetForStringIndex(line, NSMaxRange(overlap), nil)
+                    let place = underlineY(line: index, lines: lines, origins: origins, range: overlap, half: 0, bounds: bounds)
+                    let radius = badgeRadius(em: place.em)
+                    let x = min(max(origins[index].x + endX, bounds.minX + radius), bounds.maxX - radius)
+                    let y = min(max(place.y, bounds.minY + radius), bounds.maxY - radius)
+                    result.append(NoteBadge(id: highlight.annotationID, center: CGPoint(x: x, y: y), radius: radius, color: color))
+                }
+            }
+        }
+        return result
+    }
+
+    /// 画想法标记：实心小圆 + 三个白点
+    static func drawBadges(_ badges: [NoteBadge], context: CGContext) {
+        guard !badges.isEmpty else { return }
+        context.saveGState()
+        for badge in badges {
+            let r = badge.radius
+            let c = badge.center
+            context.setFillColor(badge.color.cgColor)
+            context.fillEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2))
+            context.setFillColor(UIColor.white.withAlphaComponent(0.95).cgColor)
+            let dot = max(r * 0.17, 0.9)
+            for step in -1...1 {
+                let x = c.x + CGFloat(step) * r * 0.5
+                context.fillEllipse(in: CGRect(x: x - dot, y: c.y - dot, width: dot * 2, height: dot * 2))
+            }
+        }
+        context.restoreGState()
+    }
+
+    /// 竖排高亮：每列里被选中的部分画一块底色，或在字的右侧画线、正中画删除线
+    static func drawVerticalHighlights(_ highlights: [PageHighlight], in frame: CTFrame, bounds: CGRect, context: CGContext) {
         guard !highlights.isEmpty, let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else { return }
         var origins = [CGPoint](repeating: .zero, count: lines.count)
         CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
@@ -616,59 +843,68 @@ enum PageDecorationPainter {
                 let overlap = NSIntersectionRange(lineRange, highlight.range)
                 guard overlap.length > 0,
                       let rect = VerticalText.rect(of: overlap, line: line, origin: origins[index]) else { continue }
-                let isEnd = NSMaxRange(overlap) == NSMaxRange(highlight.range)
                 switch highlight.style {
                 case .marker:
                     context.setFillColor(highlight.color.cgColor)
                     context.addPath(UIBezierPath(roundedRect: rect, cornerRadius: 2).cgPath)
                     context.fillPath()
-                    if highlight.underline {
-                        context.setStrokeColor(highlight.color.withAlphaComponent(1).cgColor)
-                        context.setLineWidth(1.2)
-                        context.setLineDash(phase: 0, lengths: [3, 2])
-                        context.move(to: CGPoint(x: rect.minX, y: rect.minY))
-                        context.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-                        context.strokePath()
-                        context.setLineDash(phase: 0, lengths: [])
-                    }
-                case .underline, .wavy, .strike:
-                    // 竖排：线画在字的右侧（直线、波浪线）或正中（删除线），沿列从上到下
-                    let x = highlight.style == .strike ? rect.midX : rect.maxX + 1
+                case .textColor:
+                    // 字色由排版文字本身换色，这里不画
+                    break
+                case .underline, .wavy, .dashed:
+                    let em = lineInk(line, range: overlap)?.em ?? rect.width / 1.3
+                    let width = lineWidth(em: em)
+                    let amplitude = highlight.style == .wavy ? waveAmplitude(em: em) : 0
+                    let place = sideLineX(line: index, lines: lines, origins: origins, range: overlap, half: width / 2 + amplitude,
+                                          bounds: bounds)
+                    strokeLine(from: CGPoint(x: place.x, y: rect.maxY), to: CGPoint(x: place.x, y: rect.minY),
+                               style: highlight.style, em: place.em, color: highlight.color, context: context, width: width)
+                case .strike:
+                    let glyphInk = lineInk(line, range: overlap)
+                    let em = glyphInk?.em ?? rect.width / 1.3
+                    let x = glyphInk.map { origins[index].x + ($0.top + $0.bottom) / 2 } ?? rect.midX
                     strokeLine(from: CGPoint(x: x, y: rect.maxY), to: CGPoint(x: x, y: rect.minY),
-                               wavy: highlight.style == .wavy, color: highlight.color, context: context)
-                    if highlight.underline, isEnd {
-                        noteDot(at: CGPoint(x: rect.maxX + 1, y: rect.minY - 3), color: highlight.color, context: context)
-                    }
+                               style: .strike, em: em, color: highlight.color, context: context, width: lineWidth(em: em, weighted: false))
                 }
             }
         }
     }
 
-    /// 直线 / 波浪线：笔画两端圆头，粗细随字号略变；波浪线按 6pt 一个周期画正弦
-    static func strokeLine(from start: CGPoint, to end: CGPoint, wavy: Bool, color: UIColor, context: CGContext, width: CGFloat = 1.4) {
+    /// 直线 / 波浪线 / 虚线 / 删除线：直线两端圆头；波浪线按字号定振幅和周期；虚线按字号定线段长短
+    static func strokeLine(from start: CGPoint, to end: CGPoint, style: HighlightStyle, em: CGFloat, color: UIColor,
+                           context: CGContext, width: CGFloat) {
         let dx = end.x - start.x, dy = end.y - start.y
         let length = hypot(dx, dy)
         guard length > 0.5 else { return }
         context.saveGState()
         context.setStrokeColor(color.cgColor)
         context.setLineWidth(width)
-        context.setLineCap(.round)
         context.setLineJoin(.round)
-        context.setLineDash(phase: 0, lengths: [])
         let path = CGMutablePath()
-        if wavy {
+        switch style {
+        case .wavy:
+            context.setLineCap(.round)
+            context.setLineDash(phase: 0, lengths: [])
             // 单位方向和法线
             let ux = dx / length, uy = dy / length
             let nx = -uy, ny = ux
-            let amplitude: CGFloat = 1.6, period: CGFloat = 6
-            let steps = max(Int(length / 1.5), 2)
+            let amplitude = waveAmplitude(em: em)
+            let period = max(em * 0.4, 5)
+            let steps = max(Int(length / 1.2), 2)
             for step in 0...steps {
                 let t = length * CGFloat(step) / CGFloat(steps)
                 let offset = amplitude * sin(t / period * 2 * .pi)
                 let point = CGPoint(x: start.x + ux * t + nx * offset, y: start.y + uy * t + ny * offset)
                 if step == 0 { path.move(to: point) } else { path.addLine(to: point) }
             }
-        } else {
+        case .dashed:
+            context.setLineCap(.butt)
+            context.setLineDash(phase: 0, lengths: [max(em * 0.3, 3), max(em * 0.16, 2)])
+            path.move(to: start)
+            path.addLine(to: end)
+        default:
+            context.setLineCap(.round)
+            context.setLineDash(phase: 0, lengths: [])
             path.move(to: start)
             path.addLine(to: end)
         }
@@ -677,16 +913,8 @@ enum PageDecorationPainter {
         context.restoreGState()
     }
 
-    /// 有想法的直线 / 波浪线 / 删除线：在末尾画一个小圆点
-    static func noteDot(at center: CGPoint, color: UIColor, context: CGContext) {
-        context.saveGState()
-        context.setFillColor(color.withAlphaComponent(1).cgColor)
-        context.fillEllipse(in: CGRect(x: center.x - 2.2, y: center.y - 2.2, width: 4.4, height: 4.4))
-        context.restoreGState()
-    }
-
-    /// 高亮：每行里被选中的部分画一块底色，有笔记的再加虚线下划线
-    static func drawHighlights(_ highlights: [PageHighlight], in frame: CTFrame, context: CGContext) {
+    /// 横排高亮：荧光笔画底色；直线 / 波浪线 / 虚线画在字形下面（不压字、不碰下一行）；删除线压在字身正中
+    static func drawHighlights(_ highlights: [PageHighlight], in frame: CTFrame, bounds: CGRect, context: CGContext) {
         guard !highlights.isEmpty, let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else { return }
         var origins = [CGPoint](repeating: .zero, count: lines.count)
         CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
@@ -706,37 +934,29 @@ enum PageDecorationPainter {
                 let endX = CTLineGetOffsetForStringIndex(line, NSMaxRange(overlap), nil)
                 guard endX > startX else { continue }
                 let rect = CGRect(x: origin.x + startX, y: origin.y - descent - 1, width: endX - startX, height: ascent + descent + 2)
-                let isEnd = NSMaxRange(overlap) == NSMaxRange(highlight.range)
                 switch highlight.style {
                 case .marker:
                     context.setFillColor(highlight.color.cgColor)
                     context.addPath(UIBezierPath(roundedRect: rect, cornerRadius: 2).cgPath)
                     context.fillPath()
-                    if highlight.underline {
-                        context.setStrokeColor(highlight.color.withAlphaComponent(1).cgColor)
-                        context.setLineWidth(1.2)
-                        context.setLineDash(phase: 0, lengths: [3, 2])
-                        context.move(to: CGPoint(x: rect.minX, y: rect.minY))
-                        context.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
-                        context.strokePath()
-                        context.setLineDash(phase: 0, lengths: [])
-                    }
-                case .underline, .wavy:
-                    // 线在基线下面一点（CoreText 坐标 y 向上），不压到下一行
-                    let y = origin.y - min(max(descent * 0.55, 1.5), 4)
-                    strokeLine(from: CGPoint(x: rect.minX, y: y), to: CGPoint(x: rect.maxX, y: y),
-                               wavy: highlight.style == .wavy, color: highlight.color, context: context)
-                    if highlight.underline, isEnd {
-                        noteDot(at: CGPoint(x: rect.maxX + 1, y: origin.y + ascent - 1), color: highlight.color, context: context)
-                    }
+                case .textColor:
+                    // 字色由排版文字本身换色，这里不画
+                    break
+                case .underline, .wavy, .dashed:
+                    let em = lineInk(line, range: overlap)?.em ?? (ascent + descent) / 1.3
+                    let width = lineWidth(em: em)
+                    let amplitude = highlight.style == .wavy ? waveAmplitude(em: em) : 0
+                    let place = underlineY(line: index, lines: lines, origins: origins, range: overlap, half: width / 2 + amplitude,
+                                           bounds: bounds)
+                    strokeLine(from: CGPoint(x: rect.minX, y: place.y), to: CGPoint(x: rect.maxX, y: place.y),
+                               style: highlight.style, em: place.em, color: highlight.color, context: context, width: width)
                 case .strike:
-                    // 中文字身的正中（汉字在 ascent 和 descent 之间居中）
-                    let y = origin.y + (ascent - descent) / 2
+                    // 方块字字身的正中
+                    let glyphInk = lineInk(line, range: overlap)
+                    let em = glyphInk?.em ?? (ascent + descent) / 1.3
+                    let y = glyphInk.map { origin.y + ($0.top + $0.bottom) / 2 } ?? origin.y + (ascent - descent) / 2
                     strokeLine(from: CGPoint(x: rect.minX, y: y), to: CGPoint(x: rect.maxX, y: y),
-                               wavy: false, color: highlight.color, context: context, width: 1.3)
-                    if highlight.underline, isEnd {
-                        noteDot(at: CGPoint(x: rect.maxX + 1, y: origin.y + ascent - 1), color: highlight.color, context: context)
-                    }
+                               style: .strike, em: em, color: highlight.color, context: context, width: lineWidth(em: em, weighted: false))
                 }
             }
         }

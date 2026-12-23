@@ -311,6 +311,7 @@ enum BackupManager {
             }
         }
         ReplaceRuleStore.shared.reload()
+        HighlightColors.invalidate()
         ShelfStore.shared.reload()
         ReadingStatsStore.shared.reload()
         FontStore.registerAll()

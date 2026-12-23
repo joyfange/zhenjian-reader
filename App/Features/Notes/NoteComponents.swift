@@ -1,5 +1,7 @@
 import SwiftUI
 import UIKit
+import PhotosUI
+import UniformTypeIdentifiers
 
 // MARK: - 划线样式、颜色的小控件（阅读页选中条、笔记编辑页、笔记列表共用）
 
@@ -16,12 +18,19 @@ struct HighlightStyleGlyph: View {
             if style == .marker {
                 context.fill(Path(roundedRect: glyphRect.insetBy(dx: -1, dy: 1), cornerRadius: 3), with: .color(tint.opacity(0.45)))
             }
-            context.draw(Text("文").font(.system(size: size * 0.62, weight: .medium)).foregroundColor(.primary),
+            context.draw(Text("文").font(.system(size: size * 0.62, weight: style == .textColor ? .bold : .medium))
+                            .foregroundColor(style == .textColor ? tint : .primary),
                          at: CGPoint(x: canvas.width / 2, y: canvas.height * 0.47))
             var path = Path()
+            var dash: [CGFloat] = []
             switch style {
-            case .marker:
+            case .marker, .textColor:
                 return
+            case .dashed:
+                let y = canvas.height * 0.88
+                path.move(to: CGPoint(x: glyphRect.minX, y: y))
+                path.addLine(to: CGPoint(x: glyphRect.maxX, y: y))
+                dash = [size * 0.16, size * 0.1]
             case .underline:
                 let y = canvas.height * 0.86
                 path.move(to: CGPoint(x: glyphRect.minX, y: y))
@@ -40,7 +49,8 @@ struct HighlightStyleGlyph: View {
                 path.move(to: CGPoint(x: glyphRect.minX, y: y))
                 path.addLine(to: CGPoint(x: glyphRect.maxX, y: y))
             }
-            context.stroke(path, with: .color(tint), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+            context.stroke(path, with: .color(tint), style: StrokeStyle(lineWidth: 1.6, lineCap: dash.isEmpty ? .round : .butt,
+                                                                         lineJoin: .round, dash: dash))
         }
         .frame(width: size, height: size)
         .accessibilityLabel(style.name)
@@ -53,8 +63,10 @@ struct HighlightStylePicker: View {
     var color: UIColor = HighlightColors.color(0)
     let onPick: (HighlightStyle) -> Void
 
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
+
     var body: some View {
-        HStack(spacing: 6) {
+        LazyVGrid(columns: columns, spacing: 6) {
             ForEach(HighlightStyle.allCases) { style in
                 let isOn = selected == style
                 Button {
@@ -80,15 +92,16 @@ struct HighlightStylePicker: View {
     }
 }
 
-/// 颜色选择：一排色点，选中的带勾
+/// 颜色选择：一排色点（7 种 + 跟随阅读主题的主题色），选中的带勾；onEdit 给了就在最后放一个「改颜色」按钮
 struct HighlightColorPicker: View {
     let selected: Int?
     var dotSize: CGFloat = 26
     let onPick: (Int) -> Void
+    var onEdit: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 0) {
-            ForEach(HighlightColors.all.indices, id: \.self) { index in
+            ForEach(0..<HighlightColors.count, id: \.self) { index in
                 Button {
                     onPick(index)
                 } label: {
@@ -98,6 +111,8 @@ struct HighlightColorPicker: View {
                         .overlay {
                             if selected == index {
                                 Image(systemName: "checkmark").font(.system(size: dotSize * 0.45, weight: .bold)).foregroundStyle(.white)
+                            } else if index == HighlightColors.themeIndex {
+                                Image(systemName: "sparkles").font(.system(size: dotSize * 0.42, weight: .semibold)).foregroundStyle(.white.opacity(0.9))
                             }
                         }
                         .frame(maxWidth: .infinity, minHeight: 34)
@@ -106,6 +121,18 @@ struct HighlightColorPicker: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(HighlightColors.name(index) + "色")
                 .accessibilityAddTraits(selected == index ? .isSelected : [])
+            }
+            if let onEdit {
+                Button(action: onEdit) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: dotSize * 0.46, weight: .medium))
+                        .frame(width: dotSize, height: dotSize)
+                        .background(Color.primary.opacity(0.07), in: Circle())
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("笔记颜色与划线设置")
             }
         }
     }
@@ -136,9 +163,12 @@ struct NoteItemRow: View {
                     .frame(width: 4)
             }
             VStack(alignment: .leading, spacing: 5) {
-                Text(annotation.text.isEmpty ? annotation.chapterTitle : annotation.text)
+                Text(annotation.text.isEmpty ? annotation.chapterTitle : annotation.displayText)
                     .font(.themed(.subheadline))
                     .lineLimit(lineLimit)
+                if !annotation.isBookmark {
+                    NoteImageStrip(id: annotation.id, side: 40)
+                }
                 if annotation.hasNote {
                     HStack(alignment: .top, spacing: 5) {
                         Image(systemName: "text.bubble").font(.caption2).foregroundStyle(.tint).padding(.top, 2)
@@ -175,6 +205,10 @@ struct NoteEditor: View {
     @State private var text = ""
     @State private var color = 0
     @State private var style = HighlightStyle.marker
+    @State private var images: [URL] = []
+    @State private var pickerItems: [PhotosPickerItem] = []
+    @State private var importingFile = false
+    @State private var viewing: NoteImageViewing?
     @FocusState private var focused: Bool
     @Environment(\.dismiss) private var dismiss
 
@@ -182,7 +216,7 @@ struct NoteEditor: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text(annotation.text.isEmpty ? annotation.chapterTitle : annotation.text)
+                    Text(annotation.text.isEmpty ? annotation.chapterTitle : annotation.displayText)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(6)
@@ -212,6 +246,7 @@ struct NoteEditor: View {
                     }
                     .padding(8)
                     .glassPanel(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    if !annotation.isBookmark { imageSection }
                     let unused = knownTags.filter { !NoteTags.parse(text).contains($0) }
                     if !unused.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -238,6 +273,29 @@ struct NoteEditor: View {
                 }
                 .padding(16)
             }
+            .onChange(of: pickerItems) { _, items in
+                guard !items.isEmpty else { return }
+                let id = annotation.id
+                Task {
+                    for item in items {
+                        if let data = try? await item.loadTransferable(type: Data.self) { NoteAttachments.add(data, to: id) }
+                    }
+                    images = NoteAttachments.images(for: id)
+                    pickerItems = []
+                }
+            }
+            .fileImporter(isPresented: $importingFile, allowedContentTypes: [.image], allowsMultipleSelection: true) { result in
+                guard case .success(let urls) = result else { return }
+                for url in urls {
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    if let data = try? Data(contentsOf: url) { NoteAttachments.add(data, to: annotation.id) }
+                    if scoped { url.stopAccessingSecurityScopedResource() }
+                }
+                images = NoteAttachments.images(for: annotation.id)
+            }
+            .sheet(item: $viewing) { item in
+                NoteImageViewer(url: item.url)
+            }
             .navigationTitle(annotation.isBookmark ? "书签备注" : "想法")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -254,9 +312,148 @@ struct NoteEditor: View {
             }
             .onAppear {
                 text = annotation.note
-                color = min(max(annotation.colorIndex, 0), HighlightColors.all.count - 1)
+                color = min(max(annotation.colorIndex, 0), HighlightColors.count - 1)
+                images = NoteAttachments.images(for: annotation.id)
                 style = annotation.style
                 if annotation.note.isEmpty { focused = true }
+            }
+        }
+    }
+}
+
+extension NoteEditor {
+    /// 想法里的图片：缩略图一排（点开看大图、右上角删掉），加图：相册 / 文件
+    @ViewBuilder var imageSection: some View {
+        let remaining = max(NoteAttachments.limit - images.count, 0)
+        VStack(alignment: .leading, spacing: 8) {
+            if !images.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(images, id: \.self) { url in
+                            Button {
+                                viewing = NoteImageViewing(url: url)
+                            } label: {
+                                NoteThumbnail(url: url, side: 64)
+                            }
+                            .buttonStyle(.plain)
+                            .overlay(alignment: .topTrailing) {
+                                Button {
+                                    NoteAttachments.remove(url)
+                                    images = NoteAttachments.images(for: annotation.id)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 17))
+                                        .symbolRenderingMode(.palette)
+                                        .foregroundStyle(.white, .black.opacity(0.55))
+                                }
+                                .buttonStyle(.plain)
+                                .offset(x: 5, y: -5)
+                                .accessibilityLabel("删除这张图")
+                            }
+                        }
+                    }
+                    .padding(.top, 6)
+                    .padding(.trailing, 6)
+                }
+            }
+            HStack(spacing: 10) {
+                PhotosPicker(selection: $pickerItems, maxSelectionCount: max(remaining, 1), matching: .images) {
+                    Label("相册", systemImage: "photo.on.rectangle")
+                        .font(.footnote)
+                }
+                .disabled(remaining == 0)
+                Button {
+                    importingFile = true
+                } label: {
+                    Label("图片文件", systemImage: "doc.richtext")
+                        .font(.footnote)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.tint)
+                .disabled(remaining == 0)
+                Spacer()
+                Text(images.isEmpty ? "可附 \(NoteAttachments.limit) 张图" : "\(images.count)/\(NoteAttachments.limit)")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(12)
+        .glassPanel(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+}
+
+struct NoteImageViewing: Identifiable {
+    let url: URL
+    var id: String { url.path }
+}
+
+/// 想法图片的缩略图（圆角方块，按文件缓存）
+struct NoteThumbnail: View {
+    let url: URL
+    var side: CGFloat = 56
+
+    var body: some View {
+        Group {
+            if let image = NoteAttachments.thumbnail(url, side: side) {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                Color.primary.opacity(0.08).overlay(Image(systemName: "photo").foregroundStyle(.secondary))
+            }
+        }
+        .frame(width: side, height: side)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+}
+
+/// 列表、气泡里的一排小图（没有图时什么都不画）
+struct NoteImageStrip: View {
+    let id: UUID
+    var side: CGFloat = 40
+    @State private var viewing: NoteImageViewing?
+
+    var body: some View {
+        let urls = NoteAttachments.images(for: id)
+        if !urls.isEmpty {
+            HStack(spacing: 6) {
+                ForEach(urls.prefix(4), id: \.self) { url in
+                    NoteThumbnail(url: url, side: side)
+                        .onTapGesture { viewing = NoteImageViewing(url: url) }
+                }
+                if urls.count > 4 {
+                    Text("+\(urls.count - 4)").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .sheet(item: $viewing) { item in NoteImageViewer(url: item.url) }
+        }
+    }
+}
+
+/// 看想法里的一张图（可分享、存到相册）
+struct NoteImageViewer: View {
+    let url: URL
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let image = UIImage(contentsOfFile: url.path) {
+                    ScrollView([.horizontal, .vertical]) {
+                        Image(uiImage: image).resizable().scaledToFit()
+                            .frame(maxWidth: .infinity)
+                    }
+                } else {
+                    Text("图片已不在").foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("想法图片")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("完成") { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }
+                }
             }
         }
     }
@@ -301,7 +498,7 @@ enum NotesExporter {
                     case .plain: lines += ["", "◆ \(item.chapterTitle)", ""]
                     }
                 }
-                let text = item.text.replacingOccurrences(of: "\n", with: " ")
+                let text = item.displayText.replacingOccurrences(of: "\n", with: " ")
                 switch format {
                 case .markdown:
                     lines.append(item.isBookmark ? "- 🔖 \(text)" : "> \(text)")
@@ -309,10 +506,17 @@ enum NotesExporter {
                         lines.append("")
                         lines.append(item.note)
                     }
+                    let images = NoteAttachments.count(for: item.id)
+                    if images > 0 {
+                        lines.append("")
+                        lines.append("*附图 \(images) 张*")
+                    }
                     lines.append("")
                 case .plain:
                     lines.append(item.isBookmark ? "🔖 \(text)" : "◼︎ \(text)")
                     if item.hasNote { lines.append("    想法：\(item.note.replacingOccurrences(of: "\n", with: "\n    "))") }
+                    let images = NoteAttachments.count(for: item.id)
+                    if images > 0 { lines.append("    （附图 \(images) 张）") }
                     lines.append("")
                 }
             }

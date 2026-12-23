@@ -45,6 +45,8 @@ struct ReaderSettingsSheet: View {
     var sampleBody: String? = nil
     /// 当前书的章节名（标题样式预览里可以换成本书任意一章）
     var bookChapters: [String] = []
+    /// 标题样式预览用真实章节排版（EPUB 书自带 CSS、TXT 原文都和阅读页一样）
+    var chapterSource: TitleChapterSource? = nil
 
     var body: some View {
         Group {
@@ -58,7 +60,7 @@ struct ReaderSettingsSheet: View {
             } else if focus == .highlight {
                 NavigationStack { ReaderHighlightSettingsPage(settings: settings, systemDark: systemDark) }
             } else if focus == .titleStyle {
-                NavigationStack { ChapterTitleHomePage(settings: settings, systemDark: systemDark, sampleTitle: sampleTitle, sampleBody: sampleBody, bookID: bookID, isRichBook: isEPUB, bookChapters: bookChapters) }
+                NavigationStack { ChapterTitleHomePage(settings: settings, systemDark: systemDark, sampleTitle: sampleTitle, sampleBody: sampleBody, bookID: bookID, isRichBook: isEPUB, bookChapters: bookChapters, chapterSource: chapterSource) }
             } else {
                 NavigationStack { content }
             }
@@ -269,7 +271,7 @@ struct ReaderSettingsSheet: View {
     private var titleCard: some View {
         SettingsCard(title: "章节标题") {
             NavigationLink {
-                ChapterTitleHomePage(settings: settings, systemDark: systemDark, sampleTitle: sampleTitle, sampleBody: sampleBody, bookID: bookID, isRichBook: isEPUB, bookChapters: bookChapters)
+                ChapterTitleHomePage(settings: settings, systemDark: systemDark, sampleTitle: sampleTitle, sampleBody: sampleBody, bookID: bookID, isRichBook: isEPUB, bookChapters: bookChapters, chapterSource: chapterSource)
             } label: {
                 navLine("标题样式", detail: titleLibrary.summary(bookID: bookID))
             }
