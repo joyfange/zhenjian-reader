@@ -17,6 +17,10 @@ struct ReaderView: View {
     @State private var originalBrightness: CGFloat?
     /// 合书时提前把状态栏淡入：书合上露出书架时状态栏已经在，不会晚半秒才「跳」出来
     @State private var closingStatusBar = false
+    /// 休息提醒：这一段连续阅读从什么时候开始、上次翻页是什么时候
+    @State private var restAnchor = Date()
+    @State private var lastTurnAt = Date()
+    @ObservedObject private var reminders = ReadingReminderStore.shared
     private let onClose: () -> Void
 
     init(book: Book, settings: ReaderSettings, onClose: @escaping () -> Void) {
@@ -84,6 +88,7 @@ struct ReaderView: View {
                     VStack {
                         Spacer()
                         ReadAloudPanel(vm: vm, speech: vm.speech) { vm.showReadAloud = false }
+                            .readerOverlayFrame(vm, ReaderViewModel.OverlayKey.readAloud)
                     }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .environment(\.colorScheme, palette.isDark ? .dark : .light)
@@ -102,6 +107,22 @@ struct ReaderView: View {
                         if vm.bookmarkToast?.id == toast.id { vm.bookmarkToast = nil }
                     }
                 }
+                if let toast = vm.toast {
+                    VStack {
+                        ReaderToastView(toast: toast)
+                            .padding(.top, 8)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                        Spacer()
+                    }
+                    .environment(\.colorScheme, palette.isDark ? .dark : .light)
+                    .allowsHitTesting(false)
+                    .task(id: toast.id) {
+                        try? await Task.sleep(nanoseconds: UInt64(toast.seconds * 1_000_000_000))
+                        if vm.toast?.id == toast.id { vm.toast = nil }
+                    }
+                }
+                JumpBackPill(vm: vm, speech: vm.speech)
+                    .environment(\.colorScheme, palette.isDark ? .dark : .light)
                 if vm.selection != nil {
                     VStack {
                         Spacer()
@@ -119,6 +140,7 @@ struct ReaderView: View {
             .animation(.easeOut(duration: 0.2), value: vm.selection)
             .animation(.easeOut(duration: 0.16), value: vm.notePeek)
             .animation(.spring(response: 0.32, dampingFraction: 0.86), value: vm.bookmarkToast?.id)
+            .animation(.spring(response: 0.32, dampingFraction: 0.86), value: vm.toast?.id)
             .animation(.easeOut(duration: 0.22), value: vm.showMenu)
             .animation(.spring(response: 0.34, dampingFraction: 0.88), value: vm.showReadAloud)
             .onAppear { vm.configure(geometry: geometry, style: style) }
@@ -144,6 +166,9 @@ struct ReaderView: View {
             vm.speech.setReaderVisible(true)
             ReadingStatsStore.shared.resetListeningMark()
             ReadingStatsStore.shared.beginReading(vm.book.id)
+            vm.dismissJumpOrigin()
+            restAnchor = Date()
+            lastTurnAt = Date()
             // 开书动画还在播时先不调亮度（否则书架会跟着变暗）；动画结束再慢慢调
             if !BookOpener.isAnimating { applyScreenSettings(duration: 0.3) }
             OrientationLock.apply(ReaderOrientation.current.mask)
@@ -154,18 +179,44 @@ struct ReaderView: View {
             vm.speech.setReaderVisible(false)
             vm.stopAutoPage()
             ReadingStatsStore.shared.endReading()
+            ReadingReminderStore.shared.noteLastBook(vm.book.title)
+            ReadingReminderStore.shared.reschedule()
             restoreScreenSettings()
             OrientationLock.apply(.portrait)
             // 退出阅读页时立刻存下阅读进度（不等 SwiftData 自动保存）
             try? modelContext.save()
         }
         .onChange(of: orientationRaw) { _, _ in OrientationLock.apply(ReaderOrientation.current.mask) }
+        .onChange(of: vm.position) { _, _ in
+            // 停在一页超过 10 分钟（走开了）再翻页：重新计连续阅读时间
+            if Date().timeIntervalSince(lastTurnAt) > 600 { restAnchor = Date() }
+            lastTurnAt = Date()
+        }
+        .task(id: reminders.restOn) {
+            guard reminders.restOn else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                guard !Task.isCancelled, UIApplication.shared.applicationState == .active else { continue }
+                let now = Date()
+                if now.timeIntervalSince(lastTurnAt) > 600 {
+                    restAnchor = now
+                    continue
+                }
+                let minutes = reminders.restMinutes
+                if now.timeIntervalSince(restAnchor) >= Double(minutes * 60) {
+                    restAnchor = now
+                    vm.showToast("已经连续读了 \(minutes) 分钟，看看远处、休息一下眼睛吧", icon: "eye", seconds: 5)
+                }
+            }
+        }
         .onChange(of: vm.isConfigured) { _, configured in
             if configured { consumeJump() }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 ReadingStatsStore.shared.beginReading(vm.book.id)
+                restAnchor = Date()
+                lastTurnAt = Date()
             } else {
                 ReadingStatsStore.shared.endReading()
                 // 切到后台：立刻存下阅读进度，之后被系统结束或划掉也不会回到旧位置
@@ -617,11 +668,11 @@ struct ReaderMenu: View {
                 }
                 bookAction("本章开头", icon: "arrow.up.to.line") {
                     showsBookCard = false
-                    vm.jump(toChapter: vm.position.chapter)
+                    vm.jump(toChapter: vm.position.chapter, remember: true)
                 }
                 bookAction("回到书首", icon: "book.closed") {
                     showsBookCard = false
-                    vm.jump(toChapter: 0)
+                    vm.jump(toChapter: 0, remember: true)
                 }
                 bookAction("复制章节名", icon: "text.quote") {
                     UIPasteboard.general.string = vm.currentChapterTitle
@@ -1181,7 +1232,7 @@ struct TOCView: View {
         ScrollViewReader { proxy in
             List(vm.chapters.indices, id: \.self) { index in
                 Button {
-                    vm.jump(toChapter: index)
+                    vm.jump(toChapter: index, remember: true)
                     dismiss()
                 } label: {
                     HStack {
@@ -1257,7 +1308,7 @@ struct TOCView: View {
                     }
                 } header: {
                     Button {
-                        vm.jump(toChapter: group.chapter)
+                        vm.jump(toChapter: group.chapter, remember: true)
                         dismiss()
                     } label: {
                         HStack(spacing: 6) {
@@ -1524,6 +1575,10 @@ struct SelectionBar: View {
             }
             .padding(16)
             .glassPanel(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+            // 选中条自己吃掉点按：点按钮之间的空白不会落到正文上把选区收掉
+            .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .onTapGesture {}
+            .readerOverlayFrame(vm, ReaderViewModel.OverlayKey.selection)
             .padding(.horizontal, 12)
             .padding(.bottom, 10)
             .sheet(item: $lookup) { item in
@@ -1563,6 +1618,9 @@ struct SelectionBar: View {
 
 // MARK: - 想法气泡（点划线末尾的想法标记弹出）
 
+/// 点划线末尾的「…」标记弹出的想法气泡。
+/// 气泡是一张实底卡片（日间、夜间都用阅读背景调出来的不透明底色，正文不会透上来），
+/// 卡片本身吃掉点按：点卡片空白处不翻页、不收起；点卡片外收起。按钮都有 44pt 宽的点按区。
 struct NotePeekBubble: View {
     @ObservedObject var vm: ReaderViewModel
     let peek: ReaderViewModel.NotePeek
@@ -1578,32 +1636,60 @@ struct NotePeekBubble: View {
         Date().timeIntervalSince(date) < 60 ? "刚刚" : Self.relative.localizedString(for: date, relativeTo: Date())
     }
 
+    /// 卡片高度（量出来后用来决定放在标记上面还是下面）
+    @State private var cardHeight: CGFloat = 150
+    /// 量到真实高度之前先不显示，免得第一帧放错位置再跳一下
+    @State private var measured = false
+
     var body: some View {
         GeometryReader { proxy in
             let origin = proxy.frame(in: .global).origin
             let anchor = peek.anchor.offsetBy(dx: -origin.x, dy: -origin.y)
-            let width = min(proxy.size.width - 32, 340)
-            // 标记在屏幕下半部分时气泡放在上面，否则放在下面
-            let above = anchor.midY > proxy.size.height * 0.55
-            let x = min(max(anchor.midX - width / 2, 16), proxy.size.width - width - 16)
+            let width = max(min(proxy.size.width - 32, 340), 120)
+            let height = proxy.size.height
+            // 这里忽略了安全区（insets 为 0），按刘海 / 灵动岛和底部横条留出余量
+            let safeTop: CGFloat = 54
+            let safeBottom: CGFloat = 30
+            // 标记在屏幕下半部分、或下面放不下时放在标记上面
+            let roomBelow = height - safeBottom - (anchor.maxY + 10)
+            let above = anchor.midY > height * 0.55 || roomBelow < cardHeight
+            let rawY = above ? anchor.minY - 10 - cardHeight : anchor.maxY + 10
+            let y = min(max(rawY, safeTop), max(height - safeBottom - cardHeight, safeTop))
+            let x = min(max(anchor.midX - width / 2, 16), max(proxy.size.width - width - 16, 16))
             ZStack(alignment: .topLeading) {
-                Color.black.opacity(0.001)
+                // 点卡片外：收起
+                Color.clear
+                    .contentShape(Rectangle())
                     .onTapGesture { vm.notePeek = nil }
                 if let annotation = vm.annotations.first(where: { $0.id == peek.id }) {
                     card(annotation)
                         .frame(width: width)
                         .fixedSize(horizontal: false, vertical: true)
-                        .alignmentGuide(.top) { dimension in above ? -(anchor.minY - 10 - dimension.height) : -(anchor.maxY + 10) }
-                        .alignmentGuide(.leading) { _ in -x }
+                        .background {
+                            GeometryReader { cardProxy in
+                                Color.clear
+                                    .onAppear {
+                                        cardHeight = cardProxy.size.height
+                                        measured = true
+                                    }
+                                    .onChange(of: cardProxy.size.height) { _, newValue in cardHeight = newValue }
+                            }
+                        }
+                        .opacity(measured ? 1 : 0)
+                        .readerOverlayFrame(vm, ReaderViewModel.OverlayKey.notePeek)
+                        // 普通布局偏移（不用 offset / 对齐线），点按区域和画出来的位置完全一致
+                        .padding(.leading, x)
+                        .padding(.top, y)
                 }
             }
-            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+            .frame(width: proxy.size.width, height: height, alignment: .topLeading)
         }
         .ignoresSafeArea()
     }
 
     private func card(_ annotation: Annotation) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 RoundedRectangle(cornerRadius: 2)
                     .fill(Color(uiColor: HighlightColors.color(annotation.colorIndex)))
@@ -1616,37 +1702,90 @@ struct NotePeekBubble: View {
             ScrollView {
                 Text(annotation.note)
                     .font(.themed(.subheadline))
+                    .foregroundStyle(.primary)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
             }
             .frame(maxHeight: 180)
             .fixedSize(horizontal: false, vertical: true)
             NoteImageStrip(id: annotation.id, side: 48)
-            HStack(spacing: 14) {
+            HStack(spacing: 10) {
                 Text(timeText(annotation.updatedAt ?? annotation.createdAt))
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                 ForEach(annotation.tags.prefix(3), id: \.self) { tag in
-                    Text("#" + tag).font(.caption2).foregroundStyle(.tint)
+                    Text("#" + tag).font(.caption2).foregroundStyle(.tint).lineLimit(1)
                 }
-                Spacer()
-                Button {
+                Spacer(minLength: 4)
+                bubbleButton("doc.on.doc", label: "复制（带出处）") {
                     UIPasteboard.general.string = annotation.citation(bookTitle: vm.book.title, author: vm.book.author)
                     vm.notePeek = nil
-                } label: { Image(systemName: "doc.on.doc") }
-                    .accessibilityLabel("复制（带出处）")
-                Button { vm.selectAnnotation(id: annotation.id) } label: { Image(systemName: "highlighter") }
-                    .accessibilityLabel("改笔、改颜色或擦除")
-                Button { vm.editNote(id: annotation.id) } label: { Image(systemName: "square.and.pencil") }
-                    .accessibilityLabel("编辑想法")
+                    vm.showToast("已复制（带出处）")
+                }
+                bubbleButton("highlighter", label: "改笔、改颜色或擦除") { vm.selectAnnotation(id: annotation.id) }
+                bubbleButton("square.and.pencil", label: "编辑想法") { vm.editNote(id: annotation.id) }
             }
-            .font(.footnote)
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+            .padding(.trailing, -10)
+            .padding(.bottom, -6)
         }
         .padding(14)
-        .glassPanel(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
+        .background {
+            shape.fill(bubbleFill)
+                .overlay(shape.strokeBorder(Color.primary.opacity(vm.style.palette.isDark ? 0.14 : 0.08), lineWidth: 0.5))
+        }
+        .clipShape(shape)
+        .shadow(color: .black.opacity(vm.style.palette.isDark ? 0.4 : 0.16), radius: 14, y: 4)
+        // 卡片自己吃掉点按：点空白处不翻页、不收起、不传到正文
+        .contentShape(shape)
+        .onTapGesture {}
+    }
+
+    /// 气泡底色：用阅读背景调出来的实色（日间提亮、夜间略提亮），不透明，正文不会透上来
+    private var bubbleFill: Color {
+        let palette = vm.style.palette
+        let base = palette.backgroundColor
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard base.getRed(&r, green: &g, blue: &b, alpha: &a) else {
+            return Color(uiColor: palette.isDark ? UIColor(white: 0.16, alpha: 1) : .white)
+        }
+        let t: CGFloat = palette.isDark ? 0.1 : 0.55
+        return Color(red: Double(r + (1 - r) * t), green: Double(g + (1 - g) * t), blue: Double(b + (1 - b) * t))
+    }
+
+    private func bubbleButton(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .regular))
+                .foregroundStyle(.secondary)
+                .frame(width: 44, height: 36)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+}
+
+/// 把阅读页上浮着的面板在窗口里的位置告诉翻页手势（见 ReaderViewModel.overlayRects）
+struct ReaderOverlayFrame: ViewModifier {
+    let vm: ReaderViewModel
+    let key: String
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                GeometryReader { proxy in
+                    let frame = proxy.frame(in: .global)
+                    Color.clear
+                        .onAppear { vm.overlayRects[key] = frame }
+                        .onChange(of: frame) { _, newValue in vm.overlayRects[key] = newValue }
+                }
+            }
+            .onDisappear { vm.overlayRects[key] = nil }
+    }
+}
+
+extension View {
+    func readerOverlayFrame(_ vm: ReaderViewModel, _ key: String) -> some View {
+        modifier(ReaderOverlayFrame(vm: vm, key: key))
     }
 }
 
@@ -1660,44 +1799,98 @@ struct BookSearchView: View {
     @State private var searching = false
     @State private var searchedQuery = ""
     @State private var task: Task<Void, Never>?
+    /// 上次点开的那一条（再打开搜索时标出来，接着往下看）
+    @State private var openedID: UUID?
+    @State private var restored = false
+    @AppStorage("reader.searchHistory") private var historyRaw = ""
+
+    private var history: [String] {
+        historyRaw.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+    }
 
     var body: some View {
         NavigationStack {
-            List {
-                if searching {
-                    HStack {
-                        Spacer()
-                        ProgressView("正在搜索全书…")
-                        Spacer()
-                    }
-                    .listRowBackground(Color.clear)
-                } else if !searchedQuery.isEmpty && results.isEmpty {
-                    Text("没有找到「\(searchedQuery)」")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 30)
-                        .listRowBackground(Color.clear)
-                }
-                if !results.isEmpty {
-                    Section {
-                        ForEach(results) { hit in
-                            Button {
-                                vm.open(hit, query: searchedQuery)
-                                dismiss()
-                            } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(hit.chapterTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                    highlighted(hit.snippet).font(.subheadline).lineLimit(2)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .listRowBackground(Color.clear)
+            ScrollViewReader { proxy in
+                List {
+                    if searching {
+                        HStack {
+                            Spacer()
+                            ProgressView("正在搜索全书…")
+                            Spacer()
                         }
-                    } header: {
-                        Text(results.count >= 500 ? "前 500 条结果" : "共 \(results.count) 条结果")
+                        .listRowBackground(Color.clear)
+                    } else if !searchedQuery.isEmpty && results.isEmpty {
+                        Text("没有找到「\(searchedQuery)」")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 30)
+                            .listRowBackground(Color.clear)
+                    } else if searchedQuery.isEmpty && results.isEmpty && !history.isEmpty {
+                        Section {
+                            ForEach(history, id: \.self) { term in
+                                Button {
+                                    query = term
+                                    runSearch()
+                                } label: {
+                                    Label(term, systemImage: "clock.arrow.circlepath")
+                                        .font(.subheadline)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .listRowBackground(Color.clear)
+                            }
+                        } header: {
+                            HStack {
+                                Text("最近搜索")
+                                Spacer()
+                                Button("清除") { historyRaw = "" }.font(.caption)
+                            }
+                        }
+                    }
+                    if !results.isEmpty {
+                        Section {
+                            ForEach(results) { hit in
+                                Button {
+                                    openedID = hit.id
+                                    vm.lastSearch = ReaderViewModel.LastSearch(query: searchedQuery, results: results, openedID: hit.id)
+                                    vm.open(hit, query: searchedQuery)
+                                    dismiss()
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack(spacing: 6) {
+                                            Text(hit.chapterTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                            if hit.id == openedID {
+                                                Text("上次看到这里").font(.caption2.weight(.semibold)).foregroundStyle(.tint)
+                                            }
+                                        }
+                                        highlighted(hit.snippet).font(.subheadline).lineLimit(2)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .listRowBackground(hit.id == openedID ? Color.accentColor.opacity(0.1) : Color.clear)
+                                .id(hit.id)
+                            }
+                        } header: {
+                            Text(results.count >= 500 ? "前 500 条结果" : "共 \(results.count) 条结果")
+                        }
+                    }
+                }
+                .onAppear {
+                    // 再打开搜索：还是上次的关键词和结果，停在上次点开的那一条
+                    guard !restored else { return }
+                    restored = true
+                    if let last = vm.lastSearch, query.isEmpty {
+                        query = last.query
+                        searchedQuery = last.query
+                        results = last.results
+                        openedID = last.openedID
+                        if let id = last.openedID {
+                            DispatchQueue.main.async { proxy.scrollTo(id, anchor: .center) }
+                        }
                     }
                 }
             }
@@ -1716,17 +1909,26 @@ struct BookSearchView: View {
         }
     }
 
+    private func remember(_ term: String) {
+        var items = history.filter { $0 != term }
+        items.insert(term, at: 0)
+        historyRaw = items.prefix(8).joined(separator: "\n")
+    }
+
     private func runSearch() {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         task?.cancel()
         searching = true
         searchedQuery = text
+        openedID = nil
+        remember(text)
         task = Task {
             let hits = await vm.search(text)
             guard !Task.isCancelled else { return }
             results = hits
             searching = false
+            vm.lastSearch = ReaderViewModel.LastSearch(query: text, results: hits, openedID: nil)
         }
     }
 
@@ -1783,6 +1985,90 @@ struct AutoPageBar: View {
     }
 }
 
+
+/// 一次性提示（复制成功、休息提醒）：和书签提示一样的顶部胶囊
+struct ReaderToastView: View {
+    let toast: ReaderViewModel.ReaderToast
+
+    var body: some View {
+        Label {
+            Text(toast.text).foregroundStyle(.primary).multilineTextAlignment(.leading)
+        } icon: {
+            Image(systemName: toast.icon).foregroundStyle(.tint)
+        }
+        .font(.subheadline.weight(.semibold))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.regularMaterial, in: Capsule())
+        .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
+        .padding(.horizontal, 24)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// 目录、搜索、笔记、进度条跳走以后，底部出现「返回」胶囊：一键回到跳之前读到的地方。
+/// 往下读几页、打开菜单或点 × 就收起
+struct JumpBackPill: View {
+    @ObservedObject var vm: ReaderViewModel
+    @ObservedObject var speech: ReadAloudController
+
+    private var visible: Bool {
+        vm.jumpOrigin != nil && !vm.showMenu && vm.selection == nil && vm.notePeek == nil
+            && !vm.autoPaging && !vm.showReadAloud && !(vm.speechFollowSuspended && speech.isActive)
+    }
+
+    var body: some View {
+        VStack {
+            Spacer()
+            if visible, let origin = vm.jumpOrigin {
+                HStack(spacing: 0) {
+                    Button {
+                        vm.returnFromJump()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.uturn.backward")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tint)
+                            Text("返回 " + (origin.title.count > 14 ? String(origin.title.prefix(13)) + "…" : origin.title))
+                                .font(.footnote.weight(.semibold))
+                                .lineLimit(1)
+                            Text(String(format: "%.1f%%", origin.progress * 100))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.leading, 14)
+                        .padding(.trailing, 8)
+                        .frame(height: 40)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("返回跳转前的位置：\(origin.title)")
+                    Button {
+                        vm.dismissJumpOrigin()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 36, height: 40)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("不用返回")
+                }
+                .glassPanel(in: Capsule())
+                .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+                .contentShape(Capsule())
+                .onTapGesture {}
+                .readerOverlayFrame(vm, ReaderViewModel.OverlayKey.jumpBack)
+                .padding(.bottom, 40)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .animation(.easeOut(duration: 0.2), value: visible)
+        .animation(.easeOut(duration: 0.2), value: vm.jumpOrigin?.id)
+    }
+}
 
 /// 书签加入 / 移除后的提示（参照 主流阅读软件：顶部一颗不挡手的胶囊，1.4 秒后消失）
 struct BookmarkToastView: View {
@@ -1848,7 +2134,7 @@ struct ChapterProgressRow: View {
                         if !editing, let target = dragging {
                             let index = Int(target.rounded())
                             dragging = nil
-                            if index != current { vm.jump(toChapter: index) }
+                            if index != current { vm.jump(toChapter: index, remember: true) }
                         }
                     }
                     .accessibilityLabel("章节进度")

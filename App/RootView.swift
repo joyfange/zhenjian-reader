@@ -176,8 +176,10 @@ struct RootView: View {
                 if phase == .active {
                     applyFontIfNeeded()
                     BackupManager.autoBackupIfNeeded(context: context)
+                    ReadingReminderStore.shared.reschedule()
                 } else {
                     ReadingStatsStore.shared.save()
+                    if phase == .background { ReadingReminderStore.shared.reschedule() }
                 }
             }
             .task { BackupManager.autoBackupIfNeeded(context: context) }

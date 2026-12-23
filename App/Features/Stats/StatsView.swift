@@ -111,11 +111,10 @@ struct StatsView: View {
                 Text(today >= goal ? "今日目标已完成，真棒" : "距离今日目标还差 \(max(0, (goal - today + 59) / 60)) 分钟")
                     .font(.themed(.caption))
                     .opacity(0.9)
-                Menu {
-                    Picker("每日目标", selection: $dailyGoal) {
-                        ForEach([15, 30, 45, 60, 90, 120], id: \.self) { Text("\($0) 分钟").tag($0) }
-                    }
-                } label: {
+                // 用 App 自己的弹出菜单：iOS 26 的系统 Menu 放在滚动页里，滚动时按钮会和卡片错位
+                PopoverMenu(items: [15, 30, 45, 60, 90, 120].map { minutes in
+                    PopoverMenuItem(title: "\(minutes) 分钟", checked: minutes == dailyGoal) { dailyGoal = minutes }
+                }) {
                     Label("每日目标 \(dailyGoal) 分钟", systemImage: "target")
                         .font(.themed(.caption).weight(.medium))
                         .padding(.horizontal, 10)

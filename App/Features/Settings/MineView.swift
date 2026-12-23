@@ -12,6 +12,7 @@ struct MineView: View {
     @Environment(\.appTheme) private var appTheme
     @AppStorage(WebDAVConfig.autoKey) private var autoBackup = false
     @AppStorage(AppLock.key) private var appLockOn = false
+    @ObservedObject private var reminders = ReadingReminderStore.shared
 
     @State private var storage = 0
 
@@ -33,6 +34,9 @@ struct MineView: View {
                         }
                         linkRow("界面外观", icon: "paintpalette", value: appTheme.displayName) {
                             AppearanceSettingsView()
+                        }
+                        linkRow("阅读提醒", icon: "bell", value: reminders.summary) {
+                            ReadingRemindersView()
                         }
                     }
                     section("文字规则") {

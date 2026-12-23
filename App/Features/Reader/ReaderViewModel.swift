@@ -170,6 +170,52 @@ final class ReaderViewModel: ObservableObject {
         let added: Bool
     }
     @Published var bookmarkToast: BookmarkToast?
+    /// 其他一次性提示（复制成功、休息提醒等）：顶部一颗不挡手的胶囊
+    struct ReaderToast: Equatable {
+        let id = UUID()
+        let text: String
+        let icon: String
+        var seconds: Double = 1.6
+    }
+    @Published var toast: ReaderToast?
+
+    func showToast(_ text: String, icon: String = "checkmark.circle.fill", seconds: Double = 1.6) {
+        toast = ReaderToast(text: text, icon: icon, seconds: seconds)
+    }
+
+    /// 阅读页上浮着的 SwiftUI 面板（想法气泡、选中条、返回胶囊、朗读面板）在窗口里的位置：
+    /// 翻页手势不接这些区域里的触摸，点面板上的按钮不会被当成点正文（翻页、收起面板）
+    var overlayRects: [String: CGRect] = [:]
+
+    func isOverOverlay(_ windowPoint: CGPoint) -> Bool {
+        // 只看正在显示的面板：面板收起后残留的位置不会挡住翻页
+        var active: [String] = []
+        if notePeek != nil { active.append(OverlayKey.notePeek) }
+        if selection != nil { active.append(OverlayKey.selection) }
+        if jumpOrigin != nil { active.append(OverlayKey.jumpBack) }
+        if showReadAloud { active.append(OverlayKey.readAloud) }
+        return active.contains { overlayRects[$0]?.contains(windowPoint) == true }
+    }
+
+    enum OverlayKey {
+        static let notePeek = "notePeek"
+        static let selection = "selection"
+        static let jumpBack = "jumpBack"
+        static let readAloud = "readAloud"
+    }
+
+    // MARK: 跳转后返回（目录、搜索、笔记、进度条跳走后，可以一键回到跳之前读到的地方）
+
+    struct JumpOrigin: Equatable {
+        let id = UUID()
+        let chapter: Int
+        let offset: Int
+        let title: String
+        let progress: Double
+    }
+    @Published private(set) var jumpOrigin: JumpOrigin?
+    /// 跳转完成时的翻页计数：之后往下读了几页就不再提示返回
+    private var jumpTurnMark = 0
 
     // MARK: 自动翻页
 
@@ -207,6 +253,13 @@ final class ReaderViewModel: ObservableObject {
     /// 书籍卡片「替换净化」：直接打开净化规则
     @Published var showReplaceRules = false
     @Published var showSearch = false
+    /// 上次的全文搜索（关键词、结果、点开的那一条）：再打开搜索时接着看
+    struct LastSearch {
+        let query: String
+        let results: [SearchHit]
+        var openedID: UUID?
+    }
+    var lastSearch: LastSearch?
     @Published var showReadAloud = false
     var speech: ReadAloudController { .shared }
     /// 听书正在读的句子
@@ -364,6 +417,8 @@ final class ReaderViewModel: ObservableObject {
             anchorOffset = book.chapterOffset
         }
 
+        // 繁简转换变了：上次搜索的结果文字和位置都对不上了
+        if isConfigured, newStyle.conversion != style.conversion { lastSearch = nil }
         geometry = newGeometry
         style = newStyle
         HighlightColors.setThemeAccent(TitleThemeColors(palette: newStyle.palette).accent)
@@ -373,6 +428,8 @@ final class ReaderViewModel: ObservableObject {
         resolvedHighlights.removeAll()
         selection = nil
         searchMark = nil
+        // 转屏、改字号后标记换了位置：收起想法气泡，免得指着旧位置
+        notePeek = nil
 
         let pages = layout(for: anchorChapter).pages
         let pageIndex = pages.lastIndex(where: { $0.location <= anchorOffset }) ?? 0
@@ -455,6 +512,7 @@ final class ReaderViewModel: ObservableObject {
     func didShow(_ p: PagePosition) {
         if p != position { pagesTurned += 1 }
         if p != position, notePeek != nil { notePeek = nil }
+        if jumpOrigin != nil, pagesTurned - jumpTurnMark > 6 { jumpOrigin = nil }
         position = p
         book.chapterIndex = p.chapter
         book.chapterOffset = offset(of: p)
@@ -465,11 +523,53 @@ final class ReaderViewModel: ObservableObject {
         if !isSpeechJumping { noteSpeechFollow(at: p) }
     }
 
-    func jump(toChapter index: Int) {
+    func jump(toChapter index: Int, remember: Bool = false) {
         guard chapters.indices.contains(index) else { return }
+        let origin = remember ? currentJumpOrigin() : nil
         selection = nil
         didShow(PagePosition(chapter: index, page: 0))
         reloadToken += 1
+        finishJump(from: origin)
+    }
+
+    /// 跳走之前读到的位置（按字符位置记，换字号重新分页也能回去）
+    private func currentJumpOrigin() -> JumpOrigin? {
+        guard isConfigured, chapters.indices.contains(position.chapter) else { return nil }
+        let title = chapters[position.chapter].title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return JumpOrigin(chapter: position.chapter, offset: offset(of: position),
+                          title: title.isEmpty ? "第 \(position.chapter + 1) 章" : title,
+                          progress: progress(of: position))
+    }
+
+    private func finishJump(from newOrigin: JumpOrigin?) {
+        guard let newOrigin else { return }
+        // 连着跳好几次（拖进度条、翻目录）：返回的仍是最开始读到的地方
+        let origin = jumpOrigin ?? newOrigin
+        guard chapters.indices.contains(origin.chapter) else {
+            jumpOrigin = nil
+            return
+        }
+        let pages = layout(for: origin.chapter).pages
+        let originPage = pages.lastIndex(where: { $0.location <= origin.offset }) ?? 0
+        // 跳到的就是原来这一页：不用提示返回
+        if origin.chapter == position.chapter && originPage == position.page {
+            jumpOrigin = nil
+            return
+        }
+        jumpOrigin = origin
+        jumpTurnMark = pagesTurned
+    }
+
+    /// 点「返回」：回到跳转前的位置
+    func returnFromJump() {
+        guard let origin = jumpOrigin else { return }
+        jumpOrigin = nil
+        guard chapters.indices.contains(origin.chapter) else { return }
+        jump(toChapter: origin.chapter, offset: origin.offset)
+    }
+
+    func dismissJumpOrigin() {
+        jumpOrigin = nil
     }
 
     // MARK: - 全书插图
@@ -540,7 +640,7 @@ final class ReaderViewModel: ObservableObject {
                 }
             }
             if let found {
-                jump(toChapter: chapter, offset: found)
+                jump(toChapter: chapter, offset: found, remember: true)
                 return true
             }
         }
@@ -548,13 +648,15 @@ final class ReaderViewModel: ObservableObject {
     }
 
     /// 跳到章节里某个位置所在的页
-    func jump(toChapter index: Int, offset: Int) {
+    func jump(toChapter index: Int, offset: Int, remember: Bool = false) {
         guard chapters.indices.contains(index) else { return }
+        let origin = remember ? currentJumpOrigin() : nil
         selection = nil
         let pages = layout(for: index).pages
         let page = pages.lastIndex(where: { $0.location <= offset }) ?? 0
         didShow(PagePosition(chapter: index, page: page))
         reloadToken += 1
+        finishJump(from: origin)
     }
 
     // MARK: - EPUB 书内目录（带锚点、层级）
@@ -580,7 +682,7 @@ final class ReaderViewModel: ObservableObject {
 
     func jump(to entry: NavEntry) {
         let offset = entry.fragment.flatMap { layout(for: entry.chapter).anchors[$0] } ?? 0
-        jump(toChapter: entry.chapter, offset: offset)
+        jump(toChapter: entry.chapter, offset: offset, remember: true)
     }
 
     /// 当前读到的书内目录项：同一章里按锚点位置判断
@@ -1068,6 +1170,7 @@ final class ReaderViewModel: ObservableObject {
         guard let selection else { return }
         UIPasteboard.general.string = Annotation.clean(selection.text)
         self.selection = nil
+        showToast("已复制")
     }
 
     // 书签：当前页的起点
@@ -1114,7 +1217,7 @@ final class ReaderViewModel: ObservableObject {
         if !annotation.isBookmark, let range = resolvedRanges(chapter: annotation.chapterIndex).first(where: { $0.0.id == annotation.id })?.1 {
             offset = range.location
         }
-        jump(toChapter: annotation.chapterIndex, offset: offset)
+        jump(toChapter: annotation.chapterIndex, offset: offset, remember: true)
     }
 
     // MARK: - 听书
@@ -1328,10 +1431,10 @@ final class ReaderViewModel: ObservableObject {
         selection = nil
         if found.location != NSNotFound {
             searchMark = (hit.chapter, found)
-            jump(toChapter: hit.chapter, offset: found.location)
+            jump(toChapter: hit.chapter, offset: found.location, remember: true)
         } else {
             searchMark = nil
-            jump(toChapter: hit.chapter)
+            jump(toChapter: hit.chapter, remember: true)
         }
     }
 }

@@ -1148,6 +1148,9 @@ struct ReadAloudPanel: View {
         .padding(.bottom, 16)
         .frame(maxWidth: 560)
         .glassPanel(in: RoundedRectangle(cornerRadius: 34, style: .continuous))
+        // 面板自己吃掉点按：点按钮之间的空白不会落到后面的遮罩上把面板关掉
+        .contentShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
+        .onTapGesture {}
         .shadow(color: .black.opacity(0.16), radius: 24, y: 8)
         .offset(y: dragOffset)
         .padding(.horizontal, 10)

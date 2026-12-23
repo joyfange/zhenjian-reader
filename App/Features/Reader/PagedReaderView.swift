@@ -55,13 +55,18 @@ class ReaderPagerController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = vm.style.palette.backgroundColor
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        tap.delegate = overlayFilter
         view.addGestureRecognizer(tap)
         let press = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
         press.minimumPressDuration = 0.45
+        press.delegate = overlayFilter
         view.addGestureRecognizer(press)
         tap.require(toFail: press)
         installSelectionHandles()
     }
+
+    /// 点、长按落在浮在页面上的面板里时不接（交给面板自己的按钮）
+    private lazy var overlayFilter = OverlayTouchFilter(owner: self)
 
     // MARK: 自由选择文字（长按后拖动、拖两端手柄调整范围）
 
@@ -1275,6 +1280,21 @@ private final class AutoReadProxy: NSObject {
     }
 }
 
+
+/// 翻页点按 / 长按的代理：触摸落在想法气泡、选中条等 SwiftUI 面板的区域里时不接，
+/// 免得点面板上的按钮被当成点正文（收起面板、翻页、重新选字）
+final class OverlayTouchFilter: NSObject, UIGestureRecognizerDelegate {
+    weak var owner: ReaderPagerController?
+
+    init(owner: ReaderPagerController) {
+        self.owner = owner
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard let owner else { return true }
+        return !owner.vm.isOverOverlay(touch.location(in: nil))
+    }
+}
 
 /// 下拉书签手势的代理：只在明显向下拖时开始；翻页的横向拖动等它失败后再开始，互不抢手势
 final class PullDownBookmarkDelegate: NSObject, UIGestureRecognizerDelegate {
