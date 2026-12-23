@@ -544,9 +544,18 @@ final class ReaderViewModel: ObservableObject {
 
         // 拖滑杆时只是正文区变高变矮（宽度、排版参数都没变）：沿用这一章排好的正文，只按新高度重新分页，
         // 不重建正文、不重画章首头图；松手后再完整重排一次（见 finishDragRelayout）
-        let quick = isConfigured && !force && SliderDragState.shared.isDragging && newStyle == style
+        // 章首页（标题头图）和有插图的页按旧尺寸画出来的图可能放不下，这两种页照常完整重排
+        var quick = isConfigured && !force && SliderDragState.shared.isDragging && newStyle == style
             && newGeometry.textFrame.width == geometry.textFrame.width && newGeometry.size.width == geometry.size.width
-            && cache[anchorChapter] != nil
+            && position.page > 0 && cache[anchorChapter] != nil
+        if quick, let old = cache[anchorChapter] {
+            let length = (old.text.string as NSString).length
+            let start = min(max(anchorRange.location, 0), length)
+            let span = NSRange(location: start, length: min(max(anchorRange.length, 1) * 2, length - start))
+            if span.length > 0, (old.text.string as NSString).range(of: "\u{FFFC}", options: [], range: span).location != NSNotFound {
+                quick = false
+            }
+        }
 
         // 繁简转换变了：上次搜索的结果文字和位置都对不上了
         if isConfigured, newStyle.conversion != style.conversion { lastSearch = nil }
