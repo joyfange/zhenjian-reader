@@ -61,7 +61,7 @@ struct HighlightStyleGlyph: View {
 struct HighlightStylePicker: View {
     let selected: HighlightStyle?
     var color: UIColor = HighlightColors.color(0)
-    /// 单行只画笔形（阅读页选中条用，矮一些；点按区仍是 44pt，名称留给读屏）
+    /// 单行只画笔形（阅读页选中条用，矮一些；点按区 40pt，名称留给读屏）
     var compact = false
     let onPick: (HighlightStyle) -> Void
 
@@ -83,7 +83,9 @@ struct HighlightStylePicker: View {
                         .frame(maxWidth: .infinity, minHeight: 28)
                         .background(isOn ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.05), in: Capsule())
                         .overlay(Capsule().stroke(isOn ? Color.accentColor.opacity(0.6) : Color.clear, lineWidth: 1))
-                        .expandedHitArea(vertical: 8)
+                        // 点按区是真实排版高度（28 + 上下各 6 = 40pt），不和上下两行的点按区重叠
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(style.name)
@@ -123,7 +125,7 @@ struct HighlightStylePicker: View {
 struct HighlightColorPicker: View {
     let selected: Int?
     var dotSize: CGFloat = 26
-    /// 点按区上下再扩多少（阅读页选中条里补到 44pt）
+    /// 点按区上下再加多少（阅读页选中条用）：算进排版高度，不往外扩，不会和相邻一行的点按区重叠
     var hitPadding: CGFloat = 0
     let onPick: (Int) -> Void
     var onEdit: (() -> Void)? = nil
@@ -145,7 +147,8 @@ struct HighlightColorPicker: View {
                             }
                         }
                         .frame(maxWidth: .infinity, minHeight: 34)
-                        .expandedHitArea(vertical: hitPadding)
+                        .padding(.vertical, hitPadding)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(HighlightColors.name(index) + "色")
@@ -158,7 +161,8 @@ struct HighlightColorPicker: View {
                         .frame(width: dotSize, height: dotSize)
                         .background(Color.primary.opacity(0.07), in: Circle())
                         .frame(maxWidth: .infinity, minHeight: 34)
-                        .expandedHitArea(vertical: hitPadding)
+                        .padding(.vertical, hitPadding)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("笔记颜色与划线设置")

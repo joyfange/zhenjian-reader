@@ -124,26 +124,34 @@ struct TitlePreviewDock: View {
     }
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        let collapsed = size == .collapsed
         VStack(spacing: 0) {
             header
-            if size != .collapsed {
-                TitlePagePreview(style: session.shownStyle, layout: session.layout, title: session.previewTitle,
-                                 body: session.previewBody, margin: session.margin, tips: session.tips,
-                                 reader: session.readerGeometry, chapter: session.previewChapter)
-                    .frame(height: previewHeight)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.primary.opacity(0.08)))
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 8)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-            }
+            // v0.60.9：预览图一直留着（收起时只是高度变成 0、裁掉、淡出），不再插入 / 移除。
+            // 以前展开时预览从下面「滑进来」又不裁切，和标题行叠在一起像残影；每次展开还要新建预览、重新排版画图，
+            // 先空白一下再出现。收起时预览图本身的大小不变，展开后直接显示，不用重画
+            TitlePagePreview(style: session.shownStyle, layout: session.layout, title: session.previewTitle,
+                             body: session.previewBody, margin: session.margin, tips: session.tips,
+                             reader: session.readerGeometry, chapter: session.previewChapter)
+                .frame(height: previewHeight)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.primary.opacity(0.08)))
+                .padding(.horizontal, 8)
+                .padding(.bottom, 8)
+                .frame(height: collapsed ? 0 : previewHeight + 8, alignment: .top)
+                .clipped()
+                .opacity(collapsed ? 0 : 1)
+                .allowsHitTesting(!collapsed)
+                .accessibilityHidden(collapsed)
         }
+        .clipShape(shape)
         .background {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
+            shape
                 .fill(.regularMaterial)
                 .shadow(color: .black.opacity(0.14), radius: 14, y: 4)
         }
-        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.primary.opacity(0.06)))
+        .overlay(shape.stroke(Color.primary.opacity(0.06)))
         .frame(maxWidth: 720)
         .padding(.horizontal, 12)
         .padding(.top, 6)

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import QuartzCore
 
 // MARK: - 统一的数值调节条（参照 主流阅读软件）
 //
@@ -32,7 +33,9 @@ struct ValueSlider: View {
     @State private var input = ""
     /// 拖动中的位置：滑块跟手只改它，设置按格（step）去重、限频写回，避免每一像素都触发整页重排导致卡顿
     @State private var dragValue: Double?
-    @State private var lastCommit = Date.distantPast
+    /// 限频写回的计时和「补写」（v0.60.9）：以前限频时直接丢掉这一格，手指停下来后预览一直停在上一格，
+    /// 要再动一下或松手才更新；现在被限掉的那一格会在间隔到了以后补写上
+    @State private var throttle = ValueSliderThrottle()
 
     private var shownValue: Double { dragValue ?? value }
 
@@ -47,6 +50,8 @@ struct ValueSlider: View {
         Group {
             if compact { compactBody } else { fullBody }
         }
+        // 拖动中被移走（翻页签、收起分组）：把拖动收尾，免得预览一直停在「拖动中」
+        .onDisappear { if dragValue != nil || throttle.registered { endDrag() } }
         .alert(title, isPresented: $editing) {
             TextField(format(value), text: $input)
                 .keyboardType(.decimalPad)
@@ -87,10 +92,7 @@ struct ValueSlider: View {
             titleLabel.lineLimit(1).frame(minWidth: 64, alignment: .leading)
             stepButton("minus", delta: -step)
             Slider(value: Binding(get: { shownValue }, set: { drag($0) }), in: range,
-                   onEditingChanged: { isEditing in
-                       if !isEditing { endDrag() }
-                       onEditingChanged?(isEditing)
-                   })
+                   onEditingChanged: { isEditing in editingChanged(isEditing) })
             .accessibilityLabel(title)
             stepButton("plus", delta: step)
             // 数值放在小胶囊里（和完整样式一致），看得出能点：点一下直接输入
@@ -138,10 +140,7 @@ struct ValueSlider: View {
             HStack(spacing: 10) {
                 stepButton("minus", delta: -step)
                 Slider(value: Binding(get: { shownValue }, set: { drag($0) }), in: range,
-                       onEditingChanged: { isEditing in
-                           if !isEditing { endDrag() }
-                           onEditingChanged?(isEditing)
-                       })
+                       onEditingChanged: { isEditing in editingChanged(isEditing) })
                 .accessibilityLabel(title)
                 stepButton("plus", delta: step)
             }
@@ -155,6 +154,19 @@ struct ValueSlider: View {
         .padding(.vertical, 9)
     }
 
+    /// 开始 / 结束拖动：登记到 SliderDragState（钉住的预览在拖动时不改变高度，页面不会在手指下面跳动）
+    private func editingChanged(_ isEditing: Bool) {
+        if isEditing {
+            if !throttle.registered {
+                throttle.registered = true
+                SliderDragState.shared.begin()
+            }
+        } else {
+            endDrag()
+        }
+        onEditingChanged?(isEditing)
+    }
+
     private func drag(_ raw: Double) {
         let clamped = min(max(raw, range.lowerBound), range.upperBound)
         // 拖到两头时轻震一下（只在刚到达时）
@@ -163,20 +175,36 @@ struct ValueSlider: View {
         }
         dragValue = clamped
         let snapped = snap(clamped)
-        let now = Date()
-        // 数值真的变了、且离上次写回超过 1/15 秒才写回
-        if snapped != value, now.timeIntervalSince(lastCommit) > 1.0 / 15 {
-            value = snapped
-            lastCommit = now
+        let throttle = self.throttle
+        let binding = $value
+        throttle.pending = snapped
+        let elapsed = CACurrentMediaTime() - throttle.lastCommit
+        if elapsed >= ValueSliderThrottle.interval {
+            throttle.flush(into: binding)
+        } else if throttle.work == nil {
+            // 间隔没到：记下这一格，间隔一到就补写（拖动中预览、页面跟着最新的一格走）
+            let work = DispatchWorkItem { [throttle] in
+                throttle.work = nil
+                throttle.flush(into: binding)
+            }
+            throttle.work = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + (ValueSliderThrottle.interval - elapsed), execute: work)
         }
     }
 
     private func endDrag() {
+        throttle.work?.cancel()
+        throttle.work = nil
         if let dragValue {
             let snapped = snap(dragValue)
             if snapped != value { value = snapped }
         }
+        throttle.pending = nil
         dragValue = nil
+        if throttle.registered {
+            throttle.registered = false
+            SliderDragState.shared.end()
+        }
     }
 
     private func snap(_ raw: Double) -> Double {
@@ -225,4 +253,41 @@ extension ValueSlider {
     static func integer(_ value: Double) -> String { String(Int(value.rounded())) }
 
     static func percent(_ value: Double) -> String { String(Int((value * 100).rounded())) }
+}
+
+/// ValueSlider 拖动时限频写回用的计时器（引用类型：延时补写时拿到的是最新的一格）
+final class ValueSliderThrottle: @unchecked Sendable {
+    /// 两次写回之间至少隔多久（约 20 次 / 秒）
+    static let interval: CFTimeInterval = 0.05
+    var lastCommit: CFTimeInterval = 0
+    var pending: Double?
+    var work: DispatchWorkItem?
+    /// 这次拖动已经登记到 SliderDragState
+    var registered = false
+
+    func flush(into binding: Binding<Double>) {
+        guard let value = pending else { return }
+        pending = nil
+        lastCommit = CACurrentMediaTime()
+        if binding.wrappedValue != value { binding.wrappedValue = value }
+    }
+}
+
+/// 有没有 ValueSlider 正在被拖（v0.60.9）：钉在页面顶部的预览拖动时锁住高度（内容按比例缩放），
+/// 页面不会因为预览变高变矮而在手指下面上下跳
+@MainActor
+final class SliderDragState: ObservableObject {
+    static let shared = SliderDragState()
+    @Published private(set) var isDragging = false
+    private var count = 0
+
+    func begin() {
+        count += 1
+        if !isDragging { isDragging = true }
+    }
+
+    func end() {
+        count = max(count - 1, 0)
+        if count == 0, isDragging { isDragging = false }
+    }
 }

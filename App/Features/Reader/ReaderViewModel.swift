@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import QuartzCore
 import CoreText
 import SwiftData
 
@@ -418,6 +419,49 @@ final class ReaderViewModel: ObservableObject {
         return paragraphs.prefix(4).map { String($0.prefix(220)) }.joined(separator: "\n")
     }
 
+    // MARK: 重排合并（v0.60.9）
+    //
+    // 拖字号、间距、页眉页脚边距这类滑杆时，排版参数每一格都在变；以前每变一次就整章重新分页（还要重画标题头图），
+    // 主线程一直被占着，滑杆和页面都一顿一顿的。现在第一次立刻排，之后的变化合并起来，两次重排之间至少留 0.1 秒给界面，
+    // 最后停下来的那一次一定会排上。
+
+    private var pendingConfigure: (geometry: PageGeometry, style: LayoutStyle)?
+    private var configureScheduled = false
+    private var lastConfigureEnd: CFTimeInterval = 0
+    private static let relayoutInterval: CFTimeInterval = 0.1
+
+    func requestConfigure(geometry newGeometry: PageGeometry, style requestedStyle: LayoutStyle) {
+        pendingConfigure = (newGeometry, requestedStyle)
+        guard isConfigured else {
+            flushConfigure()
+            return
+        }
+        guard !configureScheduled else { return }
+        let wait = Self.relayoutInterval - (CACurrentMediaTime() - lastConfigureEnd)
+        if wait <= 0 {
+            flushConfigure()
+        } else {
+            configureScheduled = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+                guard let self else { return }
+                self.configureScheduled = false
+                self.flushConfigure()
+            }
+        }
+    }
+
+    private func flushConfigure() {
+        guard let next = pendingConfigure else { return }
+        pendingConfigure = nil
+        configure(geometry: next.geometry, style: next.style)
+        lastConfigureEnd = CACurrentMediaTime()
+    }
+
+    /// 连续重排时锚定的那个字（v0.60.9）：以前每次重排都取「当前页第一个字」当锚点，重排后落到包含它的那页，
+    /// 新页的第一个字又在它前面——拖一次滑杆重排几十次，位置就一页页往前漂，最后退回到章首。
+    /// 现在只要还停在上次重排后的那一页，就继续用最初那个字找页
+    private var relayoutAnchor: (offset: Int, position: PagePosition)?
+
     /// 尺寸或排版参数变化时重新分页，并保持当前阅读位置
     func configure(geometry newGeometry: PageGeometry, style requestedStyle: LayoutStyle) {
         guard newGeometry.size.width > 0, newGeometry.size.height > 0 else { return }
@@ -428,7 +472,11 @@ final class ReaderViewModel: ObservableObject {
         let anchorOffset: Int
         if isConfigured {
             anchorChapter = position.chapter
-            anchorOffset = offset(of: position)
+            if let sticky = relayoutAnchor, sticky.position == position {
+                anchorOffset = sticky.offset
+            } else {
+                anchorOffset = offset(of: position)
+            }
         } else {
             anchorChapter = min(max(book.chapterIndex, 0), chapters.count - 1)
             anchorOffset = book.chapterOffset
@@ -451,6 +499,7 @@ final class ReaderViewModel: ObservableObject {
         let pages = layout(for: anchorChapter).pages
         let pageIndex = pages.lastIndex(where: { $0.location <= anchorOffset }) ?? 0
         position = PagePosition(chapter: anchorChapter, page: pageIndex)
+        relayoutAnchor = (anchorOffset, position)
         isConfigured = true
         reloadToken += 1
     }
@@ -1068,6 +1117,33 @@ final class ReaderViewModel: ObservableObject {
         existing.style = style
         existing.updatedAt = Date()
         save()
+    }
+
+    /// 选中条上点一支笔（v0.60.9）：点了就划上，不用再点颜色。
+    /// · 新选区：用上次的颜色、这支笔马上划线（和已有划线重叠时照常合并 / 拆开），选中条留着、改成选中这条新划线，
+    ///   接着点颜色就改颜色、再点别的笔就换笔；
+    /// · 已有划线：直接换笔，选中条留着。
+    /// 以前新选区点笔只是「记下来」，要再点一次颜色才划上，点笔看起来没有任何反应
+    func applySelectionStyle(_ style: HighlightStyle) {
+        HighlightStyle.last = style
+        guard let selection else { return }
+        if let id = selection.annotationID, let existing = annotations.first(where: { $0.id == id }) {
+            guard existing.style != style else { return }
+            existing.style = style
+            existing.updatedAt = Date()
+            save()
+            return
+        }
+        guard let placed = placeHighlight(chapter: selection.chapter, range: selection.range,
+                                          color: HighlightStyle.lastColor, style: style) else { return }
+        let chapter = selection.chapter
+        save()
+        // 合并后的划线可能比选区长：按它在排版里的真实范围选中
+        if let range = resolvedRanges(chapter: chapter).first(where: { $0.0.id == placed.id })?.1 {
+            self.selection = TextSelection(chapter: chapter, range: range, text: placed.text, annotationID: placed.id)
+        } else {
+            self.selection = nil
+        }
     }
 
     /// 所有书的想法里用过的 #标签，用得多的在前（笔记编辑页点一下插入）

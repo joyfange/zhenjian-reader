@@ -144,11 +144,12 @@ struct ReaderView: View {
             .animation(.easeOut(duration: 0.22), value: vm.showMenu)
             .animation(.spring(response: 0.34, dampingFraction: 0.88), value: vm.showReadAloud)
             .onAppear { vm.configure(geometry: geometry, style: style) }
+            // 排版参数变化（拖滑杆时每一格都会变）：合并成最多约每 0.1 秒重排一次，最后一次一定会排（v0.60.9）
             .onChange(of: geometry) { _, newValue in
-                vm.configure(geometry: newValue, style: style)
+                vm.requestConfigure(geometry: newValue, style: style)
             }
             .onChange(of: style) { _, newValue in
-                vm.configure(geometry: geometry, style: newValue)
+                vm.requestConfigure(geometry: geometry, style: newValue)
             }
         }
         .background {
@@ -368,6 +369,8 @@ struct ReaderMenu: View {
     /// 菜单自动隐藏：每次在菜单上操作都会重新计时
     @State private var menuActivity = 0
     @AppStorage(ReaderMenuAutoHide.key) private var menuAutoHide = false
+    /// 正在从底栏换到样式面板（底栏用快速淡出，不和样式面板叠成重影）
+    @State private var swappingPanel = false
 
     private var isDark: Bool { settings.effectivePalette(systemDark: systemDark).isDark }
 
@@ -410,8 +413,10 @@ struct ReaderMenu: View {
                         stylePanel
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     } else {
+                        // 换成样式面板时底栏很快淡掉、不往下滑（v0.60.9）：以前两块半透明的玻璃面板同时一个滑下一个滑上，
+                        // 叠在一起像重影；收起菜单时照旧滑下去
                         bottomPanel
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                            .transition(bottomPanelTransition)
                     }
                 }
                 // 「进度条跟随外观」只管滑杆（见各 Slider 的 .tint(sliderTint)）；其余图标、开关跟随主题强调色
@@ -427,6 +432,7 @@ struct ReaderMenu: View {
                 showsStylePanel = false
                 showsSpacing = false
             }
+            swappingPanel = false
             draggingRow = nil
         }
         .onChange(of: showsStylePanel) { _, _ in draggingRow = nil }
@@ -568,8 +574,7 @@ struct ReaderMenu: View {
                 }
                 }
                 chatButton(.style, symbol: "textformat.size", label: "设置") {
-                    showsBookCard = false
-                    showsStylePanel = true
+                    openStylePanel()
                 }
                 Menu {
                     Button {
@@ -637,8 +642,7 @@ struct ReaderMenu: View {
                     settings.toggleNight(systemDark: systemDark)
                 }
                 menuButton("设置", item: .style, icon: "textformat.size") {
-                    showsBookCard = false
-                    showsStylePanel = true
+                    openStylePanel()
                 }
             }
             .dragFocus("-", dragging: draggingRow)
@@ -834,7 +838,7 @@ struct ReaderMenu: View {
             } label: {
                 Text("小").font(.system(size: 12, weight: .medium)).frame(width: 30, height: 30)
                     .background(Circle().fill(Color.primary.opacity(0.08)))
-                    .expandedHitArea(horizontal: 7, vertical: 7)
+                    .expandedHitArea(horizontal: 4, vertical: 5)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("字号减小")
@@ -847,7 +851,7 @@ struct ReaderMenu: View {
             } label: {
                 Text("大").font(.system(size: 16, weight: .semibold)).frame(width: 30, height: 30)
                     .background(Circle().fill(Color.primary.opacity(0.08)))
-                    .expandedHitArea(horizontal: 7, vertical: 7)
+                    .expandedHitArea(horizontal: 4, vertical: 5)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("字号增大")
@@ -861,7 +865,7 @@ struct ReaderMenu: View {
                 .frame(height: 30)
                 .frame(maxWidth: 104)
                 .background(Capsule().fill(Color.primary.opacity(0.08)))
-                .expandedHitArea(vertical: 7)
+                .expandedHitArea(vertical: 5)
             }
             .accessibilityLabel("字体")
         }
@@ -1085,6 +1089,22 @@ struct ReaderMenu: View {
         .dragFocus("spacing." + title, dragging: draggingRow)
     }
 
+    private var bottomPanelTransition: AnyTransition {
+        let slide = AnyTransition.move(edge: .bottom).combined(with: .opacity)
+        guard swappingPanel else { return slide }
+        return AnyTransition.asymmetric(insertion: slide,
+                                        removal: AnyTransition.opacity.animation(.easeOut(duration: 0.08)))
+    }
+
+    /// 底栏「设置」→ 样式面板：先让底栏换成「快速淡出」的退场，下一轮再切换（退场用的是它上一次画出来时的设置）
+    private func openStylePanel() {
+        showsBookCard = false
+        swappingPanel = true
+        DispatchQueue.main.async {
+            withAnimation(.easeOut(duration: 0.22)) { showsStylePanel = true }
+        }
+    }
+
     /// 滑杆开始 / 结束拖动：拖动时面板只留这一行
     private func dragChanged(_ id: String) -> (Bool) -> Void {
         { editing in
@@ -1148,7 +1168,8 @@ struct ReaderMenu: View {
                         .padding(.vertical, 5)
                         .foregroundStyle(settings.useSystemBrightness ? Color.white : Color.primary)
                         .background(settings.useSystemBrightness ? Color.accentColor : Color.primary.opacity(0.08), in: Capsule())
-                        .expandedHitArea(horizontal: 2, vertical: 9)
+                        // 上下外扩 5（v0.60.9，原来 9）：和上一行的「下一章」/ 字体按钮各扩 5，加起来不超过两行间距 12，点按区不重叠
+                        .expandedHitArea(horizontal: 2, vertical: 5)
                 }
                 .buttonStyle(.plain)
             }
@@ -1598,7 +1619,6 @@ struct SelectionBarHost: View {
             .onChange(of: barHeight) { _, _ in place(in: frame) }
             .onChange(of: frame) { _, newValue in place(in: newValue) }
         }
-        .animation(.easeOut(duration: 0.2), value: atTop)
     }
 
     private var bar: some View {
@@ -1631,7 +1651,13 @@ struct SelectionBarHost: View {
         } else {
             wantsTop = overlapBottom > 0 && overlapTop < overlapBottom
         }
-        if wantsTop != atTop { atTop = wantsTop }
+        // 换边不做滑动动画（v0.60.9）：以前选中条会从底部滑过整段正文到顶部（刚选中时也会先出现在底部再滑上去），
+        // 看起来像在乱跑；现在直接出现在该在的一边
+        if wantsTop != atTop {
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { atTop = wantsTop }
+        }
     }
 }
 
@@ -1650,17 +1676,21 @@ struct SelectionBar: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                // 划线：先选笔，再点颜色划上；点中已有划线时两样都能直接改。和已有划线重叠时自动合并 / 拆开
+                // 划线（v0.60.9）：点笔马上用上次的颜色划上（选中条留着，可以接着换颜色、换笔）；
+                // 直接点颜色也能划（用上次的笔）。和已有划线重叠时自动合并 / 拆开。
+                // 笔、颜色两行的点按区都是真实排版高度（不再用负边距外扩），两行之间没有重叠
                 let shownStyle = existing?.style ?? pendingStyle
-                HighlightStylePicker(selected: shownStyle,
-                                     color: HighlightColors.color(existing?.colorIndex ?? HighlightStyle.lastColor),
-                                     compact: true) { style in
-                    pendingStyle = style
-                    vm.setSelectionStyle(style)
+                VStack(spacing: 0) {
+                    HighlightStylePicker(selected: existing == nil ? nil : shownStyle,
+                                         color: HighlightColors.color(existing?.colorIndex ?? HighlightStyle.lastColor),
+                                         compact: true) { style in
+                        pendingStyle = style
+                        vm.applySelectionStyle(style)
+                    }
+                    HighlightColorPicker(selected: existing?.colorIndex, hitPadding: 3, onPick: { index in
+                        vm.highlightSelection(color: index, style: existing == nil ? pendingStyle : nil)
+                    }, onEdit: { vm.showNoteSettings = true })
                 }
-                HighlightColorPicker(selected: existing?.colorIndex, hitPadding: 5, onPick: { index in
-                    vm.highlightSelection(color: index, style: existing == nil ? pendingStyle : nil)
-                }, onEdit: { vm.showNoteSettings = true })
                 // 写想法：像一个输入框，点一下弹出想法编辑（可附图、加 #标签，上拉全屏）；已有想法时显示开头
                 Button {
                     if existing == nil { HighlightStyle.last = pendingStyle }
@@ -2323,8 +2353,7 @@ struct ChapterProgressRow: View {
                 .padding(.horizontal, 10)
                 .frame(height: 28)
                 .background(Capsule().fill(Color.primary.opacity(0.08)))
-                .contentShape(Capsule())
-                .expandedHitArea(vertical: 8)
+                .expandedHitArea(vertical: 5)
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
@@ -2347,8 +2376,9 @@ struct AutoHideKey: Hashable {
     let enabled: Bool
 }
 
-/// 拖动滑杆时：正在拖的那一行留下（垫一块小玻璃），其余淡出、不接点按。
-/// 只改透明度和背景，不换视图，拖动中的滑杆不会被重建（手势不会断）
+/// 拖动滑杆时：正在拖的那一行留下（垫一块不透明的小底），其余淡出、不接点按。
+/// v0.60.9：只改透明度，不再在拖动开始 / 结束时插入、移除玻璃视图——以前每次开始拖都要新建一块液态玻璃、
+/// 拆掉面板的玻璃，再叠上每一格都重新分页，拖起来一顿一顿的。现在底一直在，只是看不见
 private struct DragFocusModifier: ViewModifier {
     let id: String
     let dragging: String?
@@ -2359,26 +2389,27 @@ private struct DragFocusModifier: ViewModifier {
             .opacity(others ? 0 : 1)
             .allowsHitTesting(!others)
             .background {
-                if dragging == id {
-                    Color.clear
-                        .glassPanel(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                if id != "-" {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(Color(uiColor: .systemBackground).opacity(0.94))
+                        .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
                         .padding(-10)
+                        .opacity(dragging == id ? 1 : 0)
                         .allowsHitTesting(false)
                 }
             }
     }
 }
 
-/// 面板的玻璃底：拖滑杆时收起（只留正在拖的那一行），内容本身不变
+/// 面板的玻璃底：拖滑杆时淡出（只留正在拖的那一行），玻璃视图本身一直在，不重建
 private struct CollapsibleGlassModifier<S: Shape>: ViewModifier {
     let collapsed: Bool
     let shape: S
 
     func body(content: Content) -> some View {
         content.background {
-            if !collapsed {
-                Color.clear.glassPanel(in: shape)
-            }
+            Color.clear.glassPanel(in: shape)
+                .opacity(collapsed ? 0 : 1)
         }
     }
 }

@@ -60,6 +60,28 @@ struct MinePage<Content: View, Pinned: View>: View {
     }
 
     var body: some View {
+        page
+            .themePage(.settings)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .hidesRootTabBar()
+    }
+
+    @ViewBuilder
+    private var page: some View {
+        if hasPinned {
+            // 有钉住的预览时：预览在上、列表在下（v0.60.9）。以前预览放在滚动视图的顶部安全区里，
+            // 列表会从预览后面滚过去，透过预览四周的空隙和半透明底看到一层层文字，像重影；现在列表在预览下沿被裁掉
+            VStack(spacing: 0) {
+                pinned
+                scroll
+            }
+        } else {
+            scroll
+        }
+    }
+
+    private var scroll: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) { content }
                 .padding(.horizontal, 16)
@@ -69,18 +91,17 @@ struct MinePage<Content: View, Pinned: View>: View {
                 .frame(maxWidth: .infinity)
         }
         .scrollContentBackground(.hidden)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if hasPinned { pinned }
-        }
-        .themePage(.settings)
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
-        .hidesRootTabBar()
     }
 }
 
 /// 钉住的预览浮窗（通用版，样子和标题编辑器的预览浮窗一致）：标题行可收起 / 展开（按页面分别记住），
-/// 键盘弹出时暂时收起。内容由页面自己给（要按真实参数画）
+/// 键盘弹出时暂时收起。内容由页面自己给（要按真实参数画）。
+///
+/// v0.60.9 收起 / 展开重写：以前展开时内容从上方「滑进来」（move(edge: .top)），又没有裁切，
+/// 滑动中的内容压在「预览」标题行和页面标题上面，和淡入淡出叠在一起像残影；收起时也一样。
+/// 现在内容一直留在原位，只把卡片的高度在 0 和内容高度之间做动画，卡片外的部分裁掉，同时淡入淡出——
+/// 内容不移动、不重建（标题样式的预览图也不用重画）。
+/// 拖滑杆时（SliderDragState）卡片高度锁住：内容变高变矮时按比例缩放，不会把下面的列表顶得上下跳
 struct PinnedPreviewDock<Content: View>: View {
     let title: String
     /// 记住收起状态用的键
@@ -88,6 +109,11 @@ struct PinnedPreviewDock<Content: View>: View {
     let content: Content
     @AppStorage private var collapsed: Bool
     @State private var keyboardShown = false
+    /// 内容的自然高度
+    @State private var contentHeight: CGFloat = 0
+    /// 拖滑杆时锁住的高度
+    @State private var lockedHeight: CGFloat?
+    @ObservedObject private var drag = SliderDragState.shared
 
     init(title: String = "预览", storageKey: String, @ViewBuilder content: () -> Content) {
         self.title = title
@@ -98,14 +124,29 @@ struct PinnedPreviewDock<Content: View>: View {
 
     private var isCollapsed: Bool { collapsed || keyboardShown }
 
+    /// 内容区在排版里占的高度：收起 0；拖动中锁住；其余跟内容走
+    private var shownHeight: CGFloat? {
+        if isCollapsed { return 0 }
+        return lockedHeight
+    }
+
+    /// 拖动中内容比锁住的高度高时，按比例缩小到放得下
+    private var fitScale: CGFloat {
+        guard let lockedHeight, contentHeight > lockedHeight, contentHeight > 0 else { return 1 }
+        return max(lockedHeight / contentHeight, 0.3)
+    }
+
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
         VStack(spacing: 0) {
             Button {
-                if keyboardShown {
-                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                    collapsed = false
-                } else {
-                    collapsed.toggle()
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    if keyboardShown {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        collapsed = false
+                    } else {
+                        collapsed.toggle()
+                    }
                 }
             } label: {
                 HStack(spacing: 6) {
@@ -123,28 +164,50 @@ struct PinnedPreviewDock<Content: View>: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(isCollapsed ? "展开\(title)" : "收起\(title)")
-            if !isCollapsed {
-                content
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 8)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-            }
+            content
+                .padding(.horizontal, 8)
+                .padding(.bottom, 8)
+                .fixedSize(horizontal: false, vertical: true)
+                .background {
+                    GeometryReader { proxy in
+                        Color.clear
+                            .onAppear { contentHeight = proxy.size.height }
+                            .onChange(of: proxy.size.height) { _, newValue in contentHeight = newValue }
+                    }
+                }
+                .scaleEffect(fitScale, anchor: .top)
+                .frame(height: shownHeight, alignment: .top)
+                .clipped()
+                .opacity(isCollapsed ? 0 : 1)
+                .allowsHitTesting(!isCollapsed)
+                .accessibilityHidden(isCollapsed)
         }
+        // 卡片外的部分一律裁掉：动画中途内容也不会画到标题行、页面标题上
+        .clipShape(shape)
         .background {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
+            shape
                 .fill(.regularMaterial)
                 .shadow(color: .black.opacity(0.14), radius: 14, y: 4)
         }
-        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.primary.opacity(0.06)))
+        .overlay(shape.stroke(Color.primary.opacity(0.06)))
         .frame(maxWidth: 720)
         .padding(.horizontal, 12)
         .padding(.top, 6)
         .padding(.bottom, 6)
         .frame(maxWidth: .infinity)
-        .animation(.spring(response: 0.32, dampingFraction: 0.88), value: collapsed)
-        .animation(.easeOut(duration: 0.2), value: keyboardShown)
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardShown = true }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardShown = false }
+        .onChange(of: drag.isDragging) { _, dragging in
+            if dragging {
+                if !isCollapsed, contentHeight > 0 { lockedHeight = contentHeight }
+            } else if lockedHeight != nil {
+                withAnimation(.easeOut(duration: 0.2)) { lockedHeight = nil }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            withAnimation(.easeOut(duration: 0.2)) { keyboardShown = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            withAnimation(.easeOut(duration: 0.2)) { keyboardShown = false }
+        }
     }
 }
 
