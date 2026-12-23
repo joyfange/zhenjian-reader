@@ -102,7 +102,8 @@ enum RootTab: Hashable, CaseIterable {
 
 /// 底部玻璃标签栏：书架、笔记、统计、我的 + 搜索
 struct RootView: View {
-    @EnvironmentObject private var settings: ReaderSettings
+    /// 只在点按时读（开书取纸色等），不订阅变化（见 ReaderSettings.shared）
+    private var settings: ReaderSettings { .shared }
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.modelContext) private var context
     @ObservedObject private var router = AppRouter.shared

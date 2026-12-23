@@ -88,12 +88,10 @@ struct ValueSlider: View {
     }
 
     private var compactBody: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 4) {
             titleLabel.lineLimit(1).frame(minWidth: 64, alignment: .leading)
             stepButton("minus", delta: -step)
-            Slider(value: Binding(get: { shownValue }, set: { drag($0) }), in: range,
-                   onEditingChanged: { isEditing in editingChanged(isEditing) })
-            .accessibilityLabel(title)
+            track
             stepButton("plus", delta: step)
             // 数值放在小胶囊里（和完整样式一致），看得出能点：点一下直接输入
             Button {
@@ -137,11 +135,9 @@ struct ValueSlider: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(title) \(label(value))，点按输入")
             }
-            HStack(spacing: 10) {
+            HStack(spacing: 6) {
                 stepButton("minus", delta: -step)
-                Slider(value: Binding(get: { shownValue }, set: { drag($0) }), in: range,
-                       onEditingChanged: { isEditing in editingChanged(isEditing) })
-                .accessibilityLabel(title)
+                track
                 stepButton("plus", delta: step)
             }
             if let note {
@@ -152,6 +148,18 @@ struct ValueSlider: View {
             }
         }
         .padding(.vertical, 9)
+    }
+
+    /// 胶囊滑杆（v0.61.0，见 PillSlider.swift）：拖动中显示拖动值，按格去重、限频写回
+    private var track: some View {
+        PillTrack(value: shownValue, range: range, step: step,
+                  accessibilityTitle: title, accessibilityValueText: label(snap(shownValue)),
+                  onBegin: { editingChanged(true) },
+                  onChange: { drag($0) },
+                  onEnd: { editingChanged(false) },
+                  onStep: { direction in
+                      value = snap(value + Double(direction) * step)
+                  })
     }
 
     /// 开始 / 结束拖动：登记到 SliderDragState（钉住的预览在拖动时不改变高度，页面不会在手指下面跳动）
@@ -173,8 +181,13 @@ struct ValueSlider: View {
         if let previous = dragValue, previous != clamped, clamped == range.lowerBound || clamped == range.upperBound {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
-        dragValue = clamped
         let snapped = snap(clamped)
+        // 格数不多时每走一格轻轻「嗒」一下（精确到格，不用盯着数字）
+        if step > 0, (range.upperBound - range.lowerBound) / step <= 120,
+           let previous = dragValue, snap(previous) != snapped {
+            self.throttle.tick()
+        }
+        dragValue = clamped
         let throttle = self.throttle
         let binding = $value
         throttle.pending = snapped
@@ -218,21 +231,11 @@ struct ValueSlider: View {
 
     private func stepButton(_ icon: String, delta: Double) -> some View {
         let enabled = delta < 0 ? value > range.lowerBound + step / 2 : value < range.upperBound - step / 2
-        return Button {
+        // 按住连续加减（buttonRepeatBehavior），一格一格地精确调
+        return PillStepButton(systemImage: icon, enabled: enabled,
+                              accessibilityTitle: delta < 0 ? "减小\(title)" : "增大\(title)") {
             value = snap(value + delta)
-            UISelectionFeedbackGenerator().selectionChanged()
-        } label: {
-            // 加减号跟随主题强调色（白色符号 + 强调色圆底）
-            Image(systemName: "\(icon).circle.fill")
-                .font(.system(size: 22))
-                .symbolRenderingMode(.palette)
-                .foregroundStyle(Color.white, enabled ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.secondary.opacity(0.3)))
-                .frame(width: 28, height: 28)
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .accessibilityLabel(delta < 0 ? "减小\(title)" : "增大\(title)")
     }
 }
 
@@ -264,6 +267,17 @@ final class ValueSliderThrottle: @unchecked Sendable {
     var work: DispatchWorkItem?
     /// 这次拖动已经登记到 SliderDragState
     var registered = false
+
+    private var lastTick: CFTimeInterval = 0
+    private lazy var feedback = UISelectionFeedbackGenerator()
+
+    /// 走一格的轻震（最多约每秒 25 次，快速拖动时不会连成一片）
+    func tick() {
+        let now = CACurrentMediaTime()
+        guard now - lastTick > 0.04 else { return }
+        lastTick = now
+        feedback.selectionChanged()
+    }
 
     func flush(into binding: Binding<Double>) {
         guard let value = pending else { return }

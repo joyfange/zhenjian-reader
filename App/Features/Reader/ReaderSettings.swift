@@ -145,6 +145,10 @@ struct LayoutStyle: Hashable {
 // MARK: - 设置
 
 final class ReaderSettings: ObservableObject {
+    /// 全 App 共用的一份（App 启动时创建）。只在点按时读设置的页面（书架、笔记、统计……开书时取纸色）用它，
+    /// 不用 @EnvironmentObject 订阅：否则在阅读页拖一下滑杆，后面整个书架、统计页也跟着每一格重画一遍
+    static let shared = ReaderSettings()
+
     private let defaults = UserDefaults.standard
 
     @Published var fontSize: Double { didSet { save(fontSize, Keys.fontSize) } }
@@ -176,9 +180,22 @@ final class ReaderSettings: ObservableObject {
     @Published var showFooter: Bool { didSet { save(showFooter, Keys.showFooter) } }
     /// 页眉页脚每格显示的内容与样式
     @Published var tipConfig: ReaderTipConfig {
-        didSet {
-            if let data = try? JSONEncoder().encode(tipConfig) { UserDefaults.standard.set(data, forKey: Keys.tipConfig) }
-        }
+        // 拖页眉页脚边距滑杆时每一格都会改：合并成停下 0.4 秒后存一次（切到后台时立刻存）
+        didSet { scheduleTipConfigSave() }
+    }
+    private var tipSaveWork: DispatchWorkItem?
+
+    private func scheduleTipConfigSave() {
+        tipSaveWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.saveTipConfigNow() }
+        tipSaveWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+
+    func saveTipConfigNow() {
+        tipSaveWork?.cancel()
+        tipSaveWork = nil
+        if let data = try? JSONEncoder().encode(tipConfig) { UserDefaults.standard.set(data, forKey: Keys.tipConfig) }
     }
     @Published var keepScreenOn: Bool { didSet { save(keepScreenOn, Keys.keepScreenOn) } }
     @Published var useSystemBrightness: Bool { didSet { save(useSystemBrightness, Keys.useSystemBrightness) } }
@@ -267,6 +284,11 @@ final class ReaderSettings: ObservableObject {
         }
         migrateCustomTheme()
         validateThemes()
+        NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil,
+                                               queue: .main) { [weak self] _ in
+            guard let self, self.tipSaveWork != nil else { return }
+            self.saveTipConfigNow()
+        }
     }
 
     /// 旧版的「自定义」主题转成一个新建主题（只做一次）

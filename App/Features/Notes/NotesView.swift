@@ -4,7 +4,8 @@ import SwiftData
 /// 笔记：所有书的划线、想法、书签，按书分组；可搜索、筛选（类型 / 颜色 / 笔 / #标签）、排序，
 /// 点一条回到原文，长按编辑、复制带出处、做书摘卡片；顶部「回顾」每天换一条以前划过的句子；可导出 Markdown / 纯文本
 struct NotesView: View {
-    @EnvironmentObject private var settings: ReaderSettings
+    /// 只在点按时读（开书取纸色等），不订阅变化（见 ReaderSettings.shared）
+    private var settings: ReaderSettings { .shared }
     @Environment(\.modelContext) private var context
     @Environment(\.colorScheme) private var colorScheme
     @Query(sort: [SortDescriptor(\Annotation.createdAt, order: .reverse)]) private var annotations: [Annotation]

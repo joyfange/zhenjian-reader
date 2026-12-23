@@ -3,7 +3,8 @@ import SwiftData
 
 /// 搜索：书名作者即时筛选；「搜索正文」在全书架里找，结果带上下文，点了直达那一页
 struct LibrarySearchView: View {
-    @EnvironmentObject private var settings: ReaderSettings
+    /// 只在点按时读（开书取纸色等），不订阅变化（见 ReaderSettings.shared）
+    private var settings: ReaderSettings { .shared }
     @Environment(\.colorScheme) private var colorScheme
     @Query private var books: [Book]
     @AppStorage("search.recent") private var recentRaw = ""

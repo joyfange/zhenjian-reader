@@ -5,7 +5,8 @@ import PhotosUI
 /// 书籍详情：模糊封面做背景，书名作者、格式大小、阅读进度与时长、目录、笔记，常用操作
 struct BookDetailView: View {
     let book: Book
-    @EnvironmentObject private var settings: ReaderSettings
+    /// 只在点按时读（开书取纸色等），不订阅变化（见 ReaderSettings.shared）
+    private var settings: ReaderSettings { .shared }
     @Environment(\.modelContext) private var context
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss

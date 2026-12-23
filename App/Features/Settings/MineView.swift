@@ -3,7 +3,8 @@ import SwiftData
 
 /// 我的（参考 主流阅读软件：大标题 + App 卡片 + 分组圆角设置卡片；主流阅读软件：数据概览）
 struct MineView: View {
-    @EnvironmentObject private var settings: ReaderSettings
+    /// 只往下一级页面传（下一级自己订阅变化），这一页本身不显示设置（见 ReaderSettings.shared）
+    private var settings: ReaderSettings { .shared }
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var rules = ReplaceRuleStore.shared
     @ObservedObject private var tocRules = TXTTocRuleStore.shared

@@ -362,8 +362,7 @@ class ReaderPagerController: UIViewController {
     @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
         // 阅读设置等弹窗开着（背景可交互）：点正文和以前点压暗的背景一样，只收起弹窗
         if vm.backgroundSheetOpen {
-            vm.showSettings = false
-            vm.showNoteSettings = false
+            vm.closeBackgroundPanels()
             return
         }
         if isOnSelectionHandle(recognizer.location(in: view)) { return }
@@ -764,7 +763,8 @@ final class CoverPager: ReaderPagerController, UIGestureRecognizerDelegate {
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard gestureRecognizer === pan, !isAnimating, incoming == nil,
-              !isOnSelectionHandle(pan.location(in: view)) else { return false }
+              !isOnSelectionHandle(pan.location(in: view)),
+              !vm.isOverOverlay(view.convert(pan.location(in: view), to: nil)) else { return false }
         let velocity = pan.velocity(in: view)
         return abs(velocity.x) > abs(velocity.y)
     }
@@ -857,6 +857,8 @@ final class ScrollPager: ReaderPagerController, UITableViewDataSource, UITableVi
     private var windowChapters: ClosedRange<Int> = 0...0
     private var lastReported: PagePosition?
     private var isAdjusting = false
+    /// 上次 reload 时的页高（重排后按比例保留页内位置）
+    private var lastRowHeight: CGFloat = 0
 
     private var rowHeight: CGFloat { max(vm.geometry.textFrame.height, 1) }
     /// 章首头图「顶到屏幕顶边」时正文区上方那一截（滚动时跟着章首一起走）
@@ -976,6 +978,13 @@ final class ScrollPager: ReaderPagerController, UITableViewDataSource, UITableVi
     override func reload() {
         super.reload()
         guard isViewLoaded else { return }
+        // 重排（字号、边距、页眉页脚……）而不是跳转：保留在这一页里滚到的位置（按页高的比例），
+        // 以前每次重排都退回这一页的顶端，拖一下滑杆画面就往上跳一截
+        var intraPage: CGFloat = 0
+        if vm.relayoutReloadToken == vm.reloadToken, lastRowHeight > 0, let last = lastReported,
+           let oldIndex = rows.firstIndex(of: last) {
+            intraPage = min(max(table.contentOffset.y / lastRowHeight - CGFloat(oldIndex), -0.5), 0.5)
+        }
         let palette = vm.style.palette
         backgroundImage.image = palette.backgroundImagePath.flatMap { ReaderImageCache.image(at: $0) }
         header.isHidden = !vm.geometry.showHeader
@@ -986,7 +995,9 @@ final class ScrollPager: ReaderPagerController, UITableViewDataSource, UITableVi
         table.reloadData()
         table.layoutIfNeeded()
         let index = rows.firstIndex(of: vm.position) ?? 0
-        table.contentOffset = CGPoint(x: 0, y: CGFloat(index) * rowHeight)
+        let maxY = max(table.contentSize.height - table.bounds.height, 0)
+        table.contentOffset = CGPoint(x: 0, y: min(max((CGFloat(index) + intraPage) * rowHeight, 0), maxY))
+        lastRowHeight = rowHeight
         isAdjusting = false
         lastReported = vm.position
         updateLabels(vm.position)

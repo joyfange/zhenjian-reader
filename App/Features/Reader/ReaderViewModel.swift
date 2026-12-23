@@ -3,6 +3,7 @@ import UIKit
 import QuartzCore
 import CoreText
 import SwiftData
+import Combine
 
 struct PagePosition: Equatable, Hashable {
     var chapter: Int
@@ -154,7 +155,11 @@ struct ChapterTextBuilder: @unchecked Sendable {
 final class ReaderViewModel: ObservableObject {
     let book: Book
     /// 显示用的章节（章节名已做替换净化与繁简转换）
-    private(set) var chapters: [Chapter]
+    private(set) var chapters: [Chapter] {
+        didSet { chapterTitles = chapters.map(\.title) }
+    }
+    /// 章节名列表（阅读设置弹窗用；只在章节变化时重算，拖滑杆时不用每次把几千章的名字再拼一遍）
+    private(set) var chapterTitles: [String] = []
     /// 存储里的原始章节
     private var rawChapters: [Chapter]
     private let source: NSString
@@ -199,6 +204,7 @@ final class ReaderViewModel: ObservableObject {
         if jumpOrigin != nil { active.append(OverlayKey.jumpBack) }
         if showReadAloud { active.append(OverlayKey.readAloud) }
         if autoPaging && !showMenu && selection == nil { active.append(OverlayKey.autoPage) }
+        if layoutPanel != nil { active.append(OverlayKey.layoutPanel) }
         return active.contains { overlayRects[$0]?.contains(windowPoint) == true }
     }
 
@@ -208,6 +214,7 @@ final class ReaderViewModel: ObservableObject {
         static let jumpBack = "jumpBack"
         static let readAloud = "readAloud"
         static let autoPage = "autoPage"
+        static let layoutPanel = "layoutPanel"
     }
 
     /// 底部浮层（自动翻页条、返回胶囊、朗读跟随提示）离底部安全区的距离：放在页脚文字上方 12pt，永不压住页脚。
@@ -256,11 +263,21 @@ final class ReaderViewModel: ObservableObject {
     }
 
     /// 背景不压暗、正文还能翻页的弹窗（阅读设置、笔记颜色与划线）开着：点正文只收起弹窗，不呼出菜单、不选字
-    var backgroundSheetOpen: Bool { showSettings || showNoteSettings }
+    var backgroundSheetOpen: Bool { showSettings || showNoteSettings || layoutPanel != nil }
+
+    /// 排版浮窗（v0.61.0）：浮在真实页面上改正文、页面边距、页眉页脚；nil 为收起。值是打开时定位到的那一栏
+    @Published var layoutPanel: ReaderLayoutSection?
+
+    /// 收起背景可交互的弹窗和排版浮窗（点正文时）
+    func closeBackgroundPanels() {
+        if showSettings { showSettings = false }
+        if showNoteSettings { showNoteSettings = false }
+        if layoutPanel != nil { layoutPanel = nil }
+    }
 
     /// 菜单、面板、选择打开时自动阅读暂停
     var autoPagePaused: Bool {
-        showMenu || selection != nil || showTOC || showSettings || showSearch || showReadAloud
+        showMenu || selection != nil || showTOC || showSettings || showSearch || showReadAloud || layoutPanel != nil
     }
     @Published var showTOC = false
     @Published var showSettings = false
@@ -348,6 +365,7 @@ final class ReaderViewModel: ObservableObject {
             rawChapters = valid.isEmpty ? [Chapter(title: book.title, start: 0, length: ns.length)] : valid
         }
         chapters = rawChapters
+        chapterTitles = rawChapters.map(\.title)
     }
 
     var isTXT: Bool { !isEPUB }
@@ -409,8 +427,18 @@ final class ReaderViewModel: ObservableObject {
     var currentChapterTitle: String { chapters[position.chapter].title }
 
     /// 当前章开头几段正文（标题样式预览用真实内容）
+    private var sampleCache: (chapter: Int, token: Int, text: String)?
+
     var currentChapterSample: String {
         guard isConfigured, chapters.indices.contains(position.chapter) else { return "" }
+        // 阅读页每次刷新都会取它（阅读设置弹窗的参数）：同一章、同一次排版只算一次
+        if let cached = sampleCache, cached.chapter == position.chapter, cached.token == reloadToken { return cached.text }
+        let text = makeChapterSample()
+        sampleCache = (position.chapter, reloadToken, text)
+        return text
+    }
+
+    private func makeChapterSample() -> String {
         let title = chapters[position.chapter].title.trimmingCharacters(in: .whitespacesAndNewlines)
         let paragraphs = layout(for: position.chapter).text.string
             .components(separatedBy: CharacterSet.newlines)
@@ -457,51 +485,134 @@ final class ReaderViewModel: ObservableObject {
         lastConfigureEnd = CACurrentMediaTime()
     }
 
-    /// 连续重排时锚定的那个字（v0.60.9）：以前每次重排都取「当前页第一个字」当锚点，重排后落到包含它的那页，
-    /// 新页的第一个字又在它前面——拖一次滑杆重排几十次，位置就一页页往前漂，最后退回到章首。
-    /// 现在只要还停在上次重排后的那一页，就继续用最初那个字找页
-    private var relayoutAnchor: (offset: Int, position: PagePosition)?
+    /// 连续重排时锚定的那一页（v0.61.0）：记下重排前这一页的文字范围，重排后显示和它重叠最多的那一页。
+    /// v0.60.9 只记这一页的第一个字、重排后显示「包含这个字的那一页」：正文区变高（页眉页脚边距、上下边距调小）时，
+    /// 这个字会被挤到上一页的最后一行，于是显示的是上一页——在章节第二页时就是带头图的章首页（录屏里的「跳回章首」）。
+    /// 只要还停在上次重排后的那一页，就一直用最初那一页的范围，连续拖滑杆也不会一页页漂走
+    private var relayoutAnchor: (range: NSRange, position: PagePosition)?
+    /// 最近一次重排（不是跳转）对应的 reloadToken：滚动模式据此保留这一页里滚到的位置
+    private(set) var relayoutReloadToken = -1
+    /// 拖滑杆时用了「只重新分页、不重建正文」的快速重排：松手后要按新尺寸完整重排一次
+    private var needsExactRelayout = false
+    /// 最近一次请求的尺寸和排版（松手后的完整重排用）
+    private var lastRequested: (geometry: PageGeometry, style: LayoutStyle)?
+    private var dragObserver: AnyCancellable?
+
+    /// 在新的分页里找和原来那一页重叠最多的页；一样多时取原来那页第一个字所在的页
+    nonisolated static func bestPage(_ pages: [NSRange], for anchor: NSRange) -> Int {
+        guard !pages.isEmpty else { return 0 }
+        let first = pages.lastIndex(where: { $0.location <= anchor.location }) ?? 0
+        guard anchor.length > 0, first + 1 < pages.count else { return first }
+        func overlap(_ index: Int) -> Int {
+            let page = pages[index]
+            let start = max(page.location, anchor.location)
+            let end = min(NSMaxRange(page), NSMaxRange(anchor))
+            return max(end - start, 0)
+        }
+        return overlap(first + 1) > overlap(first) ? first + 1 : first
+    }
 
     /// 尺寸或排版参数变化时重新分页，并保持当前阅读位置
-    func configure(geometry newGeometry: PageGeometry, style requestedStyle: LayoutStyle) {
+    func configure(geometry newGeometry: PageGeometry, style requestedStyle: LayoutStyle, force: Bool = false) {
         guard newGeometry.size.width > 0, newGeometry.size.height > 0 else { return }
         let newStyle = requestedStyle
-        if isConfigured && newGeometry == geometry && newStyle == style { return }
+        lastRequested = (newGeometry, newStyle)
+        if isConfigured && !force && !needsExactRelayout && newGeometry == geometry && newStyle == style { return }
+
+        // 只是页眉页脚的位置、内容变了（左右边距、显示哪几项、分隔线……），正文区和排版都没变：不用重新分页，原地重画
+        if isConfigured, !force, !needsExactRelayout, newStyle == style,
+           newGeometry.textFrame == geometry.textFrame, newGeometry.size.width == geometry.size.width {
+            geometry = newGeometry
+            relayoutReloadToken = reloadToken + 1
+            reloadToken += 1
+            return
+        }
 
         let anchorChapter: Int
-        let anchorOffset: Int
+        let anchorRange: NSRange
         if isConfigured {
             anchorChapter = position.chapter
             if let sticky = relayoutAnchor, sticky.position == position {
-                anchorOffset = sticky.offset
+                anchorRange = sticky.range
             } else {
-                anchorOffset = offset(of: position)
+                anchorRange = pageRange(of: position)
             }
         } else {
             anchorChapter = min(max(book.chapterIndex, 0), chapters.count - 1)
-            anchorOffset = book.chapterOffset
+            anchorRange = NSRange(location: max(book.chapterOffset, 0), length: 0)
         }
+
+        // 拖滑杆时只是正文区变高变矮（宽度、排版参数都没变）：沿用这一章排好的正文，只按新高度重新分页，
+        // 不重建正文、不重画章首头图；松手后再完整重排一次（见 finishDragRelayout）
+        let quick = isConfigured && !force && SliderDragState.shared.isDragging && newStyle == style
+            && newGeometry.textFrame.width == geometry.textFrame.width && newGeometry.size.width == geometry.size.width
+            && cache[anchorChapter] != nil
 
         // 繁简转换变了：上次搜索的结果文字和位置都对不上了
         if isConfigured, newStyle.conversion != style.conversion { lastSearch = nil }
+        let wasConfigured = isConfigured
         geometry = newGeometry
-        style = newStyle
-        HighlightColors.setThemeAccent(TitleThemeColors(palette: newStyle.palette).accent)
-        processor = ReplaceRuleStore.shared.processor(bookTitle: book.title, conversion: newStyle.conversion)
-        rebuildDisplayChapters()
-        cache.removeAll()
-        resolvedHighlights.removeAll()
         selection = nil
         searchMark = nil
         // 转屏、改字号后标记换了位置：收起想法气泡，免得指着旧位置
         notePeek = nil
 
+        if quick, let old = cache[anchorChapter] {
+            let pages = Paginator.paginate(old.framesetter, length: old.text.length, size: geometry.textFrame.size,
+                                           vertical: style.vertical)
+            cache.removeAll()
+            resolvedHighlights.removeAll()
+            cache[anchorChapter] = ChapterLayout(text: old.text, framesetter: old.framesetter, pages: pages,
+                                                 backgroundImagePath: old.backgroundImagePath, anchors: old.anchors)
+            needsExactRelayout = true
+        } else {
+            style = newStyle
+            HighlightColors.setThemeAccent(TitleThemeColors(palette: newStyle.palette).accent)
+            processor = ReplaceRuleStore.shared.processor(bookTitle: book.title, conversion: newStyle.conversion)
+            rebuildDisplayChapters()
+            cache.removeAll()
+            resolvedHighlights.removeAll()
+            needsExactRelayout = false
+        }
+
         let pages = layout(for: anchorChapter).pages
-        let pageIndex = pages.lastIndex(where: { $0.location <= anchorOffset }) ?? 0
+        let pageIndex = Self.bestPage(pages, for: anchorRange)
         position = PagePosition(chapter: anchorChapter, page: pageIndex)
-        relayoutAnchor = (anchorOffset, position)
+        relayoutAnchor = (anchorRange, position)
+        if wasConfigured {
+            // 进度记成现在这一页（下次打开、目录里的进度都对得上）；不算翻页
+            book.chapterOffset = pageIndex < pages.count ? pages[pageIndex].location : 0
+            book.progress = progress(of: position)
+            relayoutReloadToken = reloadToken + 1
+        }
         isConfigured = true
         reloadToken += 1
+        if dragObserver == nil {
+            dragObserver = SliderDragState.shared.$isDragging
+                .removeDuplicates()
+                .sink { [weak self] dragging in
+                    guard !dragging else { return }
+                    // 等松手时写回的最后一格先进合并队列（它会走完整重排），没有的话再补一次
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { self?.finishDragRelayout() }
+                }
+        }
+    }
+
+    /// 松手后：拖动中用过快速重排的话，按最后的尺寸完整重排一次（章首头图、插图大小都按新尺寸重画）
+    func finishDragRelayout() {
+        guard needsExactRelayout, let last = lastRequested else { return }
+        if configureScheduled {
+            // 合并中的那一次马上就排，它会走完整重排
+            return
+        }
+        pendingConfigure = nil
+        configure(geometry: last.geometry, style: last.style, force: true)
+        lastConfigureEnd = CACurrentMediaTime()
+    }
+
+    private func pageRange(of p: PagePosition) -> NSRange {
+        let pages = layout(for: p.chapter).pages
+        return p.page < pages.count ? pages[p.page] : NSRange(location: 0, length: 0)
     }
 
     func layout(for index: Int) -> ChapterLayout {

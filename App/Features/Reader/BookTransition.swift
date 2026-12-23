@@ -278,10 +278,17 @@ enum BookOpener {
             present()
             return
         }
+        // v0.61.0 开书「闪一下」的根源：以前先显示（透明的）动画层、藏起书架上的封面，32ms 以后才截书架垫到动画层底下。
+        // 录屏里点书后约 17–83ms（4 帧）书架上所有玻璃控件（搜索框、继续阅读卡片、筛选胶囊、底部标签栏）整体变了一下色
+        // （标签栏 RGB 254,254,245 → 254,248,238 → 回来），这段时间看到的是底下正在重画的真实书架，然后才被截图盖住。
+        // 现在第一帧就先把此刻屏幕上的书架原样复制（afterScreenUpdates: false，不触发重画，和屏幕逐像素一致）垫在最底下，
+        // 底下的书架怎么重画、藏封面、弹出阅读页都看不到。复制里那本书的封面被动画里的纸面盖住（纸面从封面大小长到整屏，始终比封面大）
+        let firstShelf = window.snapshotView(afterScreenUpdates: false)
         generation += 1
         let token = generation
         let cover = coverImage ?? snapshot(of: window, rect: frame)
         center.coverImage = cover
+
 
         let host = UIWindow(windowScene: scene)
         host.frame = bounds
@@ -291,6 +298,11 @@ enum BookOpener {
         let root = BookOverlayRootController()
         root.view.backgroundColor = .clear
         host.rootViewController = root
+        if let firstShelf {
+            firstShelf.frame = root.view.bounds
+            firstShelf.isUserInteractionEnabled = false
+            root.view.addSubview(firstShelf)
+        }
 
         let paper = UIView(frame: bounds)
         paper.backgroundColor = paperColor
@@ -310,11 +322,14 @@ enum BookOpener {
             // 以前用 drawHierarchy 画成图片，玻璃材质（搜索框、底栏）画出来偏暗，开书时就像先暗一下、合书后再亮回来
             center.shelfSnapshot = snapshot(of: window, rect: bounds)
             if let replica = window.snapshotView(afterScreenUpdates: true) {
+                // 这一份（封面已藏起）留给合书动画垫底；开书动画底下已经有第一帧的书架，不再换
                 center.shelfReplica = replica
-                replica.frame = root.view.bounds
-                replica.isUserInteractionEnabled = false
-                root.view.insertSubview(replica, at: 0)
-            } else if let shelf = center.shelfSnapshot {
+                if firstShelf == nil {
+                    replica.frame = root.view.bounds
+                    replica.isUserInteractionEnabled = false
+                    root.view.insertSubview(replica, at: 0)
+                }
+            } else if firstShelf == nil, let shelf = center.shelfSnapshot {
                 let shelfView = UIImageView(image: shelf)
                 shelfView.frame = root.view.bounds
                 root.view.insertSubview(shelfView, at: 0)

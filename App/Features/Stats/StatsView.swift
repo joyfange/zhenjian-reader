@@ -5,7 +5,8 @@ import Charts
 /// 阅读统计（参考 主流阅读软件 的今日卡片 + 概览网格 + 热力图，主流阅读软件 的时间范围切换 + 排行）
 struct StatsView: View {
     @ObservedObject private var stats = ReadingStatsStore.shared
-    @EnvironmentObject private var settings: ReaderSettings
+    /// 只在点按时读（开书取纸色等），不订阅变化（见 ReaderSettings.shared）
+    private var settings: ReaderSettings { .shared }
     @Environment(\.colorScheme) private var colorScheme
 
     /// 统计页用自己的多彩配色，不跟随主题强调色；今日卡片的渐变每次打开统计页随机一套
@@ -681,7 +682,8 @@ enum StatsPalette {
 
 struct ReadRecordsView: View {
     @ObservedObject private var stats = ReadingStatsStore.shared
-    @EnvironmentObject private var settings: ReaderSettings
+    /// 只在点按时读（开书取纸色等），不订阅变化（见 ReaderSettings.shared）
+    private var settings: ReaderSettings { .shared }
     @Environment(\.colorScheme) private var colorScheme
     @Query private var books: [Book]
     @State private var query = ""

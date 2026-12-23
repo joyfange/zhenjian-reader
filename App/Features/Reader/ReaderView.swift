@@ -136,7 +136,14 @@ struct ReaderView: View {
                         .readerChrome(dark: palette.isDark)
                         .transition(.opacity)
                 }
+                // 排版浮窗（v0.61.0）：浮在真实页面上改正文、页边距、页眉页脚
+                if let section = vm.layoutPanel {
+                    ReaderLayoutPanel(vm: vm, settings: settings, systemDark: systemDark, initial: section)
+                        .readerChrome(dark: palette.isDark)
+                        .transition(.opacity.combined(with: .scale(scale: 0.97)))
+                }
             }
+            .animation(.spring(response: 0.34, dampingFraction: 0.9), value: vm.layoutPanel != nil)
             .animation(.easeOut(duration: 0.2), value: vm.selection)
             .animation(.easeOut(duration: 0.16), value: vm.notePeek)
             .animation(.spring(response: 0.32, dampingFraction: 0.86), value: vm.bookmarkToast?.id)
@@ -286,7 +293,7 @@ struct ReaderView: View {
         .sheet(isPresented: $vm.showSettings) {
             ReaderSettingsSheet(settings: settings, isEPUB: ["epub", "mobi"].contains(vm.book.format), systemDark: systemDark,
                                 focus: vm.settingsFocus, sampleTitle: vm.currentChapterTitle, bookID: vm.book.id.uuidString,
-                                sampleBody: vm.currentChapterSample, bookChapters: vm.chapters.map(\.title),
+                                sampleBody: vm.currentChapterSample, bookChapters: vm.chapterTitles,
                                 chapterSource: vm.titleChapterSource)
                 .readerSettingsSheet(detent: $settingsDetent)
         }
@@ -759,6 +766,11 @@ struct ReaderMenu: View {
         .accessibilityLabel(title)
     }
 
+    private func openLayoutPanel(_ section: ReaderLayoutSection) {
+        vm.showMenu = false
+        vm.layoutPanel = section
+    }
+
     private func openSettings(_ focus: ReaderSettingsSheet.Focus) {
         vm.settingsFocus = focus
         vm.showMenu = false
@@ -799,7 +811,8 @@ struct ReaderMenu: View {
             pageModeRow.dragFocus("-", dragging: draggingRow)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
                 if !isComic {
-                    styleTile("间距设置", icon: "text.alignleft") { showsSpacing = true }
+                    // 间距、页眉页脚改成浮在真实页面上的排版浮窗（v0.61.0），边改边看整页
+                    styleTile("间距设置", icon: "text.alignleft") { openLayoutPanel(.body) }
                     styleTile("标题样式", icon: "textformat") { openSettings(.titleStyle) }
                     styleTile("朗读设置", icon: "speaker.wave.2") {
                         vm.showMenu = false
@@ -816,7 +829,7 @@ struct ReaderMenu: View {
                     .accessibilityLabel("繁简转换")
                     styleTile("文字加粗", icon: "bold", active: settings.boldText) { settings.boldText.toggle() }
                 }
-                styleTile("页眉页脚", icon: "doc.text") { openSettings(.headerFooter) }
+                styleTile("页眉页脚", icon: "doc.text") { openLayoutPanel(.header) }
                 styleTile("主题背景", icon: "paintpalette") { openSettings(.theme) }
                 styleTile("更多设置", icon: "ellipsis.circle") { openSettings(.all) }
             }

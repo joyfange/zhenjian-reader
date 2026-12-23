@@ -3,7 +3,7 @@ import SwiftData
 
 @main
 struct ZhenjianReaderApp: App {
-    @StateObject private var settings = ReaderSettings()
+    @StateObject private var settings = ReaderSettings.shared
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     init() {

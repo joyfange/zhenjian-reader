@@ -31,7 +31,8 @@ struct BookshelfView: View {
     @Environment(\.appTheme) private var appTheme
     @Environment(\.modelContext) private var context
     @Environment(\.colorScheme) private var colorScheme
-    @EnvironmentObject private var settings: ReaderSettings
+    /// 只在点按时读（开书取纸色等），不订阅变化（见 ReaderSettings.shared）
+    private var settings: ReaderSettings { .shared }
     @Query private var books: [Book]
     @AppStorage("shelf.gridMode") private var gridMode = false
     @AppStorage("shelf.filter") private var filterRaw = ShelfFilter.all.rawValue

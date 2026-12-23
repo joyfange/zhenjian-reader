@@ -57,7 +57,7 @@ struct ReaderSettingsSheet: View {
                 // 阅读页样式面板的「更多设置」：按分类列出全部阅读设置
                 NavigationStack { moreSettings }
             } else if focus == .headerFooter {
-                NavigationStack { ReaderTipSettingsPage(settings: settings, systemDark: systemDark) }
+                NavigationStack { ReaderTipSettingsPage(settings: settings, systemDark: systemDark, showsPreview: false) }
             } else if focus == .highlight {
                 NavigationStack { ReaderHighlightSettingsPage(settings: settings, systemDark: systemDark) }
             } else if focus == .titleStyle {
@@ -378,7 +378,7 @@ struct ReaderSettingsSheet: View {
     private var displayCard: some View {
         SettingsCard(title: "显示") {
             NavigationLink {
-                ReaderTipSettingsPage(settings: settings, systemDark: systemDark)
+                ReaderTipSettingsPage(settings: settings, systemDark: systemDark, showsPreview: embedded)
             } label: {
                 HStack {
                     Text("页眉与页脚")

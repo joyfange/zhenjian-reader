@@ -566,6 +566,8 @@ final class ReaderTipBarView: UIView {
 struct ReaderTipSettingsPage: View {
     @ObservedObject var settings: ReaderSettings
     let systemDark: Bool
+    /// 钉在顶部的预览：从阅读页打开时后面就是真实页面，不再画预览（v0.61.0）
+    var showsPreview = true
     @State private var editingStart = false
     @State private var message: String?
 
@@ -583,11 +585,24 @@ struct ReaderTipSettingsPage: View {
 
     var body: some View {
         // 预览钉在顶部、按阅读页真实的尺寸和边距画；最常调的边距紧跟在预览下面（v0.60.8）
-        MinePage(title: "页眉与页脚", pinned: {
-            PinnedPreviewDock(title: editsStart ? "预览 · 章节首页" : "预览", storageKey: "tipSettings.previewCollapsed") {
-                ReaderTipLivePreview(settings: settings, systemDark: systemDark, editsStart: editsStart)
+        Group {
+            if showsPreview {
+                MinePage(title: "页眉与页脚", pinned: {
+                    PinnedPreviewDock(title: editsStart ? "预览 · 章节首页" : "预览", storageKey: "tipSettings.previewCollapsed") {
+                        ReaderTipLivePreview(settings: settings, systemDark: systemDark, editsStart: editsStart)
+                    }
+                }) { pageContent }
+            } else {
+                MinePage(title: "页眉与页脚") { pageContent }
             }
-        }) {
+        }
+        .alert(message ?? "", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+            Button("好", role: .cancel) {}
+        }
+    }
+
+    @ViewBuilder
+    private var pageContent: some View {
             if settings.showHeader || settings.showFooter {
                 positionSection
             }
@@ -667,10 +682,6 @@ struct ReaderTipSettingsPage: View {
                     editingStart = false
                 }
             }
-        }
-        .alert(message ?? "", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
-            Button("好", role: .cancel) {}
-        }
     }
 
     private var presetRow: some View {
@@ -823,13 +834,16 @@ struct ReaderTipSettingsPage: View {
 
 }
 
-/// 页眉页脚设置页的实时预览（v0.60.8）：按阅读页真实的屏幕尺寸、安全区、正文边距和页眉页脚四边边距排版
-/// （和 PageGeometry 同一套算法），再整体缩小。只画页面顶部、底部两条（中间正文省略），
-/// 浅色竖线是正文左右边缘：页眉页脚的左右边距从这里算起。以前的预览只把边距除以 8 近似，调了看不出真实效果
+/// 页眉页脚设置页的实时预览（「我的」里用；阅读页里直接改真实页面，不用它）。
+/// 按阅读页真实的屏幕尺寸、安全区、正文边距和页眉页脚四边边距排版（和 PageGeometry 同一套算法），再整体缩小。
+/// v0.61.0 重画：以前是上下两条小图中间一个「⋯」，正文是一道道灰条、两边还有强调色竖线，看起来像线框图。
+/// 现在是一张完整的小书页：页面底色、阴影，正文是真的字（阅读字体），中间一段淡出表示省略；
+/// 正文左右边缘的参考线只在拖滑杆时出现
 struct ReaderTipLivePreview: View {
     @ObservedObject var settings: ReaderSettings
     let systemDark: Bool
     let editsStart: Bool
+    @ObservedObject private var drag = SliderDragState.shared
 
     /// 阅读页的屏幕尺寸和安全区（取当前窗口；取不到时按常见的 6.1 英寸屏）
     private static func screen() -> (size: CGSize, insets: UIEdgeInsets) {
@@ -838,6 +852,13 @@ struct ReaderTipLivePreview: View {
         }
         return (CGSize(width: 393, height: 852), UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0))
     }
+
+    private static let sampleLines = [
+        "　　雨从傍晚一直下到深夜，檐下的灯笼被风吹得摇摇晃晃。",
+        "他把书合上，听着窗外的雨声，想起很多年前的那个夏天。",
+        "　　那时候巷口还有一家旧书店，老板总爱坐在门口晒太阳。",
+        "后来书店关了，巷子也拆了，只剩下这几本泛黄的旧书。"
+    ]
 
     var body: some View {
         let screen = Self.screen()
@@ -848,83 +869,102 @@ struct ReaderTipLivePreview: View {
         let text = geometry.textFrame
         let header = geometry.headerFrame
         let footer = geometry.footerFrame
-        // 顶部一条：页眉上方留一点到正文头两行；底部一条：正文最后两行到页脚下方
-        let topStart = settings.showHeader ? max(min(header.minY - 14, text.minY - 40), 0) : max(text.minY - 30, 0)
-        let topEnd = min(text.minY + 26, screen.size.height / 2)
-        let bottomStart = max(text.maxY - 26, screen.size.height / 2)
-        let bottomEnd = settings.showFooter ? min(max(footer.maxY + 14, text.maxY + 30), screen.size.height)
-                                            : min(text.maxY + 30, screen.size.height)
-        let gap: CGFloat = 22
-        let total = max(topEnd - topStart, 1) + gap + max(bottomEnd - bottomStart, 1)
+        let lineStep = CGFloat(settings.fontSize + settings.lineSpacing) * 1.2
+        // 顶部：屏幕顶边到正文头两行；底部：正文最后两行到屏幕底边
+        let topEnd = min(text.minY + lineStep * 2 + 4, screen.size.height / 2)
+        let bottomStart = max(text.maxY - lineStep * 2 - 4, screen.size.height / 2)
+        let fold: CGFloat = 26
+        let total = topEnd + fold + (screen.size.height - bottomStart)
         let palette = settings.palette(for: settings.effectiveTheme(systemDark: systemDark))
         var values = ReaderTipValues.sample
         if editsStart { values.page = 1 }
         let bars = settings.tipConfig.bars(chapterStart: values.isChapterStart)
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         return GeometryReader { proxy in
             let scale = proxy.size.width / screen.size.width
             VStack(spacing: 0) {
-                strip(geometry: geometry, palette: palette, values: values, bars: bars,
-                      from: topStart, to: topEnd, width: screen.size.width, scale: scale, top: true)
-                Text("⋯")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: proxy.size.width, height: gap * scale)
-                strip(geometry: geometry, palette: palette, values: values, bars: bars,
-                      from: bottomStart, to: bottomEnd, width: screen.size.width, scale: scale, top: false)
+                band(geometry: geometry, palette: palette, values: values, bars: bars,
+                     from: 0, to: topEnd, width: screen.size.width, scale: scale, top: true,
+                     lineStep: lineStep, header: header, footer: footer)
+                    .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.78),
+                                                 .init(color: .black.opacity(0.15), location: 1)],
+                                         startPoint: .top, endPoint: .bottom))
+                Color.clear.frame(height: fold * scale)
+                band(geometry: geometry, palette: palette, values: values, bars: bars,
+                     from: bottomStart, to: screen.size.height, width: screen.size.width, scale: scale, top: false,
+                     lineStep: lineStep, header: header, footer: footer)
+                    .mask(LinearGradient(stops: [.init(color: .black.opacity(0.15), location: 0), .init(color: .black, location: 0.22),
+                                                 .init(color: .black, location: 1)],
+                                         startPoint: .top, endPoint: .bottom))
             }
+            .background(Color(uiColor: palette.backgroundColor))
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
         }
-        .aspectRatio(screen.size.width / total, contentMode: .fit)
+        .aspectRatio(screen.size.width / max(total, 1), contentMode: .fit)
+        .padding(.horizontal, 22)
+        .padding(.vertical, 4)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("页眉页脚预览")
     }
 
-    private func strip(geometry: PageGeometry, palette: ReaderPalette, values: ReaderTipValues,
-                       bars: (header: ReaderTipBar?, footer: ReaderTipBar), from: CGFloat, to: CGFloat,
-                       width: CGFloat, scale: CGFloat, top: Bool) -> some View {
+    private func band(geometry: PageGeometry, palette: ReaderPalette, values: ReaderTipValues,
+                      bars: (header: ReaderTipBar?, footer: ReaderTipBar), from: CGFloat, to: CGFloat,
+                      width: CGFloat, scale: CGFloat, top: Bool, lineStep: CGFloat,
+                      header: CGRect, footer: CGRect) -> some View {
         let height = max(to - from, 1)
         let text = geometry.textFrame
         let ink = Color(uiColor: palette.textColor)
-        // 正文占位线：顶部条画正文开头两行，底部条画正文末尾两行
-        let lines: [CGFloat] = top ? [text.minY + 4, text.minY + 18] : [text.maxY - 24, text.maxY - 10]
+        let uiFont = LayoutStyle(fontSize: settings.fontSize, fontDesign: settings.fontDesign,
+                                 customFontName: settings.customFontName)
+            .font(size: settings.fontSize, weight: settings.boldText ? .semibold : .regular)
+        let bodyFont = Font(uiFont as CTFont)
+        // 正文：顶部画开头两行，底部画末尾两行（真的字，阅读字体和字号）
+        let lineTops: [CGFloat] = top ? [text.minY, text.minY + lineStep] : [text.maxY - lineStep * 2, text.maxY - lineStep]
+        let lineTexts = top ? Array(Self.sampleLines.prefix(2)) : Array(Self.sampleLines.suffix(2))
         return ZStack(alignment: .topLeading) {
             Color(uiColor: palette.backgroundColor)
-            // 正文左右边缘
-            Rectangle().fill(Color.accentColor.opacity(0.35))
-                .frame(width: 1, height: height)
-                .offset(x: text.minX)
-            Rectangle().fill(Color.accentColor.opacity(0.35))
-                .frame(width: 1, height: height)
-                .offset(x: text.maxX - 1)
-            ForEach(Array(lines.enumerated()), id: \.offset) { index, y in
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(ink.opacity(0.16))
-                    .frame(width: max(text.width - (index == 1 && !top ? text.width * 0.35 : 0), 1), height: 7)
+            if drag.isDragging {
+                // 拖滑杆时标出正文左右边缘：页眉页脚的左右边距从这里算起
+                Rectangle().fill(Color.accentColor.opacity(0.45))
+                    .frame(width: 1, height: height)
+                    .offset(x: text.minX)
+                Rectangle().fill(Color.accentColor.opacity(0.45))
+                    .frame(width: 1, height: height)
+                    .offset(x: text.maxX - 1)
+            }
+            ForEach(Array(lineTops.enumerated()), id: \.offset) { index, y in
+                Text(lineTexts[index])
+                    .font(bodyFont)
+                    .foregroundStyle(ink.opacity(0.85))
+                    .lineLimit(1)
+                    .frame(width: text.width, alignment: .leading)
+                    .clipped()
                     .offset(x: text.minX, y: y - from)
             }
             if top, geometry.showHeader, let bar = bars.header {
                 TipBarPreview(position: .header, bar: bar, config: settings.tipConfig, values: values,
                               textColor: palette.textColor)
-                    .frame(width: geometry.headerFrame.width, height: geometry.headerFrame.height)
-                    .offset(x: geometry.headerFrame.minX, y: geometry.headerFrame.minY - from)
+                    .frame(width: header.width, height: header.height)
+                    .offset(x: header.minX, y: header.minY - from)
             }
             if !top, geometry.showFooter {
                 TipBarPreview(position: .footer, bar: bars.footer, config: settings.tipConfig, values: values,
                               textColor: palette.textColor)
-                    .frame(width: geometry.footerFrame.width, height: geometry.footerFrame.height)
-                    .offset(x: geometry.footerFrame.minX, y: geometry.footerFrame.minY - from)
+                    .frame(width: footer.width, height: footer.height)
+                    .offset(x: footer.minX, y: footer.minY - from)
             }
         }
         .frame(width: width, height: height, alignment: .topLeading)
         .clipped()
         .scaleEffect(scale, anchor: .topLeading)
         .frame(width: width * scale, height: height * scale, alignment: .topLeading)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
     }
 }
 
 /// 选择一格要显示的内容：可以多选，按点选的先后排列
-private struct ReaderTipSlotPicker: View {
+struct ReaderTipSlotPicker: View {
     let title: String
     @Binding var selection: ReaderTipSlot
     /// 自定义文字、自定义日期格式：选中这一项时就在它下面直接填写（所有位置共用）
@@ -933,6 +973,14 @@ private struct ReaderTipSlotPicker: View {
     @State private var textDraft = ""
     @State private var formatDraft = ""
     @FocusState private var focused: ReaderTipKind?
+
+    /// 排版浮窗（另一个文件）也要用：写出初始化方法
+    init(title: String, selection: Binding<ReaderTipSlot>, customText: Binding<String>, customDateFormat: Binding<String>) {
+        self.title = title
+        _selection = selection
+        _customText = customText
+        _customDateFormat = customDateFormat
+    }
 
     var body: some View {
         MinePage(title: "\(title)侧内容") {
