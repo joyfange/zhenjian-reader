@@ -29,7 +29,9 @@ struct ReaderView: View {
         self.settings = settings
         self.onClose = onClose
         // 这本书正在后台朗读：沿用那个模型，打开就停在读到的位置
-        _vm = StateObject(wrappedValue: ReadAloudController.shared.readerModel(for: book) ?? ReaderViewModel(book: book))
+        // 开书动画里已经排好第一页的模型（v0.61.2）：直接用，打开就是排好的那一页
+        _vm = StateObject(wrappedValue: ReadAloudController.shared.readerModel(for: book)
+                          ?? ReaderPreload.take(for: book) ?? ReaderViewModel(book: book))
     }
 
     private var systemDark: Bool { colorScheme == .dark }
@@ -177,8 +179,13 @@ struct ReaderView: View {
             vm.dismissJumpOrigin()
             restAnchor = Date()
             lastTurnAt = Date()
-            // 开书动画还在播时先不调亮度（否则书架会跟着变暗）；动画结束再慢慢调
-            if !BookOpener.isAnimating { applyScreenSettings(duration: 0.3) }
+            if let before = BookTransitionCenter.shared.takeBrightnessBeforeOpen() {
+                // 翻书动画的后半段已经把亮度调到阅读亮度（v0.61.2）：记下原来的亮度，合书时调回去；这里不再调，正文出现后不会再暗一下
+                originalBrightness = before
+                UIApplication.shared.isIdleTimerDisabled = settings.keepScreenOn || (vm.speech.isActive && vm.speech.wakeLock)
+            } else if !BookOpener.isAnimating {
+                applyScreenSettings(duration: 0.3)
+            }
             OrientationLock.apply(ReaderOrientation.current.mask)
             consumeJump()
         }
@@ -332,6 +339,70 @@ struct ReaderView: View {
             BrightnessRamp.set(original, on: screen, duration: duration)
         }
         originalBrightness = nil
+    }
+}
+
+/// 开书时预先排好的阅读模型（v0.61.2）：翻书途中在主线程上排好第一页（翻书的关键帧在渲染进程里播，不受影响），
+/// 第一页贴在纸面上，书翻开时落在正文上；阅读页出现时直接用这个已经排好的模型，不再先出现一整屏空白纸再排版
+@MainActor
+enum ReaderPreload {
+    private static var prepared: ReaderViewModel?
+    /// 纸面上那一页的控制器（保持到动画结束）
+    private static var pageController: UIViewController?
+
+    static func clear() {
+        prepared = nil
+        pageController = nil
+    }
+
+    /// 阅读页创建模型时取走（只取一次，书对不上就丢掉）
+    static func take(for book: Book) -> ReaderViewModel? {
+        defer { prepared = nil; pageController = nil }
+        guard let vm = prepared, vm.book.id == book.id else { return nil }
+        return vm
+    }
+
+    /// 按阅读页同样的尺寸和排版排好这本书当前这一页，返回铺满屏幕的页面视图；对不上（横屏、主题颜色不同）时返回 nil，
+    /// 这时照旧只显示纸色，阅读页自己排版
+    static func preparePage(for book: Book, settings: ReaderSettings, paperColor: UIColor) -> UIView? {
+        guard let window = BookOpener.appWindow(), window.bounds.width > 1,
+              ReaderOrientation.current != .landscape, window.bounds.height > window.bounds.width else { return nil }
+        // 系统深浅色：哪个算出来的纸色和开书时传进来的一样就用哪个（和阅读页的 colorScheme 一致）
+        let paper = RGBAColor(paperColor)
+        func matches(_ dark: Bool) -> Bool {
+            let color = RGBAColor(settings.effectivePalette(systemDark: dark).backgroundColor)
+            return abs(color.red - paper.red) < 0.004 && abs(color.green - paper.green) < 0.004
+                && abs(color.blue - paper.blue) < 0.004
+        }
+        let traitDark = window.traitCollection.userInterfaceStyle == .dark
+        let systemDark: Bool
+        if matches(traitDark) { systemDark = traitDark } else if matches(!traitDark) { systemDark = !traitDark } else { return nil }
+
+        // 和 ReaderView 的 GeometryReader 一样：整屏尺寸 + 安全区。阅读页隐藏状态栏：有刘海 / 灵动岛的机型顶部安全区不变，
+        // 没有刘海的机型（顶部只有状态栏那 20pt）变成 0。对不上也没关系：阅读页出现时按真实尺寸重排，阅读位置保持不变
+        var insets = window.safeAreaInsets
+        if insets.top <= 24 { insets.top = 0 }
+        let geometry = PageGeometry(size: window.bounds.size, insets: insets,
+                                    margin: CGFloat(settings.margin),
+                                    verticalMargin: CGFloat(settings.verticalMargin),
+                                    showHeader: settings.showHeader,
+                                    showFooter: settings.showFooter,
+                                    tips: settings.tipConfig)
+        let style = settings.layoutStyle(systemDark: systemDark, replaceRevision: ReplaceRuleStore.shared.revision,
+                                         chapterTitle: ChapterTitleLibrary.shared.effectiveStyle(bookID: book.id.uuidString, format: book.format),
+                                         highlightRules: ReaderHighlightStore.shared.activeRules)
+        let speaking = ReadAloudController.shared.readerModel(for: book)
+        let vm = speaking ?? ReaderViewModel(book: book)
+        if let context = book.modelContext { vm.attach(context) }
+        vm.configure(geometry: geometry, style: style)
+        guard vm.isConfigured else { return nil }
+        if speaking == nil { prepared = vm }
+        let controller = PageContentViewController(content: vm.content(for: vm.position), geometry: vm.geometry,
+                                                   palette: vm.style.palette)
+        controller.view.frame = CGRect(origin: .zero, size: geometry.size)
+        controller.view.layoutIfNeeded()
+        pageController = controller
+        return controller.view
     }
 }
 

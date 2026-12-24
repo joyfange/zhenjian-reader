@@ -54,6 +54,8 @@ struct BookshelfView: View {
     @State private var pendingDeleteBook: Book?
     /// 长按弹出菜单的那本书
     @State private var menuBookID: UUID?
+    /// 书的按下时间与长按是否已触发（引用类型：记录按压不引起书架重画）
+    @State private var press = ShelfPressTracker()
     @State private var showAddBook = false
     @State private var showWiFiTransfer = false
 
@@ -81,16 +83,26 @@ struct BookshelfView: View {
         }
     }
 
+    /// 正在生效的搜索词：外观主题把书架搜索框关掉后，之前输入的词不再悄悄筛掉书（v0.61.2）
+    private var activeSearch: String {
+        showsShelfSearch ? searchText.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+    }
+
     private var shownBooks: [Book] {
         let filtered: [Book]
-        if let group = selectedGroup {
+        if !showsShelfGroups {
+            // 外观主题把分组胶囊关掉时，之前选的「未读」「已读完」或某个分组还存着：以前书架照样按它筛，
+            // 又没有胶囊可以改回来，看起来像书不见了。胶囊不显示时一律显示全部（v0.61.2）
+            filtered = sortedBooks
+        } else if let group = selectedGroup {
             filtered = sortedBooks.filter { shelfStore.group(of: $0.id) == group }
         } else {
             filtered = sortedBooks.filter { filter.contains($0) }
         }
-        guard !searchText.isEmpty else { return filtered }
+        let query = activeSearch
+        guard !query.isEmpty else { return filtered }
         return filtered.filter {
-            $0.title.localizedCaseInsensitiveContains(searchText) || $0.author.localizedCaseInsensitiveContains(searchText)
+            $0.title.localizedCaseInsensitiveContains(query) || $0.author.localizedCaseInsensitiveContains(query)
         }
     }
 
@@ -277,6 +289,9 @@ struct BookshelfView: View {
             }
         } }
         .onOpenURL { url in importFiles([url]) }
+        // 批量选择时换了分类或搜索：看不见的书从选择里去掉，免得「删除」把屏幕上看不到的书也一起删了（v0.61.2）
+        .onChange(of: filterRaw) { _, _ in pruneSelection() }
+        .onChange(of: searchText) { _, _ in pruneSelection() }
         .alert("导入失败", isPresented: Binding(
             get: { errorMessage != nil },
             set: { if !$0 { errorMessage = nil } })) {
@@ -292,14 +307,14 @@ struct BookshelfView: View {
                 if showsShelfSearch {
                     shelfSearchField
                 }
-                if searchText.isEmpty, let recent = recentBook {
-                    ContinueReadingCard(book: recent) { open(recent) }
+                if activeSearch.isEmpty, let recent = recentBook {
+                    ContinueReadingCard(book: recent) { open(recent, slot: "continue") }
                 }
                 if showsShelfGroups {
                     filterBar
                 }
                 if shownBooks.isEmpty {
-                    Text(searchText.isEmpty ? "这个分类里还没有书" : "没有找到相关的书")
+                    Text(activeSearch.isEmpty ? "这个分类里还没有书" : "没有找到相关的书")
                         .font(.themed(.subheadline))
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
@@ -424,8 +439,8 @@ struct BookshelfView: View {
         }
     }
 
-    private func open(_ book: Book) {
-        router.open(book, paperColor: settings.paperColor(for: colorScheme))
+    private func open(_ book: Book, slot: String = "cell") {
+        router.open(book, paperColor: settings.paperColor(for: colorScheme), slot: slot)
     }
 
 
@@ -488,11 +503,19 @@ struct BookshelfView: View {
         label()
             .contentShape(Rectangle())
             .onTapGesture { tap(book) }
-            .onLongPressGesture(minimumDuration: 0.4) {
+            .onLongPressGesture(minimumDuration: 0.4, perform: {
                 guard !selecting else { return }
+                press.longPressFired = book.id
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 menuBookID = book.id
-            }
+            }, onPressingChanged: { pressing in
+                if pressing {
+                    press.began = CACurrentMediaTime()
+                    press.longPressFired = nil
+                } else {
+                    press.ended = CACurrentMediaTime()
+                }
+            })
             .popover(isPresented: Binding(get: { menuBookID == book.id },
                                           set: { if !$0, menuBookID == book.id { menuBookID = nil } }),
                      attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
@@ -555,11 +578,28 @@ struct BookshelfView: View {
     }
 
     private func tap(_ book: Book) {
+        // v0.61.2：长按只弹菜单，永远不开书。以前按住一会儿（长按弹出层出现、收起，或按的时间介于轻点和长按之间）
+        // 松手时轻点手势也会触发，直接开书。现在：菜单开着时轻点只收起菜单；这次按下触发过长按、或按住超过 0.35 秒都不算轻点
+        if menuBookID != nil {
+            menuBookID = nil
+            return
+        }
+        if press.longPressFired != nil { return }
+        if press.began > 0 {
+            let end = press.ended >= press.began ? press.ended : CACurrentMediaTime()
+            if end - press.began > 0.35 { return }
+        }
         guard selecting else {
             open(book)
             return
         }
         if selectedIDs.contains(book.id) { selectedIDs.remove(book.id) } else { selectedIDs.insert(book.id) }
+    }
+
+    private func pruneSelection() {
+        guard selecting, !selectedIDs.isEmpty else { return }
+        let visible = Set(shownBooks.map(\.id))
+        selectedIDs = selectedIDs.intersection(visible)
     }
 
     private func endSelecting() {
@@ -758,6 +798,8 @@ struct ContinueReadingCard: View {
         HStack(spacing: 12) {
             BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
                 .frame(width: 40, height: 56)
+                // 点继续阅读卡片时从这张小封面翻开（以前从下面书架格子里的封面翻开，格子不在屏幕上时直接进书）
+                .bookTransitionSource(book.id, slot: "continue")
             VStack(alignment: .leading, spacing: 4) {
                 Text(book.title).font(.themed(.subheadline).weight(.semibold)).lineLimit(1)
                 Text(book.currentChapterTitle.isEmpty ? "第 \(book.chapterIndex + 1) 章" : book.currentChapterTitle)
@@ -1025,4 +1067,11 @@ private struct ShelfChipPressStyle: ButtonStyle {
             .opacity(configuration.isPressed ? 0.75 : 1)
             .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
     }
+}
+
+/// 书架上一次按压的时间（轻点和长按区分用）
+final class ShelfPressTracker {
+    var began: CFTimeInterval = 0
+    var ended: CFTimeInterval = 0
+    var longPressFired: UUID?
 }

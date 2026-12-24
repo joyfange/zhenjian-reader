@@ -162,23 +162,35 @@ struct BookDetailView: View {
         UserDefaults.standard.removeObject(forKey: coverKey)
     }
 
+    /// 顶部的模糊封面背景。v0.61.2 修「详情页下面多了一层、把屏幕分成两截」：以前背景 420pt 高，底部用渐变盖成
+    /// systemBackground（纯白 / 纯黑），可页面底色是外观主题的画布（米色、渐变），于是 420pt 处纯白和主题底色硬生生接在一起，
+    /// 看起来像上下两层。现在背景本身用透明度渐变淡出（mask），底下露出的就是页面本来的底色，没有接缝
     private var backdrop: some View {
-        ZStack {
+        Group {
             if let image = coverImage {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
-                    .frame(height: 420)
+                    .frame(height: 460)
+                    .frame(maxWidth: .infinity)
                     .clipped()
-                    .blur(radius: 40)
+                    // opaque：模糊时边缘不往透明里晕，左右两边不会发白
+                    .blur(radius: 40, opaque: true)
                     .opacity(0.55)
             } else {
-                LinearGradient(colors: [Color.accentColor.opacity(0.25), .clear], startPoint: .top, endPoint: .bottom)
-                    .frame(height: 420)
+                Color.accentColor.opacity(0.22)
             }
-            LinearGradient(colors: [.clear, Color(uiColor: .systemBackground)], startPoint: .center, endPoint: .bottom)
         }
-        .frame(height: 420)
+        .frame(height: 460)
+        .frame(maxWidth: .infinity)
+        .mask {
+            LinearGradient(stops: [.init(color: .black, location: 0),
+                                   .init(color: .black, location: 0.35),
+                                   .init(color: .black.opacity(0.4), location: 0.7),
+                                   .init(color: .clear, location: 1)],
+                           startPoint: .top, endPoint: .bottom)
+        }
+        .allowsHitTesting(false)
         .ignoresSafeArea(edges: .top)
     }
 
@@ -186,7 +198,7 @@ struct BookDetailView: View {
         VStack(spacing: 12) {
             BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
                 .frame(width: 132, height: 184)
-                .bookTransitionSource(book.id)
+                .bookTransitionSource(book.id, slot: "detail")
                 .shadow(color: .black.opacity(0.25), radius: 14, y: 8)
                 .padding(.top, 8)
             Text(book.title)
@@ -202,7 +214,7 @@ struct BookDetailView: View {
     private var actionRow: some View {
         HStack(spacing: 12) {
             Button {
-                AppRouter.shared.open(book, paperColor: settings.paperColor(for: colorScheme))
+                AppRouter.shared.open(book, paperColor: settings.paperColor(for: colorScheme), slot: "detail")
             } label: {
                 Label(book.lastReadAt == nil ? "开始阅读" : "继续阅读", systemImage: "book.fill")
                     .font(.themed(.headline))
@@ -291,7 +303,7 @@ struct BookDetailView: View {
             }
             ForEach(annotations.prefix(5)) { annotation in
                 Button {
-                    AppRouter.shared.open(book, paperColor: settings.paperColor(for: colorScheme), jump: .annotation(annotation.id))
+                    AppRouter.shared.open(book, paperColor: settings.paperColor(for: colorScheme), jump: .annotation(annotation.id), slot: "detail")
                 } label: {
                     AnnotationRow(annotation: annotation)
                 }

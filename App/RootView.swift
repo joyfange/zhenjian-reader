@@ -18,12 +18,22 @@ final class AppRouter: ObservableObject {
     private init() {}
 
     /// fromCover：从屏幕上这本书的封面翻开（书架、详情页）；其他页面直接打开
-    func open(_ book: Book, paperColor: UIColor, jump: Jump? = nil, fromCover: Bool = true) {
-        guard openBook == nil else { return }
-        if !fromCover { BookTransitionCenter.shared.forget(book.id) }
+    /// slot：点的是哪一个封面（书架格子 cell、继续阅读卡片 continue、详情页 detail）
+    func open(_ book: Book, paperColor: UIColor, jump: Jump? = nil, fromCover: Bool = true, slot: String? = nil) {
+        // 开书动画还在播（连点两本书、点了书又马上点继续阅读）：不再开第二本
+        guard openBook == nil, !BookOpener.isAnimating else { return }
         pendingJump = jump.map { (book.id, $0) }
         let cover = BookStorage.coverURL(relativePath: book.coverPath).flatMap { ReaderImageCache.image(at: $0.path) }
-        BookOpener.open(bookID: book.id, coverImage: cover, paperColor: paperColor) { [weak self] in
+        let settings = ReaderSettings.shared
+        // 阅读亮度在翻书途中调好（PDF 阅读页不调亮度，不传）
+        let brightness: CGFloat? = (settings.useSystemBrightness || book.format == "pdf") ? nil : CGFloat(settings.brightness)
+        ReaderPreload.clear()
+        // 要跳到笔记、搜索结果的不预排第一页（打开后会跳走，纸面上就不贴排好的页）
+        let preparePage: (() -> UIView?)? = (jump == nil && book.format != "pdf")
+            ? { ReaderPreload.preparePage(for: book, settings: settings, paperColor: paperColor) }
+            : nil
+        BookOpener.open(bookID: book.id, slot: slot, fromCover: fromCover, coverImage: cover, paperColor: paperColor,
+                        brightness: brightness, preparePage: preparePage) { [weak self] in
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) { self?.openBook = book }

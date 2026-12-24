@@ -3,15 +3,26 @@ import UIKit
 
 // MARK: - 共享状态
 
-/// 开书 / 合书动画需要的书架信息：每本书封面在窗口里的位置、动画期间要藏起的封面、书架截图
+/// 开书 / 合书动画需要的书架信息：每本书封面在屏幕上的位置、动画期间要藏起的封面、书架截图
 @MainActor
 final class BookTransitionCenter: ObservableObject {
     static let shared = BookTransitionCenter()
 
-    /// 动画进行中藏起书架上的这本书（动画里那本就是它）
-    @Published var hiddenBookID: UUID?
+    /// 动画进行中藏起的那一个封面（书架格子、继续阅读卡片、详情页各是一个来源，只藏动画里那一个）
+    @Published var hiddenSource: String?
 
-    private var coverFrames: [UUID: CGRect] = [:]
+    /// v0.61.2 之前唯一的位置来源：SwiftUI GeometryReader 记下的全局坐标。只在它变化时更新，
+    /// 详情页和书架格子同一本书共用一个键、长按弹出层出现收起后可能留下旧值，所以现在只作最后的后备
+    private var coverFrames: [String: CGRect] = [:]
+    /// 每个封面下面垫的一个 UIView：开书、合书时当场换算它在窗口里的位置（不靠上一次布局回调记下的值）
+    private var anchors: [String: NSHashTable<BookTransitionAnchorView>] = [:]
+    /// 打开的这本书从哪个封面翻开：合书时翻回同一个封面
+    weak var openedAnchor: BookTransitionAnchorView?
+    /// 开书时封面在屏幕上的位置（书架截图里空出来的就是这里）
+    var openedFrame: CGRect?
+    var openedBookID: UUID?
+    /// 开书时没找到封面、从屏幕中间翻开：合书时翻回中间后淡出
+    var openedSynthetic = false
     /// 打开书时的书架截图（这本书的位置是空的），合书时垫在下面
     var shelfSnapshot: UIImage?
     /// 同一时刻的系统级截图视图（和屏幕像素完全一致，玻璃材质、搜索框不会变色）；优先用它垫底
@@ -20,46 +31,165 @@ final class BookTransitionCenter: ObservableObject {
     var coverImage: UIImage?
     /// 阅读页第一页已经显示
     var readerReady = false
+    /// 开书动画里已经把屏幕亮度调到阅读亮度：这是调之前的系统亮度（阅读页取走后负责在合书时调回去）
+    private var brightnessBeforeOpen: CGFloat?
 
-    func record(_ frame: CGRect, for id: UUID) {
-        coverFrames[id] = frame
+    static func key(_ id: UUID, _ slot: String) -> String { id.uuidString + "|" + slot }
+
+    func record(_ frame: CGRect, for key: String) {
+        coverFrames[key] = frame
     }
 
     func forget(_ id: UUID) {
-        coverFrames.removeValue(forKey: id)
+        let prefix = id.uuidString + "|"
+        coverFrames = coverFrames.filter { !$0.key.hasPrefix(prefix) }
     }
 
-    /// 书在屏幕上可见时返回它的封面位置
-    func visibleFrame(for id: UUID, in bounds: CGRect) -> CGRect? {
-        guard let frame = coverFrames[id], frame.width > 4, frame.height > 4 else { return nil }
+    func register(_ anchor: BookTransitionAnchorView, key: String) {
+        let table = anchors[key] ?? NSHashTable<BookTransitionAnchorView>.weakObjects()
+        table.add(anchor)
+        anchors[key] = table
+    }
+
+    func unregister(_ anchor: BookTransitionAnchorView, key: String) {
+        anchors[key]?.remove(anchor)
+    }
+
+    func setBrightnessBeforeOpen(_ value: CGFloat?) { brightnessBeforeOpen = value }
+
+    /// 阅读页出现时取走（只取一次）
+    func takeBrightnessBeforeOpen() -> CGFloat? {
+        defer { brightnessBeforeOpen = nil }
+        return brightnessBeforeOpen
+    }
+
+    private func isMostlyVisible(_ frame: CGRect, in bounds: CGRect) -> Bool {
+        guard frame.width > 4, frame.height > 4 else { return false }
         let visible = frame.intersection(bounds)
-        guard !visible.isNull, visible.width * visible.height > frame.width * frame.height * 0.5 else { return nil }
-        return frame
+        return !visible.isNull && visible.width * visible.height > frame.width * frame.height * 0.5
+    }
+
+    /// 锚点在 window 坐标里的位置。锚点所在的页面被全屏阅读页盖住、暂时移出窗口时，
+    /// 换算到它最上层的父视图（铺满屏幕、原点在左上角的页面根视图）
+    private func frame(of anchor: BookTransitionAnchorView, in window: UIWindow) -> CGRect? {
+        guard !anchor.isHidden, anchor.bounds.width > 1 else { return nil }
+        if let own = anchor.window {
+            let rect = anchor.convert(anchor.bounds, to: own)
+            return own === window ? rect : window.convert(rect, from: own)
+        }
+        var root: UIView = anchor
+        while let parent = root.superview { root = parent }
+        guard root !== anchor,
+              abs(root.bounds.width - window.bounds.width) < 1, abs(root.bounds.height - window.bounds.height) < 1 else { return nil }
+        return anchor.convert(anchor.bounds, to: root)
+    }
+
+    /// 开书：在窗口里、当前看得见一大半的封面。先找点的那个来源（slot），再找这本书的其他来源
+    func openSource(for id: UUID, slot: String?, in window: UIWindow) -> (frame: CGRect, anchor: BookTransitionAnchorView?)? {
+        let slots = ([slot].compactMap { $0 } + ["cell", "detail", "continue"]).reduce(into: [String]()) {
+            if !$0.contains($1) { $0.append($1) }
+        }
+        for slot in slots {
+            for anchor in anchors[Self.key(id, slot)]?.allObjects ?? [] where anchor.window === window {
+                if let rect = frame(of: anchor, in: window), isMostlyVisible(rect, in: window.bounds) {
+                    return (rect, anchor)
+                }
+            }
+        }
+        for slot in slots {
+            if let rect = coverFrames[Self.key(id, slot)], isMostlyVisible(rect, in: window.bounds) { return (rect, nil) }
+        }
+        return nil
+    }
+
+    /// 合书：翻回开书时的那个封面（当场换算位置）；找不到时用开书时记下的位置
+    func closeTarget(for id: UUID, in window: UIWindow) -> CGRect? {
+        if let anchor = openedAnchor, openedBookID == id, anchor.bookID == id,
+           let rect = frame(of: anchor, in: window), isMostlyVisible(rect, in: window.bounds) {
+            return rect
+        }
+        if openedBookID == id, let rect = openedFrame, isMostlyVisible(rect, in: window.bounds) { return rect }
+        return openSource(for: id, slot: nil, in: window)?.frame
+    }
+
+    /// 没有封面可翻时用的位置：屏幕中间一本书大小
+    static func syntheticFrame(in bounds: CGRect) -> CGRect {
+        let width = min(bounds.width * 0.34, 150)
+        let height = width / 0.72
+        return CGRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2, width: width, height: height)
+    }
+}
+
+/// 垫在封面下面的定位视图：不画东西、不接触摸，只用来当场换算封面在屏幕上的位置
+final class BookTransitionAnchorView: UIView {
+    var bookID = UUID()
+    private(set) var key = ""
+
+    func update(bookID: UUID, slot: String) {
+        let newKey = BookTransitionCenter.key(bookID, slot)
+        guard newKey != key else { return }
+        if !key.isEmpty { BookTransitionCenter.shared.unregister(self, key: key) }
+        self.bookID = bookID
+        key = newKey
+        BookTransitionCenter.shared.register(self, key: newKey)
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
+private struct BookTransitionAnchor: UIViewRepresentable {
+    let id: UUID
+    let slot: String
+
+    func makeUIView(context: Context) -> BookTransitionAnchorView {
+        let view = BookTransitionAnchorView(frame: .zero)
+        view.update(bookID: id, slot: slot)
+        return view
+    }
+
+    func updateUIView(_ view: BookTransitionAnchorView, context: Context) {
+        view.update(bookID: id, slot: slot)
+    }
+
+    static func dismantleUIView(_ view: BookTransitionAnchorView, coordinator: ()) {
+        if !view.key.isEmpty { BookTransitionCenter.shared.unregister(view, key: view.key) }
     }
 }
 
 /// 书架封面：登记位置；开合动画进行中暂时藏起
 struct BookTransitionSource: ViewModifier {
     let id: UUID
+    let slot: String
     @ObservedObject private var center = BookTransitionCenter.shared
 
     func body(content: Content) -> some View {
+        let key = BookTransitionCenter.key(id, slot)
         content
-            .opacity(center.hiddenBookID == id ? 0 : 1)
+            .opacity(center.hiddenSource == key ? 0 : 1)
             .background {
+                BookTransitionAnchor(id: id, slot: slot)
+                    .allowsHitTesting(false)
                 GeometryReader { proxy in
                     let frame = proxy.frame(in: .global)
                     Color.clear
-                        .onAppear { center.record(frame, for: id) }
-                        .onChange(of: frame) { _, newValue in center.record(newValue, for: id) }
+                        .onAppear { center.record(frame, for: key) }
+                        .onChange(of: frame) { _, newValue in center.record(newValue, for: key) }
                 }
             }
     }
 }
 
 extension View {
-    func bookTransitionSource(_ id: UUID) -> some View {
-        modifier(BookTransitionSource(id: id))
+    /// slot：同一本书在屏幕上可能有几个封面（书架格子 cell、继续阅读卡片 continue、详情页 detail），各登记各的
+    func bookTransitionSource(_ id: UUID, slot: String = "cell") -> some View {
+        modifier(BookTransitionSource(id: id, slot: slot))
     }
 }
 
@@ -240,58 +370,63 @@ final class BookFlipStage: UIView {
 
 // MARK: - 打开书
 
-/// 开书动画播完、阅读页也排好后才拿掉动画层
-@MainActor
-private final class RevealGate {
-    var animationDone = false
-    var contentReady = false
-    /// 阅读页截图已经贴到纸面上
-    var pageCaptured = false
-}
-
 @MainActor
 enum BookOpener {
     private static var overlay: UIWindow?
     private static var generation = 0
-    /// 开书动画结束、阅读页真正露出来（阅读页这时才调亮度）
+    /// 开书动画结束、阅读页真正露出来
     static let didFinishOpen = Notification.Name("ZhenjianReaderDidFinishOpen")
-    /// 翻书动画开始播放（阅读页跟着动画同步调亮度）
+    /// 翻书动画开始播放
     static let willPlayOpen = Notification.Name("ZhenjianReaderWillPlayOpen")
     static var isAnimating: Bool { overlay != nil }
 
-    /// 播放开书动画；书不在屏幕上或开启了「减弱动态效果」时直接呈现
-    static func open(bookID: UUID, coverImage: UIImage?, paperColor: UIColor, present: @escaping () -> Void) {
+    /// 播放开书动画。
+    /// - fromCover：false 时（统计、笔记、搜索、启动时继续阅读）屏幕上没有这本书的封面，直接呈现
+    /// - slot：点的是哪一个封面（书架格子、继续阅读卡片、详情页）
+    /// - brightness：阅读亮度（跟随系统时为 nil）：在翻书后半段调好，书翻开铺满时已经是阅读亮度
+    /// - preparePage：排好阅读页第一页并返回它（铺满屏幕大小的视图）；翻书途中贴到纸面上，书翻开时落在排好的正文上
+    static func open(bookID: UUID, slot: String?, fromCover: Bool, coverImage: UIImage?, paperColor: UIColor,
+                     brightness: CGFloat?, preparePage: (() -> UIView?)?, present: @escaping () -> Void) {
         let center = BookTransitionCenter.shared
         finish()
         center.readerReady = false
-        guard let window = keyWindow() else {
+        center.openedAnchor = nil
+        center.openedFrame = nil
+        center.openedBookID = bookID
+        center.openedSynthetic = false
+        center.setBrightnessBeforeOpen(nil)
+        guard let window = appWindow() else {
             present()
             return
         }
         let bounds = window.bounds
-        guard !UIAccessibility.isReduceMotionEnabled,
-              let scene = window.windowScene,
-              let frame = center.visibleFrame(for: bookID, in: bounds) else {
+        let source = fromCover ? center.openSource(for: bookID, slot: slot, in: window) : nil
+        guard fromCover, !UIAccessibility.isReduceMotionEnabled, let scene = window.windowScene else {
             center.shelfSnapshot = snapshot(of: window, rect: bounds)
             center.shelfReplica = window.snapshotView(afterScreenUpdates: false)
             center.coverImage = coverImage
             present()
             return
         }
-        // v0.61.1 开书「先闪一下书架」的真正原因：v0.61.0 在点书的第一帧把书架复制一份（snapshotView）盖在真书架上面，
-        // 32ms 后藏起封面、呈现阅读页，等阅读页排好、截图后才开始翻书。iOS 26 上这份复制和真书架并不逐像素一致：
-        // 液态玻璃（搜索框、继续阅读卡片、筛选胶囊、底部标签栏）在复制里按静态截图画，颜色、透明度和真书架不同；
-        // 而复制下面的真书架又因为藏封面、弹出阅读页在重画。所以点书后到翻书开始前（等排版的这段时间，书越大越长）
-        // 看到的是一个「变了样的书架」，翻书开始时又换成动画——就是那一下闪。
-        // 现在开书时书架上面什么都不盖，也不动书架：
-        // 1. 点书的同一帧就开始翻书，动画层只有纸面和封面，周围露出来的就是真书架本身（不可能和自己不一致）；
-        //    封面一直被纸面盖着（纸面从封面大小长到整屏，始终包住封面），所以不必先藏起书架上的封面；
+        // v0.61.2：从书架、详情页点开时一定翻书。以前封面位置找不到（长按弹出层出现、收起后 GeometryReader 留下的旧值，
+        // 或者从详情页回来后格子还记着详情页封面的位置）就直接呈现阅读页、合书时滑出去——录屏里的「长按后直接进书」。
+        // 现在开书时当场换算封面下面那个 UIView 的位置；真找不到封面时从屏幕中间翻开（合书时翻回中间并淡出）
+        let frame = source?.frame ?? BookTransitionCenter.syntheticFrame(in: bounds)
+        center.openedAnchor = source?.anchor
+        center.openedFrame = frame
+        center.openedSynthetic = source == nil
+        let hiddenKey = source?.anchor.map { $0.key }
+            ?? source.map { _ in BookTransitionCenter.key(bookID, slot ?? "cell") }
+
+        // v0.61.1 起开书时书架上面什么都不盖，也不动书架（v0.61.0 盖一份书架截图，iOS 26 液态玻璃在截图里颜色不同，就是那一下闪）：
+        // 1. 点书的同一帧就开始翻书，动画层只有纸面和封面，周围露出来的就是真书架本身；
         // 2. 纸面长满整屏、把书架完全盖住以后，才藏封面、截书架（留给合书动画）、在下面呈现阅读页；
-        // 3. 阅读页排好后动画层（纯纸色，和阅读页底色一样）淡出，正文柔和地出现。
+        // 3. v0.61.2：翻书途中就把第一页排好贴在纸面上（只排版，不碰书架），书翻开时落在正文上，
+        //    阅读页在下面就绪后动画层淡出（上下两层内容一样，看不出切换）。不再先出现一整屏空白纸。
         generation += 1
         let token = generation
         // 没有封面图时截屏幕上的封面：不触发重画（afterUpdates: false），书架不会因此变一下
-        let cover = coverImage ?? snapshot(of: window, rect: frame, afterUpdates: false)
+        let cover = coverImage ?? (source != nil ? snapshot(of: window, rect: frame, afterUpdates: false) : nil)
         center.coverImage = cover
 
         let host = UIWindow(windowScene: scene)
@@ -311,6 +446,7 @@ enum BookOpener {
         stage.apply(0)
         host.isHidden = false
         overlay = host
+        let started = CACurrentMediaTime()
 
         NotificationCenter.default.post(name: willPlayOpen, object: nil)
         UIView.animate(withDuration: BookFlipCurve.openDuration * 0.6, delay: BookFlipCurve.openDuration * 0.2) {
@@ -321,7 +457,7 @@ enum BookOpener {
             Task { @MainActor in
                 guard token == generation, overlay === host else { return }
                 // 纸面已经盖满整屏：这时才动书架（藏封面、截图），在下面呈现阅读页，屏幕上看不到这些
-                center.hiddenBookID = bookID
+                center.hiddenSource = hiddenKey
                 try? await Task.sleep(nanoseconds: 32_000_000)
                 guard token == generation, overlay === host else { return }
                 center.shelfSnapshot = snapshot(of: window, rect: bounds)
@@ -334,22 +470,46 @@ enum BookOpener {
                 }
                 // 第一页画上去再揭开
                 try? await Task.sleep(nanoseconds: 50_000_000)
-                let gate = RevealGate()
-                gate.animationDone = true
-                gate.contentReady = true
-                reveal(gate, host: host, token: token)
+                reveal(host: host, token: token)
+            }
+        }
+        // 先把翻书的第一帧交给渲染进程，再在主线程上排第一页（关键帧动画在渲染进程里播，主线程排版不会让翻书卡住）
+        CATransaction.flush()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
+            guard token == generation, overlay === host else { return }
+            if let preparePage, let pageView = preparePage() {
+                guard token == generation, overlay === host else { return }
+                pageView.frame = paper.bounds
+                pageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                pageView.isUserInteractionEnabled = false
+                pageView.alpha = 0
+                paper.addSubview(pageView)
+                UIView.animate(withDuration: 0.14, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                    pageView.alpha = 1
+                }
+            }
+            guard token == generation, overlay === host else { return }
+            // 阅读亮度：在翻书的后半段（纸面已经盖住大半个屏幕）慢慢调好，书翻开铺满时正好到位；
+            // 不再等正文出现后才调（v0.61.1 录屏里正文出来后屏幕又暗一下）
+            if let brightness, let screen = window.windowScene?.screen {
+                let target = min(max(brightness, 0.02), 1)
+                center.setBrightnessBeforeOpen(screen.brightness)
+                let elapsed = CACurrentMediaTime() - started
+                let begin = BookFlipCurve.openDuration * 0.35
+                let delay = max(begin - elapsed, 0)
+                let duration = max(BookFlipCurve.openDuration - max(elapsed, begin), 0.25)
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                    guard token == generation else { return }
+                    BrightnessRamp.set(target, on: screen, duration: duration)
+                }
             }
         }
     }
 
-    private static func reveal(_ gate: RevealGate, host: UIWindow, token: Int) {
-        guard gate.animationDone, gate.contentReady, token == generation, overlay === host else { return }
-        if gate.pageCaptured {
-            finish()
-            return
-        }
-        // 纸面是阅读页的底色：淡出时只是正文柔和地出现
-        UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut]) {
+    private static func reveal(host: UIWindow, token: Int) {
+        guard token == generation, overlay === host else { return }
+        // 动画层（纸面上已经是排好的第一页，或者阅读页的底色）淡出，下面就是同样的阅读页
+        UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut]) {
             host.alpha = 0
         } completion: { _ in
             MainActor.assumeIsolated {
@@ -360,7 +520,7 @@ enum BookOpener {
 
     static func finish() {
         let wasAnimating = overlay != nil
-        if wasAnimating { BookTransitionCenter.shared.hiddenBookID = nil }
+        if wasAnimating { BookTransitionCenter.shared.hiddenSource = nil }
         overlay?.isHidden = true
         overlay?.rootViewController = nil
         overlay = nil
@@ -371,6 +531,14 @@ enum BookOpener {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
         return scene?.windows.first { $0.isKeyWindow } ?? scene?.windows.first
+    }
+
+    /// App 的主窗口（书架、阅读页所在的那一个）：不是开书动画层、锁屏层这类临时窗口
+    static func appWindow() -> UIWindow? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        let normal = scene?.windows.filter { $0.windowLevel == .normal && !$0.isHidden && $0 !== overlay } ?? []
+        return normal.first { $0.isKeyWindow } ?? normal.first ?? keyWindow()
     }
 
     static func snapshot(of view: UIView, rect: CGRect, afterUpdates: Bool = true) -> UIImage? {
@@ -586,9 +754,13 @@ struct ReaderCloseGesture: UIViewControllerRepresentable {
             let startRadius = hostView.layer.cornerRadius * hostView.transform.a
             let fromFullScreen = abs(start.width - bounds.width) < 1 && abs(start.minX) < 1
 
+            // v0.61.2：合书一定翻回去。翻回开书时的那个封面（当场换算位置）；找不到封面时（从统计、笔记打开，
+            // 或书已经不在屏幕上）翻回屏幕中间再淡出，不再整页向右滑出去
+            let liveTarget = center.closeTarget(for: bookID, in: window)
+            let synthetic = liveTarget == nil || (center.openedSynthetic && center.openedBookID == bookID)
+            let target = liveTarget ?? BookTransitionCenter.syntheticFrame(in: bounds)
             guard !UIAccessibility.isReduceMotionEnabled,
-                  center.shelfSnapshot != nil,
-                  let target = center.visibleFrame(for: bookID, in: bounds),
+                  center.shelfSnapshot != nil || center.shelfReplica != nil,
                   let pageSnapshot = hostView.snapshotView(afterScreenUpdates: false) else {
                 fadeAway(hostView)
                 return
@@ -608,9 +780,19 @@ struct ReaderCloseGesture: UIViewControllerRepresentable {
             }
             stage.play(from: 1, to: 0, duration: BookFlipCurve.closeDuration) { [weak self] in
                 self?.onClose?()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                    stage.removeFromSuperview()
-                    self?.removeUnderlay()
+                if synthetic {
+                    // 书架上没有对应的封面可落：合上的书在原地淡出
+                    UIView.animate(withDuration: 0.18, delay: 0.02, options: [.curveEaseOut]) {
+                        stage.alpha = 0
+                    } completion: { _ in
+                        stage.removeFromSuperview()
+                        self?.removeUnderlay()
+                    }
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                        stage.removeFromSuperview()
+                        self?.removeUnderlay()
+                    }
                 }
             }
         }
