@@ -40,11 +40,37 @@ final class Annotation {
 
     var isBookmark: Bool { kind == AnnotationKind.bookmark }
 
-    /// 划线样式：荧光笔 / 直线 / 波浪线 / 删除线
+    /// 划线样式：荧光笔 / 直线 / 波浪线 / 删除线。设置任何一种笔都会让擦掉的线重新出现
     var style: HighlightStyle {
         get { styleRaw.flatMap(HighlightStyle.init(rawValue:)) ?? .marker }
         set { styleRaw = newValue == .marker ? nil : newValue.rawValue }
     }
+
+    /// 有没有画线（擦除后只留想法的为 false：正文上不画线、点正文不选中它，只在原文末尾留想法标记）
+    var hasLine: Bool { kind != AnnotationKind.highlight || styleRaw != AnnotationKind.noLineStyle }
+
+    /// 擦除（v0.61.1）：只擦线。有想法的留下想法（变成只有想法、没有线）；没有想法的整条删掉。返回 true 表示要整条删除
+    func eraseLine() -> Bool {
+        guard hasNote else { return true }
+        styleRaw = AnnotationKind.noLineStyle
+        updatedAt = Date()
+        return false
+    }
+
+    /// 笔记编辑页保存：想法、颜色、笔。只有想法的那种：只有真的换了颜色或笔才重新画线（编辑页默认显示的荧光笔不算）
+    func applyEdit(note newNote: String, color: Int, style newStyle: HighlightStyle) {
+        note = newNote.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !isBookmark {
+            if hasLine || color != colorIndex || newStyle != style {
+                colorIndex = color
+                style = newStyle
+            }
+        }
+        updatedAt = Date()
+    }
+
+    /// 只有想法没有线、想法又被清空了：这条已经什么都没有，应当删掉
+    var isEmptyNoteOnly: Bool { !isBookmark && !hasLine && !hasNote }
 
     var hasNote: Bool { !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -182,6 +208,8 @@ enum NoteTags {
 enum AnnotationKind {
     static let bookmark = "bookmark"
     static let highlight = "highlight"
+    /// 擦掉了线、只留想法时 styleRaw 存的值（v0.61.1）。不新增数据库字段：旧版本读到它会当荧光笔显示，备份照常带上
+    static let noLineStyle = "none"
 }
 
 /// 高亮颜色（前 4 个是旧版就有的，序号不能变；v0.60.5 加了紫、橙、红；v0.60.6 加了第 8 个「主题色」跟随阅读主题）。

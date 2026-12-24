@@ -156,10 +156,22 @@ final class ReaderHighlightStore: ObservableObject {
     @Published private(set) var rules: [ReaderHighlightRule] = ReaderHighlightRule.builtIns
 
     private init() {
-        if let data = UserDefaults.standard.data(forKey: Self.key),
-           let saved = try? JSONDecoder().decode(Saved.self, from: data) {
-            enabled = saved.enabled
-            rules = Self.merge(saved.rules)
+        if let data = UserDefaults.standard.data(forKey: Self.key) {
+            if let saved = try? JSONDecoder().decode(Saved.self, from: data) {
+                enabled = saved.enabled
+                rules = Self.merge(saved.rules)
+            } else {
+                // 读不出来（v0.61.1）：原始数据先备份，能读出来的规则留下，不让下次保存用默认规则把它覆盖
+                SafeDecode.backUp(data, name: "highlight_rules")
+                struct LenientSaved: Decodable {
+                    var enabled: Bool?
+                    var rules: [LenientItem<ReaderHighlightRule>]
+                }
+                if let lenient = try? JSONDecoder().decode(LenientSaved.self, from: data) {
+                    enabled = lenient.enabled ?? false
+                    rules = Self.merge(lenient.rules.compactMap(\.value))
+                }
+            }
         }
     }
 

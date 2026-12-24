@@ -668,7 +668,7 @@ final class HTTPTTSStore: ObservableObject {
 
     private init() {
         sources = UserDefaults.standard.data(forKey: Self.key)
-            .flatMap { try? JSONDecoder().decode([HTTPTTSSource].self, from: $0) } ?? []
+            .flatMap { SafeDecode.array(HTTPTTSSource.self, from: $0, name: "tts_sources") } ?? []
     }
 
     func source(_ id: UUID) -> HTTPTTSSource? { sources.first { $0.id == id } }
@@ -951,6 +951,8 @@ enum HTTPTTSClient {
 
     private static func makeContext(text: String, speed: Int, source: HTTPTTSSource) -> JSContext {
         let context: JSContext = JSContext()
+        // 每段脚本最多 0.5 秒（v0.61.1）：写错成死循环的朗读源不再卡住朗读
+        ScriptSandbox.limit(context)
         context.setObject(text, forKeyedSubscript: "speakText" as NSString)
         context.setObject(speed, forKeyedSubscript: "speakSpeed" as NSString)
         // 主流阅读软件 常用的 java.* 辅助函数

@@ -38,6 +38,8 @@ struct PageHighlight {
     var style: HighlightStyle = .marker
     /// 对应的划线（点想法标记时找回它）；选区、朗读、搜索为 nil
     var annotationID: UUID? = nil
+    /// 画不画线：擦掉了线、只留想法的为 false（只画想法标记）
+    var drawsLine = true
 }
 
 /// 正在选中的文字（新选中，或点中已有的高亮）
@@ -1031,7 +1033,8 @@ final class ReaderViewModel: ObservableObject {
             PageHighlight(range: range,
                           color: HighlightColors.color(annotation.colorIndex)
                               .withAlphaComponent(annotation.style == .marker ? 0.35 : (annotation.style == .textColor ? 1 : 0.9)),
-                          underline: annotation.hasNote, style: annotation.style, annotationID: annotation.id)
+                          underline: annotation.hasNote, style: annotation.style, annotationID: annotation.id,
+                          drawsLine: annotation.hasLine)
         }
         // 朗读底色框：正在读的段落底下铺一层高亮色
         if let mark = speechMark, mark.chapter == chapter, let box = speech.boxHighlightColor(dark: style.palette.isDark) {
@@ -1065,9 +1068,9 @@ final class ReaderViewModel: ObservableObject {
         selection = TextSelection(chapter: chapter, range: range, text: text.substring(with: range), annotationID: nil)
     }
 
-    /// 点中已有高亮时返回它
+    /// 点中已有高亮时返回它（擦掉了线、只留想法的不算：正文上看不到它，点那里照常翻页；想法从末尾的标记打开）
     func annotation(at index: Int, chapter: Int) -> Annotation? {
-        resolvedRanges(chapter: chapter).first { NSLocationInRange(index, $0.1) }?.0
+        resolvedRanges(chapter: chapter).first { $0.0.hasLine && NSLocationInRange(index, $0.1) }?.0
     }
 
     func select(_ annotation: Annotation, chapter: Int) {
@@ -1126,7 +1129,12 @@ final class ReaderViewModel: ObservableObject {
         if let style { HighlightStyle.last = style }
         if let id = selection.annotationID, let existing = annotations.first(where: { $0.id == id }) {
             existing.colorIndex = color
-            if let style { existing.style = style }
+            if let style {
+                existing.style = style
+            } else if !existing.hasLine {
+                // 只剩想法的：点颜色就用上次的笔把线画回来
+                existing.style = HighlightStyle.last
+            }
             existing.updatedAt = Date()
         } else {
             _ = context
@@ -1145,7 +1153,15 @@ final class ReaderViewModel: ObservableObject {
         guard let context, chapters.indices.contains(chapter) else { return nil }
         let text = layout(for: chapter).text.string as NSString
         guard range.location >= 0, range.length > 0, NSMaxRange(range) <= text.length else { return nil }
-        let existing = resolvedRanges(chapter: chapter)
+        var existing = resolvedRanges(chapter: chapter)
+        // 擦掉了线、只留想法的（v0.61.1）：在完全相同的位置重新划线 → 就是把线画回来（想法还在同一条上）；
+        // 其余只留想法的不参与合并、拆分，原样留着
+        if let revived = existing.first(where: { !$0.0.hasLine && $0.1 == range })?.0 {
+            revived.colorIndex = color
+            revived.style = style
+            revived.updatedAt = Date()
+        }
+        existing = existing.filter { $0.0.hasLine }
         func touches(_ a: NSRange, _ b: NSRange) -> Bool { a.location <= NSMaxRange(b) && b.location <= NSMaxRange(a) }
         // 同一支笔同一颜色：连锁合并（合并后又挨上的也一起并进来）
         var merged = range
@@ -1233,7 +1249,7 @@ final class ReaderViewModel: ObservableObject {
     func setSelectionStyle(_ style: HighlightStyle) {
         HighlightStyle.last = style
         guard let selection, let id = selection.annotationID,
-              let existing = annotations.first(where: { $0.id == id }), existing.style != style else { return }
+              let existing = annotations.first(where: { $0.id == id }), !existing.hasLine || existing.style != style else { return }
         existing.style = style
         existing.updatedAt = Date()
         save()
@@ -1248,7 +1264,8 @@ final class ReaderViewModel: ObservableObject {
         HighlightStyle.last = style
         guard let selection else { return }
         if let id = selection.annotationID, let existing = annotations.first(where: { $0.id == id }) {
-            guard existing.style != style else { return }
+            // 只剩想法的（线已擦掉）：点哪支笔都把线画回来
+            guard !existing.hasLine || existing.style != style else { return }
             existing.style = style
             existing.updatedAt = Date()
             save()
@@ -1341,19 +1358,41 @@ final class ReaderViewModel: ObservableObject {
 
     /// 笔记编辑页：想法、颜色、样式一起保存
     func update(_ annotation: Annotation, note: String, color: Int, style: HighlightStyle) {
-        annotation.note = note.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !annotation.isBookmark {
-            annotation.colorIndex = color
-            annotation.style = style
+        annotation.applyEdit(note: note, color: color, style: style)
+        // 只剩想法的那种把想法也清空了（也没有图片）：这条什么都不剩，删掉
+        if annotation.isEmptyNoteOnly && NoteAttachments.count(for: annotation.id) == 0 {
+            delete(annotation)
+            return
         }
-        annotation.updatedAt = Date()
         save()
     }
 
+    /// 选中条「擦除」（v0.61.1）：只擦线。写过想法的留下想法（正文末尾的想法标记还在，想法从气泡里单独删）；
+    /// 没写想法的整条删掉。以前擦除直接把整条连同想法和图片一起删了
     func deleteSelectionAnnotation() {
         guard let id = selection?.annotationID, let annotation = annotations.first(where: { $0.id == id }) else { return }
         selection = nil
-        delete(annotation)
+        if annotation.eraseLine() {
+            delete(annotation)
+        } else {
+            save()
+            showToast("已擦除划线，想法还在", icon: "eraser")
+        }
+    }
+
+    /// 想法气泡里「删除想法」（v0.61.1，确认后）：只删想法文字和图片，线留着；本来就只剩想法（线已擦掉）的整条删掉
+    func deleteNote(id: UUID) {
+        notePeek = nil
+        guard let annotation = annotations.first(where: { $0.id == id }) else { return }
+        if !annotation.hasLine {
+            delete(annotation)
+            return
+        }
+        annotation.note = ""
+        NoteAttachments.removeAll(for: annotation.id)
+        annotation.updatedAt = Date()
+        save()
+        showToast("已删除想法", icon: "trash")
     }
 
     func delete(_ annotation: Annotation) {
@@ -1543,7 +1582,7 @@ final class ReaderViewModel: ObservableObject {
     private func decoratedFramesetter(for chapter: Int, layout: ChapterLayout, page: NSRange) -> CTFramesetter? {
         var marks: [(range: NSRange, color: UIColor)] = []
         for (annotation, range) in resolvedRanges(chapter: chapter)
-            where annotation.style == .textColor && range.length > 0 && NSMaxRange(range) <= layout.text.length {
+            where annotation.hasLine && annotation.style == .textColor && range.length > 0 && NSMaxRange(range) <= layout.text.length {
             marks.append((range, HighlightColors.color(annotation.colorIndex).withAlphaComponent(1)))
         }
         if let mark = speechMark, mark.chapter == chapter,

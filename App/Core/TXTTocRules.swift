@@ -1,5 +1,6 @@
 import Foundation
 import JavaScriptCore
+import QuartzCore
 
 // MARK: - TXT 目录规则（合并 主流阅读软件 与 主流阅读软件）
 //
@@ -101,22 +102,28 @@ private struct LegadoTocRuleExport: Encodable {
 
 // MARK: - 标题处理 JavaScript
 
+/// v0.61.1：每次执行最多 0.5 秒（ScriptSandbox），超时一次就停用（其余标题保持原样），死循环的脚本不再卡住导入
 struct TitleProcessor {
+    private final class State { var disabled = false }
     private let context: JSContext?
     private let script: String
+    private let state = State()
 
     init(script: String) {
         let trimmed = script.trimmingCharacters(in: .whitespacesAndNewlines)
         self.script = trimmed.hasPrefix("@js:") ? String(trimmed.dropFirst(4)) : trimmed
-        context = trimmed.isEmpty ? nil : JSContext()
+        context = trimmed.isEmpty ? nil : ScriptSandbox.makeContext()
     }
 
     func process(_ title: String) -> String {
-        guard let context, !script.isEmpty else { return title }
+        guard let context, !script.isEmpty, !state.disabled else { return title }
         context.exception = nil
         context.setObject(title, forKeyedSubscript: "result" as NSString)
         context.setObject(title, forKeyedSubscript: "title" as NSString)
-        guard let value = context.evaluateScript(script), context.exception == nil,
+        let start = CACurrentMediaTime()
+        let evaluated = context.evaluateScript(script)
+        if ScriptSandbox.ranOutOfTime(since: start) { state.disabled = true }
+        guard let value = evaluated, context.exception == nil,
               !value.isUndefined, !value.isNull, let text = value.toString() else { return title }
         let output = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return output.isEmpty ? title : output
@@ -244,7 +251,7 @@ final class TXTTocRuleStore: ObservableObject {
     /// 当前规则（导入书籍可能在后台线程，直接读存储；还没有存过时给默认规则 + 旧版「我的规则」）
     nonisolated static func snapshot() -> [TXTTocRule] {
         let defaults = UserDefaults.standard
-        if let data = defaults.data(forKey: key), let decoded = try? JSONDecoder().decode([TXTTocRule].self, from: data) {
+        if let data = defaults.data(forKey: key), let decoded = SafeDecode.array(TXTTocRule.self, from: data, name: "toc_rules") {
             return decoded
         }
         var result = TXTTocRuleDefaults.rules

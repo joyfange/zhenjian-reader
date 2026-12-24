@@ -5,18 +5,32 @@ enum ZipError: LocalizedError {
     case notZip
     case corrupted(String)
     case unsupportedMethod(UInt16)
+    case tooLarge(String)
 
     var errorDescription: String? {
         switch self {
         case .notZip: return "不是有效的压缩文件"
         case .corrupted(let name): return "文件损坏：\(name)"
         case .unsupportedMethod(let method): return "不支持的压缩方式 \(method)"
+        case .tooLarge(let name): return "压缩包里的文件过大、过多或压缩比异常，已停止解压：\(name)"
         }
     }
 }
 
 /// 只读 ZIP 解析（EPUB 用）：读取中央目录，支持存储与 Deflate
+///
+/// v0.61.1 防护（压缩炸弹、路径穿越）：
+/// · 条目数上限 maxEntries；
+/// · 单个 Deflate 条目解压后上限 maxEntrySize，且压缩比（解压后 / 压缩后）超过 maxRatio 的大文件拒绝——
+///   以前按条目头里写的「解压后大小」直接分配内存，一个写着几 GB 的条目就能让 App 内存耗尽闪退；
+/// · 全部解压（extractAll）时累计大小上限 maxTotalSize；
+/// · 路径里有 ..、NUL 的条目跳过（safeRelativePath），绝对路径按相对路径放进目标目录。
 struct ZipArchive {
+    static let maxEntries = 50_000
+    static let maxEntrySize = 512 * 1024 * 1024
+    static let maxRatio = 200
+    static let maxTotalSize = 4 * 1024 * 1024 * 1024
+
     struct Entry {
         let name: String
         let method: UInt16
@@ -43,19 +57,23 @@ struct ZipArchive {
 
     func extract(_ entry: Entry) throws -> Data {
         let offset = entry.localHeaderOffset
-        guard offset >= 0, offset + 30 <= data.count, ZipArchive.u32(data, offset) == 0x04034b50 else {
+        // 偏移、大小都来自文件里写的数，先比较再相加，防止被改大的数相加溢出闪退（v0.61.1）
+        guard offset >= 0, data.count >= 30, offset <= data.count - 30, ZipArchive.u32(data, offset) == 0x04034b50 else {
             throw ZipError.corrupted(entry.name)
         }
         let nameLength = ZipArchive.u16(data, offset + 26)
         let extraLength = ZipArchive.u16(data, offset + 28)
         let start = offset + 30 + nameLength + extraLength
+        guard entry.compressedSize >= 0, start <= data.count, entry.compressedSize <= data.count - start else {
+            throw ZipError.corrupted(entry.name)
+        }
         let end = start + entry.compressedSize
-        guard start <= end, end <= data.count else { throw ZipError.corrupted(entry.name) }
-        let compressed = data.subdata(in: start..<end)
         switch entry.method {
         case 0:
-            return compressed
+            return data.subdata(in: start..<end)
         case 8:
+            try ZipArchive.checkInflateLimits(entry)
+            let compressed = data.subdata(in: start..<end)
             guard let output = ZipArchive.inflate(compressed, expectedSize: entry.uncompressedSize) else {
                 throw ZipError.corrupted(entry.name)
             }
@@ -65,12 +83,30 @@ struct ZipArchive {
         }
     }
 
-    /// 解压全部文件到目录，拒绝越界路径
+    /// 这个条目解压后占多大（存储方式按实际数据长度）
+    static func outputSize(_ entry: Entry) -> Int {
+        entry.method == 0 ? entry.compressedSize : entry.uncompressedSize
+    }
+
+    /// Deflate 条目解压前的检查：大小、压缩比
+    static func checkInflateLimits(_ entry: Entry) throws {
+        let size = entry.uncompressedSize
+        guard size >= 0, size <= maxEntrySize else { throw ZipError.tooLarge(entry.name) }
+        // 1 MB 以下的小文件不看压缩比（空白很多的小 XML 压缩比本来就高）
+        if size > 1024 * 1024 {
+            guard entry.compressedSize > 0, size / entry.compressedSize <= maxRatio else { throw ZipError.tooLarge(entry.name) }
+        }
+    }
+
+    /// 解压全部文件到目录，拒绝越界路径；累计大小超过上限时停止
     func extractAll(to directory: URL) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        var total = 0
         for entry in entries where !entry.isDirectory {
             guard let relative = ZipArchive.safeRelativePath(entry.name) else { continue }
+            total += max(ZipArchive.outputSize(entry), 0)
+            guard total <= ZipArchive.maxTotalSize else { throw ZipError.tooLarge(entry.name) }
             let target = directory.appending(path: relative)
             try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             let content = try extract(entry)
@@ -79,6 +115,7 @@ struct ZipArchive {
     }
 
     static func safeRelativePath(_ name: String) -> String? {
+        guard !name.contains("\u{0}") else { return nil }
         var parts: [String] = []
         for component in name.replacingOccurrences(of: "\\", with: "/").split(separator: "/") {
             if component == "." || component.isEmpty { continue }
@@ -106,12 +143,13 @@ struct ZipArchive {
         // ZIP64：条目数或目录偏移溢出时读取 ZIP64 结束记录
         if (count == 0xFFFF || directoryOffset == 0xFFFF_FFFF), eocd >= 20, u32(data, eocd - 20) == 0x07064b50 {
             let zip64Offset = Int(clamping: u64(data, eocd - 20 + 8))
-            if zip64Offset >= 0, zip64Offset + 56 <= data.count, u32(data, zip64Offset) == 0x06064b50 {
+            if zip64Offset >= 0, data.count >= 56, zip64Offset <= data.count - 56, u32(data, zip64Offset) == 0x06064b50 {
                 count = Int(clamping: u64(data, zip64Offset + 32))
                 directoryOffset = Int(clamping: u64(data, zip64Offset + 48))
             }
         }
         guard directoryOffset >= 0, directoryOffset < data.count, count > 0 else { throw ZipError.notZip }
+        guard count <= maxEntries else { throw ZipError.tooLarge("\(count) 个文件") }
 
         var entries: [Entry] = []
         entries.reserveCapacity(min(count, 20_000))

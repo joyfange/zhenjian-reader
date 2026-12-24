@@ -634,6 +634,8 @@ struct AppearanceThemeSwitchPage: View {
     @State private var isSelecting = false
     @State private var selection = Set<String>()
     @State private var confirmDelete = false
+    /// 长按配色点了删除（先确认，v0.61.1）
+    @State private var pendingPresetDelete: String?
 
     private var customIDs: [String] { (settings.customColorThemes ?? []).map(\.id) }
 
@@ -705,6 +707,17 @@ struct AppearanceThemeSwitchPage: View {
                     BatchAction(title: "删除", icon: "trash", destructive: true) { confirmDelete = true }
                 ])
             }
+        }
+        .confirmationDialog("删除这个配色？",
+                            isPresented: Binding(get: { pendingPresetDelete != nil }, set: { if !$0 { pendingPresetDelete = nil } }),
+                            titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                if let id = pendingPresetDelete { delete([id]) }
+                pendingPresetDelete = nil
+            }
+            Button("取消", role: .cancel) { pendingPresetDelete = nil }
+        } message: {
+            Text("正在使用的配色被删除后会回到默认配色。")
         }
         .confirmationDialog("删除选中的 \(selection.count) 个配色？", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("删除", role: .destructive) {
@@ -783,7 +796,9 @@ struct AppearanceThemeSwitchPage: View {
         if preset.isCustom {
             button.contextMenu {
                 Button { editor = ThemeColorPresetDraft(preset: preset) } label: { Label("编辑", systemImage: "pencil") }
-                Button(role: .destructive) { delete([preset.id]) } label: { Label("删除", systemImage: "trash") }
+                Button(role: .destructive) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { pendingPresetDelete = preset.id }
+                } label: { Label("删除", systemImage: "trash") }
             }
         } else {
             button

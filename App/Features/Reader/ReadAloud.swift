@@ -150,6 +150,13 @@ final class ReadAloudController: NSObject, ObservableObject {
     }
 
     private var pending: [Int: Item] = [:]
+    /// 开始朗读时切出来的第一句的结尾（它和后半段之间不加段落停顿）
+    private var joinedSegmentEnd: Int?
+    /// 语音对象缓存：以前每一句都重新按 identifier 查一次系统语音（第一次查要加载语音列表）
+    private var voiceCache: [String: AVSpeechSynthesisVoice] = [:]
+    /// 预热用的合成器：只合成到内存（write），不出声、不动音频会话
+    private var warmSynthesizer: AVSpeechSynthesizer?
+    private var warmedVoices: Set<String> = []
     private var current: Item?
     private var timer: Timer?
     private var remoteReady = false
@@ -431,8 +438,46 @@ final class ReadAloudController: NSObject, ObservableObject {
                 nextIndex += 1
             }
         }
+        // v0.61.1：第一句单独先读（见 splitLeadingSentence），点「听书」后很快就有声音
+        splitLeadingSentence(at: nextIndex, text: vm.speechText(chapter: start.chapter))
         begin()
         if sleepMode == 0, defaultSleep != 0 { setSleep(defaultSleep) }
+    }
+
+    /// 开始朗读时把第一段的第一句（或第一个逗号前）切出来单独排队（v0.61.1）。
+    /// 以前第一段整段交给系统朗读 / 在线语音：系统要先把整段（最长 300 字）合成好才出声，在线语音要等整段音频下载完，
+    /// 点了「听书」要好几秒才开始。现在第一份只有一句，后面的照常按段读；两份之间不加段落停顿，听起来是连着的
+    private func splitLeadingSentence(at index: Int, text: NSString) {
+        joinedSegmentEnd = nil
+        guard segments.indices.contains(index) else { return }
+        let range = segments[index]
+        guard range.length > 40, NSMaxRange(range) <= text.length else { return }
+        let limit = min(range.length - 8, 60)
+        func character(_ offset: Int) -> unichar { text.character(at: range.location + offset) }
+        var cut: Int?
+        var probe = 6
+        while probe < limit {
+            if ReaderViewModel.sentenceEnds.contains(character(probe - 1)) { cut = probe; break }
+            probe += 1
+        }
+        if cut == nil {
+            probe = 10
+            while probe < limit {
+                let value = character(probe - 1)
+                // ，、；, 
+                if value == 0xFF0C || value == 0x3001 || value == 0xFF1B || value == 0x2C { cut = probe; break }
+                probe += 1
+            }
+        }
+        guard var end = cut else { return }
+        // 紧跟的引号、括号一起留在第一句里
+        while end < range.length, "”」』\"'）)".utf16.contains(character(end)) { end += 1 }
+        guard range.length - end >= 4 else { return }
+        let first = NSRange(location: range.location, length: end)
+        let rest = NSRange(location: range.location + end, length: range.length - end)
+        segments.replaceSubrange(index...index, with: [first, rest])
+        segmentCount = segments.count
+        joinedSegmentEnd = NSMaxRange(first)
     }
 
     func togglePlay(with vm: ReaderViewModel) {
@@ -588,6 +633,7 @@ final class ReadAloudController: NSObject, ObservableObject {
 
     private func load(chapter index: Int) {
         guard let vm else { return }
+        joinedSegmentEnd = nil
         chapter = index
         let text = vm.speechText(chapter: index)
         chapterLength = text.length
@@ -688,28 +734,54 @@ final class ReadAloudController: NSObject, ObservableObject {
             let usesDialoguePitch = part.dialogue && dialogueEnabled
             let partPitch = Float(min(max((usesDialoguePitch ? dialoguePitch : pitch) * pitchFactor, 0.5), 2.0))
             let isLast = offset == spokenParts.count - 1
+            let joinsNext = isLast && joinedSegmentEnd == NSMaxRange(range)
             pending[token] = Item(chapter: chapter, segment: index, segmentCount: segments.count,
                                   segmentRange: range, base: part.range.location,
                                   isFirst: offset == 0, isLast: isLast, exact: part.exact)
             if mixedMode {
                 mixed.enqueue(MixedSpeechPlayer.Job(token: token, text: part.text, voice: voiceRef, rate: rate,
                                                     pitch: partPitch, speed: speed,
-                                                    postDelay: isLast ? paragraphPause : 0, style: style))
+                                                    postDelay: isLast && !joinsNext ? paragraphPause : 0, style: style))
             } else {
                 let utterance = TokenUtterance(string: part.text)
                 utterance.token = token
                 utterance.rate = rate
                 utterance.voice = voice(for: voiceRef)
                 utterance.pitchMultiplier = partPitch
-                utterance.postUtteranceDelay = isLast ? paragraphPause : 0
+                utterance.postUtteranceDelay = isLast && !joinsNext ? paragraphPause : 0
                 synthesizer.speak(utterance)
             }
         }
     }
 
     private func voice(for id: String) -> AVSpeechSynthesisVoice? {
-        if !id.isEmpty, !VoiceRef(id).isOnline, let voice = AVSpeechSynthesisVoice(identifier: id) { return voice }
-        return AVSpeechSynthesisVoice(language: "zh-CN")
+        let key = !id.isEmpty && !VoiceRef(id).isOnline ? id : ""
+        if let cached = voiceCache[key] { return cached }
+        if !key.isEmpty, let found = AVSpeechSynthesisVoice(identifier: key) {
+            voiceCache[key] = found
+            return found
+        }
+        // 找不到的语音（比如还没下载）不记下来，下次再查
+        if let fallback = voiceCache[""] { return fallback }
+        let fallback = AVSpeechSynthesisVoice(language: "zh-CN")
+        if let fallback { voiceCache[""] = fallback }
+        return fallback
+    }
+
+    /// 预热系统朗读（v0.61.1）：阅读页打开、呼出菜单时把这本书要用的系统语音先在后台合成一个字（只写到内存，不出声、
+    /// 不启用音频会话、不打断别的 App 的声音），语音引擎和语音数据提前载入，点「听书」时第一句马上能读。
+    /// 每种语音每次启动只预热一次；在线语音、正在朗读时不预热
+    func prewarm(with vm: ReaderViewModel) {
+        guard state == .idle else { return }
+        let id = bookVoices[vm.book.id.uuidString] ?? voiceID
+        guard !VoiceRef(id).isOnline, !warmedVoices.contains(id) else { return }
+        warmedVoices.insert(id)
+        let synthesizer = warmSynthesizer ?? AVSpeechSynthesizer()
+        warmSynthesizer = synthesizer
+        let utterance = AVSpeechUtterance(string: "嗯。")
+        utterance.voice = voice(for: id)
+        utterance.volume = 0
+        synthesizer.write(utterance) { @Sendable _ in }
     }
 
     // MARK: 朗读过滤

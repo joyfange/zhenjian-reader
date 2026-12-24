@@ -24,6 +24,8 @@ struct NotesView: View {
     @State private var isSelecting = false
     @State private var selection = Set<UUID>()
     @State private var confirmDelete = false
+    /// 左滑 / 长按菜单里点了删除的那一条（先确认，v0.61.1）
+    @State private var pendingDeleteNote: Annotation?
     @State private var exportFile: ExportedFile?
     @State private var editing: Annotation?
     @State private var excerpt: ExcerptCardRequest?
@@ -144,7 +146,10 @@ struct NotesView: View {
             .confirmationDialog("删除选中的 \(selection.intersection(Set(shown.map(\.id))).count) 条？", isPresented: $confirmDelete,
                                 titleVisibility: .visible) {
                 Button("删除", role: .destructive) {
-                    for annotation in annotations where selection.contains(annotation.id) { context.delete(annotation) }
+                    for annotation in annotations where selection.contains(annotation.id) {
+                        NoteAttachments.removeAll(for: annotation.id)
+                        context.delete(annotation)
+                    }
                     try? context.save()
                     selection.removeAll()
                     if annotations.isEmpty { isSelecting = false }
@@ -156,14 +161,28 @@ struct NotesView: View {
             .sheet(item: $exportFile) { file in
                 ActivitySheet(items: [file.url]).presentationDetents([.medium, .large])
             }
+            .confirmationDialog((pendingDeleteNote?.isBookmark == true ? "删除这个书签？" : "删除这条笔记？") as String,
+                                isPresented: Binding(get: { pendingDeleteNote != nil }, set: { if !$0 { pendingDeleteNote = nil } }),
+                                titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    if let target = pendingDeleteNote {
+                        NoteAttachments.removeAll(for: target.id)
+                        context.delete(target)
+                        try? context.save()
+                    }
+                    pendingDeleteNote = nil
+                }
+                Button("取消", role: .cancel) { pendingDeleteNote = nil }
+            } message: {
+                Text("划线、想法和图片会一起删除，无法恢复。")
+            }
             .sheet(item: $editing) { item in
                 NoteEditor(annotation: item, knownTags: noteTagList(live)) { note, color, style in
-                    item.note = note.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !item.isBookmark {
-                        item.colorIndex = color
-                        item.style = style
+                    item.applyEdit(note: note, color: color, style: style)
+                    // 只剩想法的那种把想法也清空了：这条什么都不剩，删掉
+                    if item.isEmptyNoteOnly && NoteAttachments.count(for: item.id) == 0 {
+                        context.delete(item)
                     }
-                    item.updatedAt = Date()
                     try? context.save()
                 }
             }
@@ -326,8 +345,7 @@ struct NotesView: View {
         }
         .swipeActions {
             Button(role: .destructive) {
-                context.delete(annotation)
-                try? context.save()
+                pendingDeleteNote = annotation
             } label: {
                 Label("删除", systemImage: "trash")
             }
@@ -361,8 +379,7 @@ struct NotesView: View {
         }
         Divider()
         Button(role: .destructive) {
-            context.delete(annotation)
-            try? context.save()
+            pendingDeleteNote = annotation
         } label: { Label("删除", systemImage: "trash") }
     }
 

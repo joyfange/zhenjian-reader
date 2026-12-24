@@ -14,6 +14,8 @@ struct ReaderSettingsSheet: View {
     @State private var fonts: [ImportedFont] = []
     @State private var message: String?
     @State private var confirmsReset = false
+    /// 长按字体点了删除（先确认，v0.61.1）
+    @State private var pendingFontDelete: ImportedFont?
     @AppStorage(ReaderMenuAutoHide.key) private var menuAutoHide = false
 
     /// 「我的」里按分区单独打开：字体与排版、主题与背景、翻页与显示
@@ -152,6 +154,21 @@ struct ReaderSettingsSheet: View {
         .scrollContentBackground(.hidden)
         .navigationTitle("更多设置")
         .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("删除字体「\(pendingFontDelete?.displayName ?? "")」？",
+                            isPresented: Binding(get: { pendingFontDelete != nil }, set: { if !$0 { pendingFontDelete = nil } }),
+                            titleVisibility: .visible) {
+            Button("删除字体", role: .destructive) {
+                if let font = pendingFontDelete {
+                    if settings.customFontName == font.postScriptName { settings.customFontName = nil }
+                    FontStore.delete(font)
+                    fonts = FontStore.list()
+                }
+                pendingFontDelete = nil
+            }
+            Button("取消", role: .cancel) { pendingFontDelete = nil }
+        } message: {
+            Text("字体文件会从枕简里删除，无法恢复；正文正在用它时换回系统字体。")
+        }
         .confirmationDialog("恢复默认排版？", isPresented: $confirmsReset, titleVisibility: .visible) {
             Button("恢复默认", role: .destructive) { settings.resetTypography() }
             Button("取消", role: .cancel) {}
@@ -222,9 +239,7 @@ struct ReaderSettingsSheet: View {
                             }
                             .contextMenu {
                                 Button(role: .destructive) {
-                                    if settings.customFontName == font.postScriptName { settings.customFontName = nil }
-                                    FontStore.delete(font)
-                                    fonts = FontStore.list()
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { pendingFontDelete = font }
                                 } label: {
                                     Label("删除字体", systemImage: "trash")
                                 }

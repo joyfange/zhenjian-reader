@@ -278,17 +278,21 @@ enum BookOpener {
             present()
             return
         }
-        // v0.61.0 开书「闪一下」的根源：以前先显示（透明的）动画层、藏起书架上的封面，32ms 以后才截书架垫到动画层底下。
-        // 录屏里点书后约 17–83ms（4 帧）书架上所有玻璃控件（搜索框、继续阅读卡片、筛选胶囊、底部标签栏）整体变了一下色
-        // （标签栏 RGB 254,254,245 → 254,248,238 → 回来），这段时间看到的是底下正在重画的真实书架，然后才被截图盖住。
-        // 现在第一帧就先把此刻屏幕上的书架原样复制（afterScreenUpdates: false，不触发重画，和屏幕逐像素一致）垫在最底下，
-        // 底下的书架怎么重画、藏封面、弹出阅读页都看不到。复制里那本书的封面被动画里的纸面盖住（纸面从封面大小长到整屏，始终比封面大）
-        let firstShelf = window.snapshotView(afterScreenUpdates: false)
+        // v0.61.1 开书「先闪一下书架」的真正原因：v0.61.0 在点书的第一帧把书架复制一份（snapshotView）盖在真书架上面，
+        // 32ms 后藏起封面、呈现阅读页，等阅读页排好、截图后才开始翻书。iOS 26 上这份复制和真书架并不逐像素一致：
+        // 液态玻璃（搜索框、继续阅读卡片、筛选胶囊、底部标签栏）在复制里按静态截图画，颜色、透明度和真书架不同；
+        // 而复制下面的真书架又因为藏封面、弹出阅读页在重画。所以点书后到翻书开始前（等排版的这段时间，书越大越长）
+        // 看到的是一个「变了样的书架」，翻书开始时又换成动画——就是那一下闪。
+        // 现在开书时书架上面什么都不盖，也不动书架：
+        // 1. 点书的同一帧就开始翻书，动画层只有纸面和封面，周围露出来的就是真书架本身（不可能和自己不一致）；
+        //    封面一直被纸面盖着（纸面从封面大小长到整屏，始终包住封面），所以不必先藏起书架上的封面；
+        // 2. 纸面长满整屏、把书架完全盖住以后，才藏封面、截书架（留给合书动画）、在下面呈现阅读页；
+        // 3. 阅读页排好后动画层（纯纸色，和阅读页底色一样）淡出，正文柔和地出现。
         generation += 1
         let token = generation
-        let cover = coverImage ?? snapshot(of: window, rect: frame)
+        // 没有封面图时截屏幕上的封面：不触发重画（afterUpdates: false），书架不会因此变一下
+        let cover = coverImage ?? snapshot(of: window, rect: frame, afterUpdates: false)
         center.coverImage = cover
-
 
         let host = UIWindow(windowScene: scene)
         host.frame = bounds
@@ -298,11 +302,6 @@ enum BookOpener {
         let root = BookOverlayRootController()
         root.view.backgroundColor = .clear
         host.rootViewController = root
-        if let firstShelf {
-            firstShelf.frame = root.view.bounds
-            firstShelf.isUserInteractionEnabled = false
-            root.view.addSubview(firstShelf)
-        }
 
         let paper = UIView(frame: bounds)
         paper.backgroundColor = paperColor
@@ -312,66 +311,34 @@ enum BookOpener {
         stage.apply(0)
         host.isHidden = false
         overlay = host
-        center.hiddenBookID = bookID
 
-        Task { @MainActor in
-            // 等书架刷新（这本书已藏起）后截图，垫在动画下面，再呈现阅读页
-            try? await Task.sleep(nanoseconds: 32_000_000)
-            guard token == generation, overlay === host else { return }
-            // 用系统级截图视图垫底：和真实界面逐像素一致。
-            // 以前用 drawHierarchy 画成图片，玻璃材质（搜索框、底栏）画出来偏暗，开书时就像先暗一下、合书后再亮回来
-            center.shelfSnapshot = snapshot(of: window, rect: bounds)
-            if let replica = window.snapshotView(afterScreenUpdates: true) {
-                // 这一份（封面已藏起）留给合书动画垫底；开书动画底下已经有第一帧的书架，不再换
-                center.shelfReplica = replica
-                if firstShelf == nil {
-                    replica.frame = root.view.bounds
-                    replica.isUserInteractionEnabled = false
-                    root.view.insertSubview(replica, at: 0)
+        NotificationCenter.default.post(name: willPlayOpen, object: nil)
+        UIView.animate(withDuration: BookFlipCurve.openDuration * 0.6, delay: BookFlipCurve.openDuration * 0.2) {
+            root.hidesStatusBar = true
+            root.setNeedsStatusBarAppearanceUpdate()
+        }
+        stage.play(from: 0, to: 1, duration: BookFlipCurve.openDuration) {
+            Task { @MainActor in
+                guard token == generation, overlay === host else { return }
+                // 纸面已经盖满整屏：这时才动书架（藏封面、截图），在下面呈现阅读页，屏幕上看不到这些
+                center.hiddenBookID = bookID
+                try? await Task.sleep(nanoseconds: 32_000_000)
+                guard token == generation, overlay === host else { return }
+                center.shelfSnapshot = snapshot(of: window, rect: bounds)
+                center.shelfReplica = window.snapshotView(afterScreenUpdates: true)
+                present()
+                var waited = 0
+                while waited < 150, !center.readerReady, token == generation {
+                    try? await Task.sleep(nanoseconds: 30_000_000)
+                    waited += 1
                 }
-            } else if firstShelf == nil, let shelf = center.shelfSnapshot {
-                let shelfView = UIImageView(image: shelf)
-                shelfView.frame = root.view.bounds
-                root.view.insertSubview(shelfView, at: 0)
-            }
-            present()
-
-            // 先等阅读页排好并截图贴到纸面上，再开始翻书：翻开过程中纸面就是真正的内容，
-            // 动画结束直接换成阅读页（不先出现纯色再淡入），排版也不会挤在动画里造成卡顿
-            let gate = RevealGate()
-            var waited = 0
-            while waited < 40, !center.readerReady, token == generation {
-                try? await Task.sleep(nanoseconds: 30_000_000)
-                waited += 1
-            }
-            guard token == generation, overlay === host else { return }
-            if center.readerReady {
-                try? await Task.sleep(nanoseconds: 16_000_000)
-                if let pageView = window.snapshotView(afterScreenUpdates: true) {
-                    pageView.frame = paper.bounds
-                    paper.addSubview(pageView)
-                    gate.pageCaptured = true
-                    gate.contentReady = true
-                }
-            }
-            NotificationCenter.default.post(name: willPlayOpen, object: nil)
-            UIView.animate(withDuration: BookFlipCurve.openDuration * 0.6, delay: BookFlipCurve.openDuration * 0.2) {
-                root.hidesStatusBar = true
-                root.setNeedsStatusBarAppearanceUpdate()
-            }
-            stage.play(from: 0, to: 1, duration: BookFlipCurve.openDuration) {
+                // 第一页画上去再揭开
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                let gate = RevealGate()
                 gate.animationDone = true
+                gate.contentReady = true
                 reveal(gate, host: host, token: token)
             }
-            guard !gate.contentReady else { return }
-            // 阅读页排得慢：动画照常播放，排好后淡出动画层
-            while waited < 150, !center.readerReady, token == generation {
-                try? await Task.sleep(nanoseconds: 30_000_000)
-                waited += 1
-            }
-            try? await Task.sleep(nanoseconds: 50_000_000)
-            gate.contentReady = true
-            reveal(gate, host: host, token: token)
         }
     }
 
@@ -381,7 +348,8 @@ enum BookOpener {
             finish()
             return
         }
-        UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut]) {
+        // 纸面是阅读页的底色：淡出时只是正文柔和地出现
+        UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut]) {
             host.alpha = 0
         } completion: { _ in
             MainActor.assumeIsolated {
@@ -405,7 +373,7 @@ enum BookOpener {
         return scene?.windows.first { $0.isKeyWindow } ?? scene?.windows.first
     }
 
-    static func snapshot(of view: UIView, rect: CGRect) -> UIImage? {
+    static func snapshot(of view: UIView, rect: CGRect, afterUpdates: Bool = true) -> UIImage? {
         guard rect.width > 1, rect.height > 1, view.bounds.width > 1 else { return nil }
         let format = UIGraphicsImageRendererFormat()
         format.scale = view.window?.screen.scale ?? UIScreen.main.scale
@@ -413,7 +381,7 @@ enum BookOpener {
         format.preferredRange = .standard
         return UIGraphicsImageRenderer(size: rect.size, format: format).image { _ in
             view.drawHierarchy(in: CGRect(x: -rect.minX, y: -rect.minY, width: view.bounds.width, height: view.bounds.height),
-                               afterScreenUpdates: true)
+                               afterScreenUpdates: afterUpdates)
         }
     }
 }

@@ -827,6 +827,8 @@ struct ChapterTitleManagePage: View {
     @State private var addingGroup = false
     @State private var renamingGroup: String?
     @State private var groupText = ""
+    /// 左滑删除的样式（先确认，v0.61.1）
+    @State private var pendingDelete: Set<String> = []
 
     private func groupItems(_ style: ChapterTitleStyle) -> [PopoverMenuItem] {
         let library = self.library
@@ -859,7 +861,9 @@ struct ChapterTitleManagePage: View {
                     }
                 }
                 .onMove { library.move(from: $0, to: $1) }
-                .onDelete { offsets in library.delete(Set(offsets.map { library.styles[$0].id })) }
+                .onDelete { offsets in
+                    pendingDelete = Set(offsets.filter { library.styles.indices.contains($0) }.map { library.styles[$0].id })
+                }
             } header: { Text("我的样式（拖动排序，左滑删除）") }
             Section {
                 ForEach(library.groups, id: \.self) { group in
@@ -884,6 +888,17 @@ struct ChapterTitleManagePage: View {
         .navigationTitle("管理标题样式")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { EditButton() }
+        .confirmationDialog((pendingDelete.count > 1 ? "删除这 \(pendingDelete.count) 个样式？" : "删除这个样式？") as String,
+                            isPresented: Binding(get: { !pendingDelete.isEmpty }, set: { if !$0 { pendingDelete = [] } }),
+                            titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                library.delete(pendingDelete)
+                pendingDelete = []
+            }
+            Button("取消", role: .cancel) { pendingDelete = [] }
+        } message: {
+            Text("删除后无法恢复。")
+        }
         .alert("新建分组", isPresented: $addingGroup) {
             TextField("分组名称", text: $newGroup)
             Button("确定") {

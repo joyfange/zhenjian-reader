@@ -163,7 +163,22 @@ enum BackupError: LocalizedError {
 @MainActor
 enum BackupManager {
     private static let defaultsPrefixes = ["reader.", "tts.", "replace.", "shelf.", "app.", "toc.", "search.",
-                                           "cover.original.", "webdav.url", "webdav.user", "webdav.auto"]
+                                           "cover.original."]
+
+    /// 决定「凭据发往哪里」的设置（v0.61.1）：既不写进备份，也不从备份里恢复。
+    /// 密码、密钥本身在钥匙串里，从来不进备份；但以前 WebDAV 地址 / 账号 / 自动备份开关、在线语音和 AI 接口的地址
+    /// 会随备份导出、导入。一份被改过的备份恢复后，就能把这些地址换成别人的服务器：下次自动备份时整个书库连同钥匙串里的
+    /// WebDAV 密码（Basic 认证头）发过去，朗读时把在线语音的密钥发过去。现在恢复备份不会改动这些设置，本机原来的保留
+    static func isCredentialRouting(_ key: String) -> Bool {
+        if key.hasPrefix("webdav.") { return true }
+        let exact: Set<String> = ["tts.openai.baseURL", "tts.azure.region", "tts.httpSources",
+                                  "tts.ai.baseURL", "tts.ai.endpoints", "tts.ai.currentEndpoint"]
+        return exact.contains(key)
+    }
+
+    private static func shouldBackUp(_ key: String) -> Bool {
+        defaultsPrefixes.contains { key.hasPrefix($0) } && !isCredentialRouting(key)
+    }
 
     static func makeFileName(_ date: Date = Date()) -> String {
         let formatter = DateFormatter()
@@ -193,7 +208,7 @@ enum BackupManager {
         encoder.dateEncodingStrategy = .iso8601
         let manifestData = try encoder.encode(manifest)
         let defaults = UserDefaults.standard.dictionaryRepresentation()
-            .filter { key, _ in defaultsPrefixes.contains { key.hasPrefix($0) } }
+            .filter { key, _ in shouldBackUp(key) }
         let defaultsData = try PropertyListSerialization.data(fromPropertyList: defaults, format: .binary, options: 0)
         let output = FileManager.default.temporaryDirectory.appending(path: makeFileName())
 
@@ -232,9 +247,15 @@ enum BackupManager {
                 decoder.dateDecodingStrategy = .iso8601
                 let manifest = try decoder.decode(BackupManifest.self, from: archive.extract(entry))
                 let documents = URL.documentsDirectory
+                // 压缩过的条目累计解压大小设上限（v0.61.1，防压缩炸弹）；按原样存储的条目大小不会超过备份文件本身
+                var inflated = 0
                 for item in archive.entries where !item.isDirectory && item.name.hasPrefix("Documents/") {
                     let name = String(item.name.dropFirst("Documents/".count))
                     guard let safe = ZipArchive.safeRelativePath(name) else { continue }
+                    if item.method != 0 {
+                        inflated += max(item.uncompressedSize, 0)
+                        guard inflated <= ZipArchive.maxTotalSize else { throw ZipError.tooLarge(item.name) }
+                    }
                     let target = documents.appending(path: safe)
                     try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try archive.extract(item).write(to: target, options: .atomic)
@@ -246,6 +267,9 @@ enum BackupManager {
             defaultsData = result.1
         } catch let error as BackupError {
             throw error
+        } catch let error as ZipError {
+            if case .tooLarge = error { throw error }
+            throw BackupError.notBackup
         } catch {
             throw BackupError.notBackup
         }
@@ -306,7 +330,7 @@ enum BackupManager {
 
         if let defaultsData,
            let values = try? PropertyListSerialization.propertyList(from: defaultsData, format: nil) as? [String: Any] {
-            for (key, value) in values where defaultsPrefixes.contains(where: { key.hasPrefix($0) }) {
+            for (key, value) in values where shouldBackUp(key) {
                 UserDefaults.standard.set(value, forKey: key)
             }
         }

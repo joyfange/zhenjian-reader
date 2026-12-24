@@ -247,6 +247,12 @@ struct ReaderView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: BookOpener.didFinishOpen)) { _ in
             if originalBrightness == nil { applyScreenSettings(duration: 0.2) }
+            // 开书动画结束后再预热朗读（不和开书抢时间）
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { vm.speech.prewarm(with: vm) }
+        }
+        // 呼出菜单时预热朗读：点「听书」时语音引擎已经载入（v0.61.1）
+        .onChange(of: vm.showMenu) { _, shown in
+            if shown { vm.speech.prewarm(with: vm) }
         }
         .onChange(of: settings.keepScreenOn) { _, _ in applyScreenSettings() }
         .onChange(of: settings.useSystemBrightness) { _, _ in applyScreenSettings() }
@@ -1218,6 +1224,8 @@ struct TOCView: View {
     @State private var excerpt: ExcerptCardRequest?
     @State private var exportURL: ExportedFile?
     @State private var editingNote: Annotation?
+    /// 左滑 / 长按菜单删除的书签、笔记（先确认，v0.61.1）
+    @State private var pendingDelete: [Annotation] = []
     /// 笔记范围：0 全书 · 1 本章 · 2 本页
     @State private var noteScope = 0
     @State private var pageIDs = Set<UUID>()
@@ -1301,6 +1309,17 @@ struct TOCView: View {
                     isSelecting = false
                 }
                 Button("取消", role: .cancel) {}
+            }
+            .confirmationDialog(pendingDeleteTitle, isPresented: Binding(get: { !pendingDelete.isEmpty },
+                                                                       set: { if !$0 { pendingDelete = [] } }),
+                                titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    for item in pendingDelete { vm.delete(item) }
+                    pendingDelete = []
+                }
+                Button("取消", role: .cancel) { pendingDelete = [] }
+            } message: {
+                Text("删除后无法恢复。")
             }
             .sheet(item: $exportURL) { file in
                 ActivitySheet(items: [file.url]).presentationDetents([.medium, .large])
@@ -1425,8 +1444,7 @@ struct TOCView: View {
                         .listRowBackground(Color.clear)
                     }
                     .onDelete { offsets in
-                        let targets = offsets.map { group.items[$0] }
-                        for target in targets { vm.delete(target) }
+                        pendingDelete = offsets.map { group.items[$0] }
                     }
                 } header: {
                     Button {
@@ -1569,7 +1587,7 @@ struct TOCView: View {
         }
         .listRowBackground(Color.clear)
         .swipeActions {
-            Button(role: .destructive) { vm.delete(item) } label: { Label("删除", systemImage: "trash") }
+            Button(role: .destructive) { pendingDelete = [item] } label: { Label("删除", systemImage: "trash") }
             Button { editingNote = item } label: { Label("想法", systemImage: "square.and.pencil") }
                 .tint(Color.accentColor)
         }
@@ -1586,8 +1604,14 @@ struct TOCView: View {
                                              chapter: item.chapterTitle, note: item.note, coverPath: vm.book.coverPath)
             } label: { Label("书摘卡片", systemImage: "photo.artframe") }
             Divider()
-            Button(role: .destructive) { vm.delete(item) } label: { Label("删除", systemImage: "trash") }
+            Button(role: .destructive) { pendingDelete = [item] } label: { Label("删除", systemImage: "trash") }
         }
+    }
+
+    private var pendingDeleteTitle: String {
+        guard let first = pendingDelete.first else { return "删除？" }
+        if pendingDelete.count > 1 { return "删除这 \(pendingDelete.count) 条？" }
+        return first.isBookmark ? "删除这个书签？" : "删除这条笔记（划线、想法和图片）？"
     }
 
     /// 导出这本书的划线、想法、书签
@@ -1693,14 +1717,16 @@ struct SelectionBar: View {
                 // 直接点颜色也能划（用上次的笔）。和已有划线重叠时自动合并 / 拆开。
                 // 笔、颜色两行的点按区都是真实排版高度（不再用负边距外扩），两行之间没有重叠
                 let shownStyle = existing?.style ?? pendingStyle
+                // 只剩想法、线已擦掉的（v0.61.1）：笔和颜色都不显示为选中，点一下就把线画回来
+                let lineShown = existing?.hasLine ?? false
                 VStack(spacing: 0) {
-                    HighlightStylePicker(selected: existing == nil ? nil : shownStyle,
+                    HighlightStylePicker(selected: lineShown ? shownStyle : nil,
                                          color: HighlightColors.color(existing?.colorIndex ?? HighlightStyle.lastColor),
                                          compact: true) { style in
                         pendingStyle = style
                         vm.applySelectionStyle(style)
                     }
-                    HighlightColorPicker(selected: existing?.colorIndex, hitPadding: 3, onPick: { index in
+                    HighlightColorPicker(selected: lineShown ? existing?.colorIndex : nil, hitPadding: 3, onPick: { index in
                         vm.highlightSelection(color: index, style: existing == nil ? pendingStyle : nil)
                     }, onEdit: { vm.showNoteSettings = true })
                 }
@@ -1759,7 +1785,8 @@ struct SelectionBar: View {
                                                      note: vm.selectionAnnotation?.note ?? "", coverPath: vm.book.coverPath)
                     }
                     barButton("净化", icon: "wand.and.stars") { vm.replaceSelection() }
-                    if selection.annotationID != nil {
+                    // 擦除只擦线（写过的想法留着，从想法气泡里单独删）
+                    if selection.annotationID != nil, lineShown {
                         barButton("擦除", icon: "eraser") { vm.deleteSelectionAnnotation() }
                     }
                 }
@@ -1833,6 +1860,8 @@ struct NotePeekBubble: View {
     @State private var cardHeight: CGFloat = 150
     /// 量到真实高度之前先不显示，免得第一帧放错位置再跳一下
     @State private var measured = false
+    /// 「删除想法」确认（v0.61.1）
+    @State private var confirmDelete = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -1881,6 +1910,18 @@ struct NotePeekBubble: View {
             .frame(width: proxy.size.width, height: height, alignment: .topLeading)
         }
         .ignoresSafeArea()
+        .confirmationDialog("删除这条想法？", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("删除想法", role: .destructive) { vm.deleteNote(id: peek.id) }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(deleteMessage)
+        }
+    }
+
+    private var deleteMessage: String {
+        guard let annotation = vm.annotations.first(where: { $0.id == peek.id }) else { return "删除后无法恢复。" }
+        return annotation.hasLine ? "想法文字和图片会删除，划线保留。删除后无法恢复。"
+                                  : "这条划线已经擦掉，删除想法后这条笔记就没有了。删除后无法恢复。"
     }
 
     private func card(_ annotation: Annotation) -> some View {
@@ -1908,7 +1949,7 @@ struct NotePeekBubble: View {
                 Text(timeText(annotation.updatedAt ?? annotation.createdAt))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                ForEach(annotation.tags.prefix(3), id: \.self) { tag in
+                ForEach(annotation.tags.prefix(2), id: \.self) { tag in
                     Text("#" + tag).font(.caption2).foregroundStyle(.tint).lineLimit(1)
                 }
                 Spacer(minLength: 4)
@@ -1917,8 +1958,12 @@ struct NotePeekBubble: View {
                     vm.notePeek = nil
                     vm.showToast("已复制（带出处）")
                 }
-                bubbleButton("highlighter", label: "改笔、改颜色或擦除") { vm.selectAnnotation(id: annotation.id) }
+                bubbleButton("highlighter", label: annotation.hasLine ? "改笔、改颜色或擦除划线" : "重新划线") {
+                    vm.selectAnnotation(id: annotation.id)
+                }
                 bubbleButton("square.and.pencil", label: "编辑想法") { vm.editNote(id: annotation.id) }
+                // 想法单独删除（v0.61.1）：和选中条的「擦除」分开，先确认
+                bubbleButton("trash", label: "删除想法") { confirmDelete = true }
             }
             .padding(.trailing, -10)
             .padding(.bottom, -6)

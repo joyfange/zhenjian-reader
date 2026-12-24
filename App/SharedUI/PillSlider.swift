@@ -1,14 +1,16 @@
 import SwiftUI
 import UIKit
 
-// MARK: - 胶囊滑杆（v0.61.0）
+// MARK: - 胶囊滑杆（v0.61.0，v0.61.1 重画）
 //
 // 交互参照 Reeden 的排版面板（粗胶囊轨道 + 白色圆钮，两边加减、右边数值），外观是枕简自己的：
-// 轨道是一条浅色胶囊，已选的一段用主题强调色淡淡铺上（范围跨过 0 时从 0 铺起，负数往左铺），
-// 格数少（≤ 12 格，如首行缩进 0–4 字）时轨道上点出每一格。
+// 一条安静的浅色胶囊轨道，没有彩色进度条（v0.61.1）；格数少（≤ 12 格，如首行缩进 0–4 字）时轨道上点出每一格；
+// 范围跨过 0（如页眉上边距 -30…60）时在 0 的位置刻一道短线。圆钮中间一颗主题色小点。
 //
-// 画面全部是 SwiftUI（颜色跟随主题强调色）；手指拖动交给上面一层透明的 UISlider——
-// 和系统滑杆一样只在按住圆钮时拖动，在滚动列表里上下滑不会误拖，拖动跟手、不抢滚动。
+// v0.61.1 根因修复：v0.61.0 在画面上面叠了一层「透明的」系统 UISlider 来接手指。iOS 26 的 UISlider 是新的液态玻璃滑杆，
+// 空图片的轨道会被当成没设，按住、拖动和面板移动时系统自己的彩色轨道和玻璃圆钮会冒出来，
+// 在每条滑杆周围画出一条彩色长条。现在接手指的是一个什么都不画的 UIControl（PillHitControl），
+// 系统滑杆的任何画面都不可能再出现；行为和系统滑杆一样：只有按住圆钮才拖，点轨道不跳，在滚动列表里上下滑不误拖。
 
 struct PillTrack: View {
     /// 显示的值（拖动中由外面传入拖动值）
@@ -49,18 +51,10 @@ struct PillTrack: View {
             let knob = Self.knob
             let travel = max(width - knob - Self.inset * 2, 1)
             let knobCenter = Self.inset + knob / 2 + travel * fraction(value)
-            // 范围跨过 0（如页眉上边距 -30…60）：从 0 那一点往两边铺
-            let origin = range.lowerBound < 0 && range.upperBound > 0 ? fraction(0) : 0
-            let originCenter = Self.inset + knob / 2 + travel * origin
-            let fillStart = min(knobCenter, originCenter) - knob / 2
-            let fillWidth = abs(knobCenter - originCenter) + knob
+            let crossesZero = range.lowerBound < 0 && range.upperBound > 0
+            let zeroX = Self.inset + knob / 2 + travel * fraction(0)
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08))
-                Capsule()
-                    .fill(.tint)
-                    .opacity(colorScheme == .dark ? 0.42 : 0.3)
-                    .frame(width: max(fillWidth, knob), height: Self.height - Self.inset * 2)
-                    .offset(x: fillStart)
                 if stepCount >= 2 && stepCount <= 12 {
                     ForEach(0...stepCount, id: \.self) { index in
                         let x = Self.inset + knob / 2 + travel * CGFloat(index) / CGFloat(stepCount)
@@ -69,29 +63,35 @@ struct PillTrack: View {
                             .frame(width: 3, height: 3)
                             .offset(x: x - 1.5)
                     }
+                } else if crossesZero {
+                    Capsule()
+                        .fill(Color.primary.opacity(0.22))
+                        .frame(width: 1.5, height: 10)
+                        .offset(x: zeroX - 0.75)
                 }
                 Circle()
                     .fill(colorScheme == .dark ? Color(white: 0.9) : Color.white)
                     .overlay(Circle().strokeBorder(Color.black.opacity(0.08), lineWidth: 0.5))
+                    .overlay(Circle().fill(.tint).frame(width: 6, height: 6))
                     .shadow(color: .black.opacity(0.18), radius: 2.5, y: 1)
                     .frame(width: knob, height: knob)
                     .offset(x: knobCenter - knob / 2)
             }
             .frame(height: Self.height)
             .overlay {
-                PillTouchSlider(fraction: Double(fraction(value)), knob: knob, inset: Self.inset,
-                                title: accessibilityTitle, valueText: accessibilityValueText,
-                                onBegin: onBegin,
-                                onMove: { fraction in onMove(range.lowerBound + fraction * span) },
-                                onEnd: onEnd, onStep: onStep)
+                PillTouchArea(fraction: Double(fraction(value)), knob: knob, inset: Self.inset,
+                              title: accessibilityTitle, valueText: accessibilityValueText,
+                              onBegin: onBegin,
+                              onMove: { fraction in onMove(range.lowerBound + fraction * span) },
+                              onEnd: onEnd, onStep: onStep)
             }
         }
         .frame(height: Self.height)
     }
 }
 
-/// 透明的 UISlider：只负责接手指（和系统滑杆一样只在按住圆钮时拖），画面由 PillTrack 画
-private struct PillTouchSlider: UIViewRepresentable {
+/// 接手指的一层：什么都不画的 UIControl（画面全部由 PillTrack 画）
+private struct PillTouchArea: UIViewRepresentable {
     let fraction: Double
     let knob: CGFloat
     let inset: CGFloat
@@ -102,102 +102,99 @@ private struct PillTouchSlider: UIViewRepresentable {
     let onEnd: () -> Void
     let onStep: (Int) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIView(context: Context) -> PillHitSlider {
-        let slider = PillHitSlider(frame: .zero)
-        slider.minimumValue = 0
-        slider.maximumValue = 1
-        slider.isContinuous = true
-        slider.backgroundColor = .clear
-        let clear = UIImage()
-        slider.setMinimumTrackImage(clear, for: .normal)
-        slider.setMaximumTrackImage(clear, for: .normal)
-        let thumb = PillHitSlider.clearThumb
-        slider.setThumbImage(thumb, for: .normal)
-        slider.setThumbImage(thumb, for: .highlighted)
-        slider.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .valueChanged)
-        slider.addTarget(context.coordinator, action: #selector(Coordinator.began(_:)), for: .touchDown)
-        slider.addTarget(context.coordinator, action: #selector(Coordinator.ended(_:)),
-                         for: [.touchUpInside, .touchUpOutside, .touchCancel])
-        slider.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        slider.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        return slider
+    func makeUIView(context: Context) -> PillHitControl {
+        let control = PillHitControl(frame: .zero)
+        control.backgroundColor = .clear
+        control.isOpaque = false
+        control.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return control
     }
 
-    func updateUIView(_ slider: PillHitSlider, context: Context) {
-        context.coordinator.parent = self
-        slider.knob = knob
-        slider.inset = inset
-        slider.onStep = onStep
-        slider.accessibilityLabel = title
-        slider.accessibilityValue = valueText
-        if !slider.isTracking, abs(Double(slider.value) - fraction) > 0.000_1 {
-            slider.value = Float(fraction)
-        }
+    func updateUIView(_ control: PillHitControl, context: Context) {
+        control.knob = knob
+        control.inset = inset
+        control.onBegin = onBegin
+        control.onMove = onMove
+        control.onEnd = onEnd
+        control.onStep = onStep
+        control.accessibilityLabel = title
+        control.accessibilityValue = valueText
+        // 拖动中位置由手指决定，不被外面的值拉回去
+        if !control.isDragging { control.fraction = fraction }
     }
 
-    static func dismantleUIView(_ slider: PillHitSlider, coordinator: Coordinator) {
+    static func dismantleUIView(_ control: PillHitControl, coordinator: ()) {
         // 拖动中被移走：照常收尾（拖动状态、补写最后一格）
-        if coordinator.tracking {
-            coordinator.tracking = false
-            coordinator.parent?.onEnd()
-        }
-    }
-
-    final class Coordinator: NSObject {
-        var parent: PillTouchSlider?
-        var tracking = false
-
-        @objc func began(_ slider: UISlider) {
-            guard !tracking else { return }
-            tracking = true
-            parent?.onBegin()
-        }
-
-        @objc func changed(_ slider: UISlider) {
-            if !tracking {
-                tracking = true
-                parent?.onBegin()
-            }
-            parent?.onMove(Double(slider.value))
-        }
-
-        @objc func ended(_ slider: UISlider) {
-            guard tracking else { return }
-            tracking = false
-            parent?.onEnd()
-        }
+        control.finishDragIfNeeded()
     }
 }
 
-final class PillHitSlider: UISlider {
+/// 只接手指、不画任何东西的滑杆控件：按住圆钮（含周围一圈）才开始拖，点轨道其他地方不跳
+final class PillHitControl: UIControl {
     var knob: CGFloat = PillTrack.knob
     var inset: CGFloat = PillTrack.inset
+    /// 当前位置（0…1）
+    var fraction: Double = 0
+    var onBegin: (() -> Void)?
+    var onMove: ((Double) -> Void)?
+    var onEnd: (() -> Void)?
     var onStep: ((Int) -> Void)?
+    private(set) var isDragging = false
+    /// 按下点和圆钮中心的水平距离（拖动时圆钮不会跳到手指正下方）
+    private var grabOffset: CGFloat = 0
 
     /// 手指接触区（比画出来的圆钮大一圈）
-    static let hitSize: CGFloat = 34
+    static let hitSize: CGFloat = 40
 
-    static let clearThumb: UIImage = {
-        let format = UIGraphicsImageRendererFormat()
-        format.opaque = false
-        return UIGraphicsImageRenderer(size: CGSize(width: hitSize, height: hitSize), format: format).image { _ in }
-    }()
-
-    /// 轨道：让「轨道宽 - 接触区宽」正好等于圆钮可以走的距离，圆钮中心和 PillTrack 画的完全重合
-    override func trackRect(forBounds bounds: CGRect) -> CGRect {
-        let travel = max(bounds.width - knob - inset * 2, 1)
-        let width = travel + Self.hitSize
-        let minX = inset + knob / 2 - Self.hitSize / 2
-        return CGRect(x: minX, y: bounds.midY - 1, width: width, height: 2)
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isAccessibilityElement = true
+        accessibilityTraits = .adjustable
     }
 
-    override func thumbRect(forBounds bounds: CGRect, trackRect rect: CGRect, value: Float) -> CGRect {
-        let span = max(maximumValue - minimumValue, 0.000_001)
-        let fraction = CGFloat(min(max((value - minimumValue) / span, 0), 1))
-        let x = rect.minX + (rect.width - Self.hitSize) * fraction
-        return CGRect(x: x, y: bounds.midY - Self.hitSize / 2, width: Self.hitSize, height: Self.hitSize)
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private var travel: CGFloat { max(bounds.width - knob - inset * 2, 1) }
+
+    private func knobCenterX(_ value: Double) -> CGFloat {
+        inset + knob / 2 + travel * CGFloat(min(max(value, 0), 1))
+    }
+
+    override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        let point = touch.location(in: self)
+        let center = knobCenterX(fraction)
+        guard abs(point.x - center) <= Self.hitSize / 2 else { return false }
+        grabOffset = point.x - center
+        isDragging = true
+        onBegin?()
+        return true
+    }
+
+    override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        guard isDragging else { return false }
+        let x = touch.location(in: self).x - grabOffset
+        let value = Double(min(max((x - inset - knob / 2) / travel, 0), 1))
+        if value != fraction {
+            fraction = value
+            onMove?(value)
+        }
+        return true
+    }
+
+    override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+        finishDragIfNeeded()
+    }
+
+    override func cancelTracking(with event: UIEvent?) {
+        finishDragIfNeeded()
+    }
+
+    func finishDragIfNeeded() {
+        guard isDragging else { return }
+        isDragging = false
+        onEnd?()
     }
 
     override func accessibilityIncrement() { onStep?(1) }

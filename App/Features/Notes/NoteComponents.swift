@@ -210,7 +210,12 @@ struct NoteItemRow: View {
                 }
                 HStack(spacing: 6) {
                     if !annotation.isBookmark {
-                        HighlightStyleGlyph(style: annotation.style, color: HighlightColors.color(annotation.colorIndex), size: 16)
+                        if annotation.hasLine {
+                            HighlightStyleGlyph(style: annotation.style, color: HighlightColors.color(annotation.colorIndex), size: 16)
+                        } else {
+                            // 线已擦掉、只留想法（v0.61.1）
+                            Text("仅想法")
+                        }
                     }
                     Text((showsChapter && !annotation.chapterTitle.isEmpty ? annotation.chapterTitle + " · " : "")
                          + Self.dateFormatter.string(from: annotation.createdAt))
@@ -591,7 +596,7 @@ struct NoteFilter: Equatable {
     func matches(_ item: Annotation) -> Bool {
         if (color != nil || style != nil) && item.isBookmark { return false }
         if let color, item.colorIndex != color { return false }
-        if let style, item.style != style { return false }
+        if let style, !item.hasLine || item.style != style { return false }
         if thoughtsOnly, !item.hasNote { return false }
         if let tag, !item.tags.contains(tag) { return false }
         return true

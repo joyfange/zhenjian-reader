@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 import JavaScriptCore
+import QuartzCore
 
 // MARK: - 规则
 
@@ -204,23 +205,29 @@ struct TextProcessor: @unchecked Sendable {
 
 /// @js: 替换脚本（与 主流阅读软件 一致）：脚本里 result 是匹配到的文字，脚本最后一个表达式的值替换它。
 /// 出错时保留原文，不影响阅读。
+/// v0.61.1：每次执行最多 0.5 秒（ScriptSandbox），超时一次就停用这条脚本（其余匹配都保留原文），死循环的规则不再冻住 App
 final class ReplaceScript {
     private let source: String
     private let context: JSContext?
     private var failed = false
+    /// 超时过：之后不再运行
+    private var disabled = false
 
     init(_ source: String) {
         self.source = source
-        context = JSContext()
+        context = ScriptSandbox.makeContext()
         context?.exceptionHandler = { [weak self] _, _ in self?.failed = true }
     }
 
     func run(_ matched: String) -> String {
-        guard let context else { return matched }
+        guard let context, !disabled else { return matched }
         failed = false
         context.setObject(matched, forKeyedSubscript: "result" as NSString)
+        let start = CACurrentMediaTime()
         let value = context.evaluateScript(source)
-        guard !failed, let value, !value.isUndefined, !value.isNull else { return failed ? matched : "" }
+        if ScriptSandbox.ranOutOfTime(since: start) { disabled = true }
+        guard !failed, let value else { return matched }
+        if value.isUndefined || value.isNull { return "" }
         return value.toString() ?? matched
     }
 }
@@ -251,8 +258,9 @@ final class ReplaceRuleStore: ObservableObject {
 
     private init() {
         isEnabled = UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool ?? true
-        if let data = try? Data(contentsOf: fileURL), let decoded = try? JSONDecoder().decode([ReplaceRule].self, from: data) {
-            rules = decoded
+        if let data = try? Data(contentsOf: fileURL) {
+            // 读不出来时不再立刻写回内置默认（v0.61.1）：原始文件先备份，能读出来的规则留下
+            rules = SafeDecode.array(ReplaceRule.self, from: data, name: "replace_rules") ?? Self.builtIn
         } else {
             rules = Self.builtIn
             persist()
@@ -262,7 +270,8 @@ final class ReplaceRuleStore: ObservableObject {
     /// 从备份恢复后重新读取
     func reload() {
         isEnabled = UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool ?? true
-        if let data = try? Data(contentsOf: fileURL), let decoded = try? JSONDecoder().decode([ReplaceRule].self, from: data) {
+        if let data = try? Data(contentsOf: fileURL),
+           let decoded = SafeDecode.array(ReplaceRule.self, from: data, name: "replace_rules") {
             rules = decoded
         }
         revision += 1

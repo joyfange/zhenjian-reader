@@ -97,7 +97,10 @@ enum ReaderThemeLibrary {
 
     private static func load<T: Decodable>(_ type: T.Type, _ key: String) -> T? {
         guard let data = defaults.data(forKey: key) else { return nil }
-        return try? JSONDecoder().decode(T.self, from: data)
+        if let value = try? JSONDecoder().decode(T.self, from: data) { return value }
+        // 读不出来（v0.61.1）：下次保存前先把原始数据备份一份
+        SafeDecode.backUp(data, name: key)
+        return nil
     }
 
     private static func store<T: Encodable>(_ value: T, _ key: String) {

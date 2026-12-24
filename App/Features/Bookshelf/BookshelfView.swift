@@ -50,6 +50,8 @@ struct BookshelfView: View {
     @State private var showNewGroup = false
     @State private var newGroupName = ""
     @State private var confirmBatchDelete = false
+    /// 长按菜单里点了删除的那本书（先确认，v0.61.1：以前点了直接删掉书籍文件和笔记）
+    @State private var pendingDeleteBook: Book?
     /// 长按弹出菜单的那本书
     @State private var menuBookID: UUID?
     @State private var showAddBook = false
@@ -262,6 +264,17 @@ struct BookshelfView: View {
             } message: {
                 Text("书籍文件、书签和笔记都会删除。")
             }
+            .confirmationDialog("删除《\(pendingDeleteBook?.title ?? "")》？",
+                                isPresented: Binding(get: { pendingDeleteBook != nil }, set: { if !$0 { pendingDeleteBook = nil } }),
+                                titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    if let book = pendingDeleteBook { delete(book) }
+                    pendingDeleteBook = nil
+                }
+                Button("取消", role: .cancel) { pendingDeleteBook = nil }
+            } message: {
+                Text("书籍文件、书签和笔记都会删除，无法恢复。")
+            }
         } }
         .onOpenURL { url in importFiles([url]) }
         .alert("导入失败", isPresented: Binding(
@@ -398,7 +411,8 @@ struct BookshelfView: View {
 
     private func deleteButton(_ book: Book) -> some View {
         Button(role: .destructive) {
-            delete(book)
+            // 系统长按菜单收起后再弹确认
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { pendingDeleteBook = book }
         } label: {
             Label("删除", systemImage: "trash")
         }
@@ -507,7 +521,10 @@ struct BookshelfView: View {
                 BookActions.setFinished(book, !finished)
             }
             Divider()
-            popoverRow("删除", icon: "trash", role: .destructive) { delete(book) }
+            popoverRow("删除", icon: "trash", role: .destructive) {
+                // 弹出层收起后再弹确认（popoverRow 已经等了 0.3 秒，再多等一点，免得和弹出层的收起动画撞上）
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { pendingDeleteBook = book }
+            }
         }
         .frame(width: 230)
     }

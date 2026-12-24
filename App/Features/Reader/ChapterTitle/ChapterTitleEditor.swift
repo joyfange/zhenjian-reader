@@ -1035,6 +1035,8 @@ struct TitleImageLibraryPage: View {
     @State private var assets: [String] = []
     @State private var item: PhotosPickerItem?
     @State private var importing = false
+    /// 长按图片点了删除（先确认，v0.61.1）
+    @State private var pendingDelete: String?
     private let grid = [GridItem(.adaptive(minimum: 96), spacing: 10)]
 
     var body: some View {
@@ -1055,9 +1057,7 @@ struct TitleImageLibraryPage: View {
                             tile(name)
                                 .contextMenu {
                                     Button(role: .destructive) {
-                                        TitleAssets.delete(name)
-                                        selection.removeAll { $0 == name }
-                                        assets = TitleAssets.userAssets()
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { pendingDelete = name }
                                     } label: { Label("删除图片", systemImage: "trash") }
                                 }
                         }
@@ -1067,6 +1067,21 @@ struct TitleImageLibraryPage: View {
             }
         }
         .onAppear { assets = TitleAssets.userAssets() }
+        .confirmationDialog("删除这张图片？",
+                            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+                            titleVisibility: .visible) {
+            Button("删除图片", role: .destructive) {
+                if let name = pendingDelete {
+                    TitleAssets.delete(name)
+                    selection.removeAll { $0 == name }
+                    assets = TitleAssets.userAssets()
+                }
+                pendingDelete = nil
+            }
+            Button("取消", role: .cancel) { pendingDelete = nil }
+        } message: {
+            Text("图片会从「我的图片」里删除，无法恢复。")
+        }
         .titleLivePreview()
         .onChange(of: item) { _, newItem in
             guard let newItem else { return }

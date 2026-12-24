@@ -68,6 +68,7 @@ struct ReaderLayoutPanel: View {
     @State private var dragHeight: CGFloat?
     @State private var slotEditing: SlotTarget?
     @State private var fonts: [ImportedFont] = []
+    @State private var confirmReset = false
 
     struct SlotTarget: Identifiable {
         let id: String
@@ -93,15 +94,13 @@ struct ReaderLayoutPanel: View {
         GeometryReader { proxy in
             let available = proxy.size.height
             let height = clampedHeight(dragHeight ?? CGFloat(storedHeight) * available, available: available)
-            VStack(spacing: 0) {
-                if !isTop { Spacer(minLength: 0) }
-                card(height: height, available: available)
-                if isTop { Spacer(minLength: 0) }
-            }
-            .padding(.horizontal, 10)
-            .padding(.top, 4)
-            .padding(.bottom, 6)
-            .frame(maxWidth: .infinity)
+            // v0.61.1：换上 / 下时浮窗里不再增删任何视图（以前两头的拖动条一个删一个加、按钮图标换图，
+            // 被删掉的那份在原来的位置淡出，就是录屏里那个留在原处的残影）。现在只是整块卡片换对齐方式滑过去
+            card(height: height, available: available)
+                .padding(.horizontal, 10)
+                .padding(.top, 4)
+                .padding(.bottom, 6)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: isTop ? .top : .bottom)
         }
         .animation(.spring(response: 0.38, dampingFraction: 0.88), value: isTop)
         .onAppear {
@@ -110,6 +109,12 @@ struct ReaderLayoutPanel: View {
             scrollRequest = initial
             followScrollAfter = Date().addingTimeInterval(0.6)
             fonts = FontStore.list()
+        }
+        .confirmationDialog("正文间距和页边距恢复默认？", isPresented: $confirmReset, titleVisibility: .visible) {
+            Button("恢复默认", role: .destructive) { resetSpacing() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("行距、段距、字距、首行缩进、两端对齐和左右 / 上下边距回到默认值；字号、字体和页眉页脚不变。")
         }
         .sheet(item: $slotEditing) { target in
             NavigationStack {
@@ -123,7 +128,6 @@ struct ReaderLayoutPanel: View {
             }
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
-            .presentationBackgroundInteraction(.enabled(upThrough: .medium))
             .glassSheetBackground()
         }
     }
@@ -137,29 +141,30 @@ struct ReaderLayoutPanel: View {
     // MARK: 卡片
 
     private func card(height: CGFloat, available: CGFloat) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 30, style: .continuous)
+        // 两头的拖动条一直都在（朝向页面的那条可见可拖，另一条透明且不接触摸），换上 / 下时不增删视图
         return VStack(spacing: 0) {
-            if !isTop { grabber(available: available) }
+            grabber(available: available, active: !isTop)
             topRow
-                .padding(.top, isTop ? 8 : 0)
             sections
-            if isTop { grabber(available: available) }
+            grabber(available: available, active: isTop)
         }
         .frame(height: height)
         .frame(maxWidth: 560)
-        .background {
-            shape.fill(cardFill)
-                .overlay(shape.strokeBorder(Color.primary.opacity(palette.isDark ? 0.14 : 0.08), lineWidth: 0.5))
-        }
+        // v0.61.1：和阅读菜单、朗读面板同一套玻璃（glassPanel，跟随外观主题的界面效果）。
+        // 玻璃本身不接触摸，下面的 contentShape + onTapGesture 让整块卡片吃掉点按
+        .glassPanel(in: shape)
         .clipShape(shape)
-        .shadow(color: .black.opacity(palette.isDark ? 0.42 : 0.15), radius: 16, y: isTop ? 6 : -1)
+        .shadow(color: .black.opacity(palette.isDark ? 0.3 : 0.1), radius: 14, y: 3)
         // 卡片自己吃掉点按：点空白处不翻页、不收起
         .contentShape(shape)
         .onTapGesture {}
         .readerOverlayFrame(vm, ReaderViewModel.OverlayKey.layoutPanel)
     }
 
-    /// 浮窗底色：阅读背景调出来的实色（日间提亮、夜间略提亮），不透明，后面的正文不会透上来
+    /// 分栏小卡片的底：阅读背景调出来的浅色、半透明，玻璃上的文字和滑杆清楚，后面的正文只隐约透出
+    private var sectionFill: Color { cardFill.opacity(palette.isDark ? 0.55 : 0.6) }
+
     private var cardFill: Color {
         let base = palette.backgroundColor
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
@@ -171,17 +176,20 @@ struct ReaderLayoutPanel: View {
     }
 
     /// 朝向页面的那条边：拖动调高度
-    private func grabber(available: CGFloat) -> some View {
+    private func grabber(available: CGFloat, active: Bool) -> some View {
         Capsule()
             .fill(Color.primary.opacity(0.22))
             .frame(width: 38, height: 5)
+            .opacity(active ? 1 : 0)
             .frame(maxWidth: .infinity)
-            .frame(height: 20)
+            .frame(height: 16)
             .contentShape(Rectangle())
+            .allowsHitTesting(active)
             .gesture(
                 DragGesture(minimumDistance: 2)
                     .onChanged { gesture in
-                        let base = CGFloat(storedHeight) * available
+                        // 从现在实际显示的高度开始拖（存的比例可能超出上下限，以前第一下会跳）
+                        let base = clampedHeight(CGFloat(storedHeight) * available, available: available)
                         let delta = isTop ? gesture.translation.height : -gesture.translation.height
                         dragHeight = clampedHeight(base + delta, available: available)
                     }
@@ -190,6 +198,7 @@ struct ReaderLayoutPanel: View {
                         dragHeight = nil
                     }
             )
+            .accessibilityHidden(!active)
             .accessibilityLabel("拖动调整浮窗高度")
     }
 
@@ -214,7 +223,8 @@ struct ReaderLayoutPanel: View {
                 UISelectionFeedbackGenerator().selectionChanged()
                 manualTop = !isTop
             } label: {
-                Image(systemName: isTop ? "rectangle.bottomhalf.inset.filled" : "rectangle.tophalf.inset.filled")
+                // 图标固定不换（换图标时旧图标会在原位置淡出，留下残影）
+                Image(systemName: "arrow.up.arrow.down")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.secondary)
                     .frame(width: 32, height: 32)
@@ -351,7 +361,7 @@ struct ReaderLayoutPanel: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 2)
-            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.primary.opacity(0.045)))
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(sectionFill))
         }
     }
 
@@ -552,6 +562,17 @@ struct ReaderLayoutPanel: View {
 
     // MARK: 方案
 
+    private func resetSpacing() {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        settings.lineSpacing = 9
+        settings.paragraphSpacing = 10
+        settings.letterSpacing = 0
+        settings.indent = 2
+        settings.justified = true
+        settings.margin = 24
+        settings.verticalMargin = 8
+    }
+
     @ViewBuilder
     private var schemeRows: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -605,14 +626,7 @@ struct ReaderLayoutPanel: View {
         .buttonStyle(.plain)
         rowDivider()
         Button {
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            settings.lineSpacing = 9
-            settings.paragraphSpacing = 10
-            settings.letterSpacing = 0
-            settings.indent = 2
-            settings.justified = true
-            settings.margin = 24
-            settings.verticalMargin = 8
+            confirmReset = true
         } label: {
             HStack {
                 Text("正文间距和页边距恢复默认").font(.subheadline).foregroundStyle(.red)

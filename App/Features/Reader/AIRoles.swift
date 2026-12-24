@@ -94,7 +94,7 @@ final class AIRoleStore: ObservableObject {
     private init() {
         let defaults = UserDefaults.standard
         enabled = defaults.bool(forKey: Keys.enabled)
-        var list = defaults.data(forKey: Keys.endpoints).flatMap { try? JSONDecoder().decode([AIEndpoint].self, from: $0) } ?? []
+        var list = defaults.data(forKey: Keys.endpoints).flatMap { SafeDecode.array(AIEndpoint.self, from: $0, name: "ai_endpoints") } ?? []
         var current = defaults.string(forKey: Keys.currentEndpoint).flatMap(UUID.init(uuidString:))
         if list.isEmpty, defaults.object(forKey: Keys.endpoints) == nil {
             // 旧版只有一个接口：迁移成第一个接口配置，密钥一起搬过去

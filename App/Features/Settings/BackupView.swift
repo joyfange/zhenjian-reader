@@ -103,7 +103,7 @@ struct BackupView: View {
             }
             Button("取消", role: .cancel) { confirmRestore = nil }
         } message: {
-            Text("备份里的书会覆盖现有的同一本书，进度和笔记以备份为准。")
+            Text("备份里的书会覆盖现有的同一本书，进度和笔记以备份为准。WebDAV、在线语音等服务的地址和账号不会从备份恢复，保持本机的设置。")
         }
         .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("好", role: .cancel) {}

@@ -248,8 +248,9 @@ final class CoreTextPageView: UIView {
         context.translateBy(x: 0, y: bounds.height)
         context.scaleBy(x: 1, y: -1)
         let frame = makeFrame(framesetter)
-        let below = highlights.filter { $0.style != .strike }
-        let above = highlights.filter { $0.style == .strike }
+        // 擦掉了线、只留想法的不画线（v0.61.1），只在下面画想法标记
+        let below = highlights.filter { $0.drawsLine && $0.style != .strike }
+        let above = highlights.filter { $0.drawsLine && $0.style == .strike }
         if vertical {
             PageDecorationPainter.drawVerticalHighlights(below, in: frame, bounds: bounds, context: context)
             CTFrameDraw(frame, context)
