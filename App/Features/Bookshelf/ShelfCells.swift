@@ -124,39 +124,28 @@ enum SeriesProgressLabel {
     }
 }
 
-/// 叠层封面：后面两层错开的书影，前面是封面（登记成这一卷的翻书来源），右下角「N 本」
+/// 叠层封面：后面一层错开的书影，前面是封面（登记成这一卷的翻书来源）。
+/// v0.63.1（B3、B6）：后面两层灰色书影改成一层——同一张封面淡一些、往右上错开，边是封面自己的颜色，不再是脏灰描边；
+/// 右下角「N 本」角标去掉（下面已经写着「系列 · N 本」）。count 留着给读屏
 struct StackedCover: View {
     let book: Book
     let count: Int
-    @Environment(\.appTheme) private var appTheme
-
-    private var radius: CGFloat { appTheme.isStandard ? 6 : CGFloat(appTheme.customization.coverCornerRadius) }
 
     var body: some View {
         GeometryReader { proxy in
             let step = max(min(proxy.size.width * 0.06, 8), 3)
             ZStack(alignment: .bottomLeading) {
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(Color.primary.opacity(0.10))
+                BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
+                    .opacity(0.45)
                     .padding(EdgeInsets(top: 0, leading: step * 2, bottom: step * 2, trailing: 0))
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(Color.primary.opacity(0.18))
-                    .padding(EdgeInsets(top: step, leading: step, bottom: step, trailing: step))
+                    .accessibilityHidden(true)
                 BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
                     .bookTransitionSource(book.id)
                     .padding(EdgeInsets(top: step * 2, leading: 0, bottom: 0, trailing: step * 2))
-                    .overlay(alignment: .bottomTrailing) {
-                        Text("\(count) 本")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(Color.black.opacity(0.55)))
-                            .padding(EdgeInsets(top: 0, leading: 0, bottom: 5, trailing: step * 2 + 5))
-                    }
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
         }
+        .accessibilityLabel("系列，\(count) 本")
     }
 }
 
@@ -370,7 +359,8 @@ struct BookCoverView: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .shadow(color: .black.opacity(0.18), radius: 4, x: 0, y: 3)
+        // v0.63.1（B3）：阴影减弱一档（原来 0.18 / 半径 4 / 下移 3）
+        .shadow(color: .black.opacity(0.12), radius: 3, x: 0, y: 2)
     }
 
     /// 按书名算出的稳定编号（同一本书每次一样）

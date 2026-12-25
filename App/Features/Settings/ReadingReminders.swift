@@ -16,6 +16,7 @@ final class ReadingReminderStore: ObservableObject {
         static let rest = "reminder.rest"
         static let restMinutes = "reminder.restMinutes"
         static let lastBook = "reminder.lastBook"
+        static let lastBookID = "reminder.lastBookID"
     }
 
     /// 统计页「每日目标」用的键（分钟，没改过时是 30）
@@ -88,8 +89,22 @@ final class ReadingReminderStore: ObservableObject {
     }
 
     /// 离开阅读页时记下书名，提醒里写「继续读《…》」
-    func noteLastBook(_ title: String) {
-        UserDefaults.standard.set(title, forKey: Keys.lastBook)
+    /// v0.63.1（A3）：私密书不记书名（只记 id），提醒里换成通用文案
+    func noteLastBook(_ title: String, id: UUID) {
+        let masked = PrivateShelf.shared.masks(id)
+        UserDefaults.standard.set(masked ? "" : title, forKey: Keys.lastBook)
+        UserDefaults.standard.set(id.uuidString, forKey: Keys.lastBookID)
+    }
+
+    /// 提醒里能写的书名：记下的那本后来被设为私密了也不写
+    private var reminderBookTitle: String {
+        let title = (UserDefaults.standard.string(forKey: Keys.lastBook) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return "" }
+        if let raw = UserDefaults.standard.string(forKey: Keys.lastBookID), let id = UUID(uuidString: raw),
+           PrivateShelf.shared.masks(id) {
+            return ""
+        }
+        return title
     }
 
     private func requestPermissionThenSchedule() {
@@ -124,7 +139,7 @@ final class ReadingReminderStore: ObservableObject {
         let now = Date()
         let goal = goalMinutes
         let readToday = ReadingStatsStore.shared.todaySeconds / 60
-        let book = (UserDefaults.standard.string(forKey: Keys.lastBook) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let book = reminderBookTitle
         let startOfToday = calendar.startOfDay(for: now)
         for day in 0..<Self.daysAhead {
             guard let base = calendar.date(byAdding: .day, value: day, to: startOfToday),

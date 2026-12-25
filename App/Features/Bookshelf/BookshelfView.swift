@@ -154,6 +154,8 @@ struct BookshelfView: View {
     @State private var pendingDeleteBook: Book?
     /// 长按弹出菜单的那一格（书或系列的 id）
     @State private var menuEntryID: UUID?
+    /// 长按菜单里正在看的二级页（阅读状态 / 移到分组 / 系列）；nil = 一级菜单
+    @State private var popoverPage: ShelfPopoverPage?
     /// 书的按下时间与长按是否已触发（引用类型：记录按压不引起书架重画）
     @State private var press = ShelfPressTracker()
     @State private var showAddBook = false
@@ -415,6 +417,7 @@ struct BookshelfView: View {
             .modifier(ShelfSheets(showAddBook: $showAddBook, showWiFiTransfer: $showWiFiTransfer, showGroups: $showGroups,
                                   showTags: $showTags, showTrash: $showTrash, showFilterPanel: $showFilterPanel,
                                   tagTargets: $tagTargets, groupRaw: $groupRaw, tagsRaw: $tagsRaw,
+                                  secretTab: showsShelfGroups && filter == .secret,
                                   presentImporter: presentImporter, importFiles: importFiles, showError: showError))
         return extrasLayer(promptLayer(confirmLayer(alertLayer(sheeted), entries: entries)))
     }
@@ -606,29 +609,43 @@ struct BookshelfView: View {
             ToolbarItem(placement: .principal) {
                 Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
             }
-            // 「…」在前、「+」在后，各自一颗玻璃（iOS 26 用 ToolbarSpacer 拆开自动合并）
-            ToolbarItem(placement: .topBarTrailing) {
-                moreMenu
-            }
-            #if compiler(>=6.2)
-            if #available(iOS 26.0, *) {
-                ToolbarSpacer(.fixed, placement: .topBarTrailing)
-            }
-            #endif
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button {
-                        showAddBook = true
-                    } label: { Label("从本地导入", systemImage: "folder") }
-                    Button {
-                        showWiFiTransfer = true
-                    } label: { Label("电脑传书", systemImage: "desktopcomputer") }
-                } label: {
-                    Image(systemName: "plus")
-                }
-                .accessibilityLabel("添加书籍")
-            }
+            trailingButtons
         }
+    }
+
+    /// 「…」在前、「+」在后，各自一颗玻璃。
+    /// v0.63.1（B5）：iOS 26 上不用导航栏自带的 44pt 玻璃底，改画直径 40 的玻璃圆、图标 18，点按区仍是 44×44
+    @ToolbarContentBuilder
+    private var trailingButtons: some ToolbarContent {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            ToolbarItem(placement: .topBarTrailing) { moreMenu(glass: true) }
+                .sharedBackgroundVisibility(.hidden)
+            ToolbarSpacer(.fixed, placement: .topBarTrailing)
+            ToolbarItem(placement: .topBarTrailing) { addMenu(glass: true) }
+                .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .topBarTrailing) { moreMenu(glass: false) }
+            ToolbarItem(placement: .topBarTrailing) { addMenu(glass: false) }
+        }
+        #else
+        ToolbarItem(placement: .topBarTrailing) { moreMenu(glass: false) }
+        ToolbarItem(placement: .topBarTrailing) { addMenu(glass: false) }
+        #endif
+    }
+
+    private func addMenu(glass: Bool) -> some View {
+        Menu {
+            Button {
+                showAddBook = true
+            } label: { Label("从本地导入", systemImage: "folder") }
+            Button {
+                showWiFiTransfer = true
+            } label: { Label("电脑传书", systemImage: "desktopcomputer") }
+        } label: {
+            ShelfToolbarIcon(symbol: "plus", glass: glass)
+        }
+        .accessibilityLabel("添加书籍")
     }
 
     /// 左侧「书架」标题：和右侧按钮同一行、垂直居中；iOS 26 不给它套玻璃底
@@ -668,7 +685,7 @@ struct BookshelfView: View {
         .accessibilityAddTraits(.isHeader)
     }
 
-    private var moreMenu: some View {
+    private func moreMenu(glass: Bool) -> some View {
         Menu {
             Button {
                 withAnimation { selecting = true }
@@ -714,7 +731,7 @@ struct BookshelfView: View {
                 }
             }
         } label: {
-            Image(systemName: "ellipsis")
+            ShelfToolbarIcon(symbol: "ellipsis", glass: glass)
         }
         .accessibilityLabel("更多")
     }
@@ -743,10 +760,23 @@ struct BookshelfView: View {
                     listView(entries)
                         .padding(.horizontal, 16)
                 }
+                if showsFewBooksCard {
+                    ShelfFewBooksCard { startRandomPick() }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 28)
+                }
             }
             .padding(.top, 4)
             .padding(.bottom, 24)
         }
+    }
+
+    /// v0.63.1（B2）：书架上看得见的书不超过 6 本时，下半屏放今日阅读时长 + 随便翻一本；书多了自动不显示。
+    /// 搜索时、批量选择时不显示
+    private var showsFewBooksCard: Bool {
+        guard activeSearch.isEmpty, !selecting else { return false }
+        let count = privacy.visible(books).count
+        return count > 0 && count <= 6
     }
 
     private var emptyText: String {
@@ -797,7 +827,8 @@ struct BookshelfView: View {
                                         Text(item.name).font(.themed(.subheadline).weight(.semibold)).hidden()
                                         Text(item.name).font(.themed(.subheadline).weight(selected ? .semibold : .regular))
                                     }
-                                    if count > 0 {
+                                    // v0.63.1（B4）：「全部」不显示计数（和书架上看到的一样多，重复），其余页签照旧
+                                    if count > 0, item != .all {
                                         Text("\(count)")
                                             .font(.themed(.caption2).monospacedDigit())
                                             .opacity(selected ? 0.85 : 0.7)
@@ -905,6 +936,7 @@ struct BookshelfView: View {
                 guard !selecting else { return }
                 press.longPressFired = id
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                popoverPage = nil
                 menuEntryID = id
             }, onPressingChanged: { pressing in
                 if pressing {
@@ -956,8 +988,27 @@ struct BookshelfView: View {
         }
     }
 
-    /// 长按菜单（弹出层）：先收起菜单再执行，避免弹出层还在时删书或跳转
+    /// 长按菜单（弹出层）：先收起菜单再执行，避免弹出层还在时删书或跳转。
+    /// v0.63.1：「阅读状态」「移到分组」「加入系列」不再用 SwiftUI 的 Menu 套在弹出层里——iOS 26 的 Menu 收起子菜单时，
+    /// 把那一行留在一块玻璃泡里（录屏 19:32 里「加入系列」那一行收起后外面多一圈玻璃、整行带一层底色）。
+    /// 现在点这三行在弹出层里换成二级页，左上角「返回」回到一级菜单，全程不经过系统菜单
     private func bookPopover(_ book: Book) -> some View {
+        Group {
+            switch popoverPage {
+            case .status?:
+                popoverSubpage("阅读状态") { statusRows(book) }
+            case .group?:
+                popoverSubpage("移到分组") { groupRows(book.id) }
+            case .series?:
+                popoverSubpage(shelfStore.seriesID(of: book.id) == nil ? "加入系列" : "系列") { seriesRows(book) }
+            case nil:
+                bookPopoverMain(book)
+            }
+        }
+        .frame(width: 240)
+    }
+
+    private func bookPopoverMain(_ book: Book) -> some View {
         let pinned = shelfStore.pinned.contains(book.id)
         let inSeries = shelfStore.seriesID(of: book.id)
         return VStack(spacing: 0) {
@@ -965,28 +1016,13 @@ struct BookshelfView: View {
             Divider()
             popoverRow(pinned ? "取消置顶" : "置顶", icon: pinned ? "pin.slash" : "pin") { shelfStore.togglePin(book.id) }
             Divider()
-            Menu {
-                statusMenu(for: [book], asksRating: true)
-            } label: {
-                popoverLabel("阅读状态", icon: book.effectiveStatus.icon, trailing: "chevron.right", value: book.effectiveStatus.name)
-            }
-            .buttonStyle(.plain)
+            popoverPageRow("阅读状态", icon: book.effectiveStatus.icon, value: book.effectiveStatus.name, page: .status)
             Divider()
             popoverRow("标签…", icon: "tag") { tagTargets = ShelfTagTargets(ids: [book.id]) }
             Divider()
-            Menu {
-                groupMenu(for: [book.id])
-            } label: {
-                popoverLabel("移到分组", icon: "folder", trailing: "chevron.right")
-            }
-            .buttonStyle(.plain)
+            popoverPageRow("移到分组", icon: "folder", value: nil, page: .group)
             Divider()
-            Menu {
-                seriesMenu(for: [book.id], titles: [book.title], current: inSeries)
-            } label: {
-                popoverLabel(inSeries == nil ? "加入系列" : "系列", icon: "square.stack", trailing: "chevron.right")
-            }
-            .buttonStyle(.plain)
+            popoverPageRow(inSeries == nil ? "加入系列" : "系列", icon: "square.stack", value: nil, page: .series)
             Divider()
             popoverRow("换封面", icon: "photo") {
                 coverTarget = book
@@ -1005,7 +1041,98 @@ struct BookshelfView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { pendingDeleteBook = book }
             }
         }
-        .frame(width: 240)
+    }
+
+    /// 一级菜单里通往二级页的一行（右边一个箭头）
+    private func popoverPageRow(_ title: String, icon: String, value: String?, page: ShelfPopoverPage) -> some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.18)) { popoverPage = page }
+        } label: {
+            popoverLabel(title, icon: icon, trailing: "chevron.right", value: value)
+                .foregroundStyle(Color.primary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 二级页：顶上一行「‹ 标题」点了回到一级菜单，下面是选项
+    private func popoverSubpage<Rows: View>(_ title: String, @ViewBuilder rows: () -> Rows) -> some View {
+        VStack(spacing: 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) { popoverPage = nil }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "chevron.left").font(.system(size: 15, weight: .semibold))
+                    Text(title).font(.themed(.body).weight(.semibold)).lineLimit(1)
+                    Spacer(minLength: 4)
+                }
+                .foregroundStyle(Color.primary)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("返回，\(title)")
+            Divider()
+            rows()
+        }
+    }
+
+    /// 二级页「阅读状态」：标为已读完、这本书还没评分时，菜单收起后弹评分卡
+    @ViewBuilder
+    private func statusRows(_ book: Book) -> some View {
+        ForEach(BookStatus.manualCases) { status in
+            popoverRow(status.name, icon: book.manualStatus == status ? "checkmark" : status.icon) {
+                BookActions.setStatus(book, status)
+                if status == .finished, book.stars == 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { ratingBook = book }
+                }
+            }
+            Divider()
+        }
+        popoverRow(book.manualStatus == nil ? "自动（按进度：\(book.autoStatus.name)）" : "自动（按阅读进度）",
+                   icon: book.manualStatus == nil ? "checkmark" : "wand.and.stars") {
+            BookActions.setStatus(book, nil)
+        }
+    }
+
+    /// 二级页「移到分组」
+    @ViewBuilder
+    private func groupRows(_ id: UUID) -> some View {
+        let current = shelfStore.group(of: id)
+        popoverRow("不分组", icon: current == nil ? "checkmark" : "tray") { shelfStore.setGroup(nil, for: [id]) }
+        ForEach(shelfStore.groups) { group in
+            Divider()
+            popoverRow(group.name, icon: current == group.id ? "checkmark" : "folder") { shelfStore.setGroup(group.id, for: [id]) }
+        }
+        Divider()
+        popoverRow("新建分组…", icon: "folder.badge.plus") {
+            groupTargets = [id]
+            // 弹出层收起后再弹输入框
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { showNewGroup = true }
+        }
+    }
+
+    /// 二级页「加入系列」/「系列」
+    @ViewBuilder
+    private func seriesRows(_ book: Book) -> some View {
+        let current = shelfStore.seriesID(of: book.id)
+        if current != nil {
+            popoverRow("移出系列", icon: "rectangle.stack.badge.minus") {
+                withAnimation { shelfStore.removeFromSeries([book.id]) }
+            }
+            Divider()
+        }
+        ForEach(shelfStore.series.filter { $0.id != current }) { series in
+            popoverRow(series.name, icon: "square.stack") {
+                withAnimation { shelfStore.addToSeries(series.id, books: [book.id]) }
+            }
+            Divider()
+        }
+        popoverRow("新建系列…", icon: "plus.square.on.square") {
+            seriesTargets = [book.id]
+            newSeriesName = SeriesDetector.defaultName(for: [book.title])
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { showNewSeries = true }
+        }
     }
 
     private func seriesPopover(_ item: ShelfSeriesItem) -> some View {
@@ -1057,86 +1184,6 @@ struct BookshelfView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .contentShape(Rectangle())
-    }
-
-    /// asksRating：单本操作（长按菜单）标为已读完、这本书还没评分时，弹评分卡（批量改状态不弹）
-    @ViewBuilder
-    private func statusMenu(for targets: [Book], asksRating: Bool = false) -> some View {
-        let single = targets.count == 1 ? targets.first : nil
-        ForEach(BookStatus.manualCases) { status in
-            Button {
-                for book in targets { BookActions.setStatus(book, status) }
-                menuEntryID = nil
-                if selecting { endSelecting() }
-                if asksRating, status == .finished, let book = single, book.stars == 0 {
-                    // 等长按菜单收起后再弹
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { ratingBook = book }
-                }
-            } label: {
-                if single?.manualStatus == status {
-                    Label(status.name, systemImage: "checkmark")
-                } else {
-                    Label(status.name, systemImage: status.icon)
-                }
-            }
-        }
-        Divider()
-        Button {
-            for book in targets { BookActions.setStatus(book, nil) }
-            menuEntryID = nil
-            if selecting { endSelecting() }
-        } label: {
-            if let single, single.manualStatus == nil {
-                Label("自动（按进度：\(single.autoStatus.name)）", systemImage: "checkmark")
-            } else {
-                Label("自动（按阅读进度）", systemImage: "wand.and.stars")
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func groupMenu(for ids: [UUID]) -> some View {
-        Button { shelfStore.setGroup(nil, for: ids); menuEntryID = nil; if selecting { endSelecting() } } label: { Label("不分组", systemImage: "tray") }
-        ForEach(shelfStore.groups) { group in
-            Button { shelfStore.setGroup(group.id, for: ids); menuEntryID = nil; if selecting { endSelecting() } } label: { Label(group.name, systemImage: "folder") }
-        }
-        Button {
-            groupTargets = ids
-            if menuEntryID != nil {
-                // 先收起长按菜单，再弹出新建分组
-                menuEntryID = nil
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showNewGroup = true }
-            } else {
-                showNewGroup = true
-            }
-        } label: { Label("新建分组…", systemImage: "folder.badge.plus") }
-    }
-
-    @ViewBuilder
-    private func seriesMenu(for ids: [UUID], titles: [String], current: UUID?) -> some View {
-        if current != nil {
-            Button {
-                withAnimation { shelfStore.removeFromSeries(ids) }
-                menuEntryID = nil
-            } label: { Label("移出系列", systemImage: "rectangle.stack.badge.minus") }
-            Divider()
-        }
-        ForEach(shelfStore.series.filter { $0.id != current }) { series in
-            Button {
-                withAnimation { shelfStore.addToSeries(series.id, books: ids) }
-                menuEntryID = nil
-            } label: { Label(series.name, systemImage: "square.stack") }
-        }
-        Button {
-            seriesTargets = ids
-            newSeriesName = SeriesDetector.defaultName(for: titles)
-            if menuEntryID != nil {
-                menuEntryID = nil
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showNewSeries = true }
-            } else {
-                showNewSeries = true
-            }
-        } label: { Label("新建系列…", systemImage: "plus.square.on.square") }
     }
 
     // MARK: 批量
@@ -1193,56 +1240,15 @@ struct BookshelfView: View {
             } label: {
                 batchItem("标签", icon: "tag")
             }
-            Menu {
-                statusMenu(for: targets)
-            } label: {
+            // v0.63.1：底栏的「状态」「分组」「更多」改用 App 自己的弹出卡片（PopoverMenu），
+            // 不用 SwiftUI Menu：iOS 26 收起 Menu 时会把按钮留在一块玻璃泡里（和长按菜单「加入系列」那一行同一个问题）
+            PopoverMenu(items: batchStatusItems(targets)) {
                 batchItem("状态", icon: "book")
             }
-            Menu {
-                groupMenu(for: ids)
-            } label: {
+            PopoverMenu(items: batchGroupItems(ids)) {
                 batchItem("分组", icon: "folder")
             }
-            Menu {
-                Button {
-                    seriesTargets = ids
-                    newSeriesName = SeriesDetector.defaultName(for: SeriesDetector.ordered(targets).map(\.title))
-                    showNewSeries = true
-                } label: { Label("合并为系列…", systemImage: "square.stack") }
-                .disabled(ids.count < 2)
-                if ids.contains(where: { shelfStore.seriesID(of: $0) != nil }) {
-                    Button {
-                        shelfStore.removeFromSeries(ids)
-                        endSelecting()
-                    } label: { Label("移出系列", systemImage: "rectangle.stack.badge.minus") }
-                }
-                Divider()
-                Button {
-                    shelfStore.setPinned(true, for: ids)
-                    endSelecting()
-                } label: { Label("置顶", systemImage: "pin") }
-                Button {
-                    shelfStore.setPinned(false, for: ids)
-                    endSelecting()
-                } label: { Label("取消置顶", systemImage: "pin.slash") }
-                if privacy.enabled {
-                    Divider()
-                    Button {
-                        setPrivate(true, ids)
-                        endSelecting()
-                    } label: { Label("设为私密", systemImage: "lock") }
-                    if ids.contains(where: { shelfStore.isPrivate($0) }) {
-                        Button {
-                            setPrivate(false, ids)
-                            endSelecting()
-                        } label: { Label("取消私密", systemImage: "lock.open") }
-                    }
-                }
-                Divider()
-                Button(role: .destructive) {
-                    confirmBatchReset = true
-                } label: { Label("重置进度…", systemImage: "arrow.counterclockwise") }
-            } label: {
+            PopoverMenu(items: batchMoreItems(ids, targets: targets)) {
                 batchItem("更多", icon: "ellipsis.circle")
             }
             Button(role: .destructive) {
@@ -1257,6 +1263,82 @@ struct BookshelfView: View {
         .glassPanel(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         .padding(.horizontal, 16)
         .padding(.bottom, 6)
+    }
+
+    /// 批量「状态」：改完结束批量选择（批量不弹评分卡）
+    private func batchStatusItems(_ targets: [Book]) -> [PopoverMenuItem] {
+        var items = BookStatus.manualCases.map { status in
+            PopoverMenuItem(title: status.name, icon: status.icon, afterDismiss: true) {
+                for book in targets { BookActions.setStatus(book, status) }
+                endSelecting()
+            }
+        }
+        items.append(PopoverMenuItem(title: "自动（按阅读进度）", icon: "wand.and.stars", afterDismiss: true) {
+            for book in targets { BookActions.setStatus(book, nil) }
+            endSelecting()
+        })
+        return items
+    }
+
+    /// 批量「分组」
+    private func batchGroupItems(_ ids: [UUID]) -> [PopoverMenuItem] {
+        var items = [PopoverMenuItem(title: "不分组", icon: "tray", afterDismiss: true) {
+            shelfStore.setGroup(nil, for: ids)
+            endSelecting()
+        }]
+        for group in shelfStore.groups {
+            items.append(PopoverMenuItem(title: group.name, icon: "folder", afterDismiss: true) {
+                shelfStore.setGroup(group.id, for: ids)
+                endSelecting()
+            })
+        }
+        items.append(PopoverMenuItem(title: "新建分组…", icon: "folder.badge.plus", afterDismiss: true) {
+            groupTargets = ids
+            showNewGroup = true
+        })
+        return items
+    }
+
+    /// 批量「更多」：合并为系列（选了两本以上才有）、移出系列、置顶、私密、重置进度
+    private func batchMoreItems(_ ids: [UUID], targets: [Book]) -> [PopoverMenuItem] {
+        var items: [PopoverMenuItem] = []
+        if ids.count >= 2 {
+            items.append(PopoverMenuItem(title: "合并为系列…", icon: "square.stack", afterDismiss: true) {
+                seriesTargets = ids
+                newSeriesName = SeriesDetector.defaultName(for: SeriesDetector.ordered(targets).map(\.title))
+                showNewSeries = true
+            })
+        }
+        if ids.contains(where: { shelfStore.seriesID(of: $0) != nil }) {
+            items.append(PopoverMenuItem(title: "移出系列", icon: "rectangle.stack.badge.minus", afterDismiss: true) {
+                shelfStore.removeFromSeries(ids)
+                endSelecting()
+            })
+        }
+        items.append(PopoverMenuItem(title: "置顶", icon: "pin", afterDismiss: true) {
+            shelfStore.setPinned(true, for: ids)
+            endSelecting()
+        })
+        items.append(PopoverMenuItem(title: "取消置顶", icon: "pin.slash", afterDismiss: true) {
+            shelfStore.setPinned(false, for: ids)
+            endSelecting()
+        })
+        if privacy.enabled {
+            items.append(PopoverMenuItem(title: "设为私密", icon: "lock", afterDismiss: true) {
+                setPrivate(true, ids)
+                endSelecting()
+            })
+            if ids.contains(where: { shelfStore.isPrivate($0) }) {
+                items.append(PopoverMenuItem(title: "取消私密", icon: "lock.open", afterDismiss: true) {
+                    setPrivate(false, ids)
+                    endSelecting()
+                })
+            }
+        }
+        items.append(PopoverMenuItem(title: "重置进度…", icon: "arrow.counterclockwise", destructive: true, afterDismiss: true) {
+            confirmBatchReset = true
+        })
+        return items
     }
 
     private func batchItem(_ title: String, icon: String) -> some View {
@@ -1471,6 +1553,7 @@ private struct ShelfSheets: ViewModifier {
     @Binding var tagTargets: ShelfTagTargets?
     @Binding var groupRaw: String
     @Binding var tagsRaw: String
+    let secretTab: Bool
     let presentImporter: () -> Void
     let importFiles: ([URL]) -> Void
     let showError: (String) -> Void
@@ -1543,7 +1626,7 @@ private struct ShelfSheets: ViewModifier {
                 .glassSheetBackground()
             }
             .sheet(isPresented: $showFilterPanel) {
-                ShelfFilterPanel(groupRaw: $groupRaw, tagsRaw: $tagsRaw)
+                ShelfFilterPanel(groupRaw: $groupRaw, tagsRaw: $tagsRaw, secretTab: secretTab)
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
                     .glassSheetBackground()
@@ -1567,6 +1650,65 @@ struct RandomPickRequest: Identifiable {
 struct ShelfTagTargets: Identifiable {
     let id = UUID()
     let ids: [UUID]
+}
+
+/// 书架右上角按钮的图标（v0.63.1，B5）：glass = 自己画直径 40 的玻璃圆（iOS 26 去掉了导航栏自带的玻璃底），
+/// 图标 18，外面留出 44×44 的点按区；false = 和以前一样只给图标，底由导航栏画
+private struct ShelfToolbarIcon: View {
+    let symbol: String
+    let glass: Bool
+
+    var body: some View {
+        if glass {
+            Image(systemName: symbol)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(Color.primary)
+                .frame(width: 40, height: 40)
+                .glassPanel(in: Circle(), interactive: true)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        } else {
+            Image(systemName: symbol)
+        }
+    }
+}
+
+/// 书少时书架下半屏的小卡（v0.63.1，B2）：今日阅读时长 + 随便翻一本，和书架卡片同一种玻璃
+private struct ShelfFewBooksCard: View {
+    let onRandom: () -> Void
+    @ObservedObject private var stats = ReadingStatsStore.shared
+
+    var body: some View {
+        let minutes = stats.todaySeconds / 60
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Label("今日阅读", systemImage: "clock")
+                    .font(.themed(.caption))
+                    .foregroundStyle(.secondary)
+                Text(minutes > 0 ? "\(minutes) 分钟" : "还没开始")
+                    .font(.themed(.title3).weight(.semibold))
+                    .monospacedDigit()
+            }
+            Spacer(minLength: 8)
+            Button(action: onRandom) {
+                Label("随便翻一本", systemImage: "dice")
+                    .font(.themed(.subheadline).weight(.semibold))
+                    .padding(.horizontal, 14)
+                    .frame(height: 40)
+                    .glassPanel(in: Capsule(), interactive: true)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassPanel(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+}
+
+/// 长按菜单的二级页（v0.63.1）
+enum ShelfPopoverPage {
+    case status, group, series
 }
 
 /// 书架上一次按压的时间（轻点和长按区分用）

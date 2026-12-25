@@ -7,11 +7,19 @@ import SwiftData
 struct ShelfFilterPanel: View {
     @Binding var groupRaw: String
     @Binding var tagsRaw: String
+    /// 书架现在在「私密」页签（v0.63.1：计数跟着页签走）
+    var secretTab = false
     @ObservedObject private var store = ShelfStore.shared
     @Query private var allBooks: [Book]
     @ObservedObject private var privacy = PrivateShelf.shared
-    /// 计数不算藏起来的私密书（v0.63.0）
-    private var books: [Book] { privacy.visible(allBooks) }
+    /// 计数和书架上这个页签里的书一致（v0.63.1）：私密书架开着时，「私密」页签只数私密书，其他页签不数私密书
+    /// （v0.63.0 解锁后把私密书也算进了普通页签的分组、标签计数，和书架上看到的对不上）
+    private var books: [Book] {
+        guard privacy.enabled else { return allBooks }
+        let ids = store.privateIDs
+        guard !ids.isEmpty else { return secretTab ? [] : allBooks }
+        return allBooks.filter { ids.contains($0.id) == secretTab }
+    }
     @Environment(\.dismiss) private var dismiss
     @State private var addingGroup = false
     @State private var addingTag = false

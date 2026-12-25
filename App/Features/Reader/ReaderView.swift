@@ -194,7 +194,7 @@ struct ReaderView: View {
             vm.speech.setReaderVisible(false)
             vm.stopAutoPage()
             ReadingStatsStore.shared.endReading()
-            ReadingReminderStore.shared.noteLastBook(vm.book.title)
+            ReadingReminderStore.shared.noteLastBook(vm.book.title, id: vm.book.id)
             ReadingReminderStore.shared.reschedule()
             restoreScreenSettings()
             OrientationLock.apply(.portrait)

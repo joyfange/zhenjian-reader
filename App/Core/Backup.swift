@@ -254,8 +254,25 @@ enum BackupManager {
         return exact.contains(key)
     }
 
+    /// 私密书架开关（v0.63.1，A2）：不写进备份，也不从备份恢复——恢复一份旧备份不能把私密书架关掉，关掉仍然要在设置里验证
+    static func isPrivacySetting(_ key: String) -> Bool {
+        key == PrivateShelf.enabledKey
+    }
+
     private static func shouldBackUp(_ key: String) -> Bool {
-        defaultsPrefixes.contains { key.hasPrefix($0) } && !isCredentialRouting(key)
+        defaultsPrefixes.contains { key.hasPrefix($0) } && !isCredentialRouting(key) && !isPrivacySetting(key)
+    }
+
+    /// 上一次恢复备份时要提醒的一句（私密名单校验没通过时）
+    private(set) static var lastRestoreNote: String?
+
+    /// 备份里会不会有私密书（私密书架开着、书库里有设为私密的书）：导出前要验证
+    static func needsPrivateAuth(context: ModelContext) -> Bool {
+        guard PrivateShelf.shared.enabled else { return false }
+        let ids = ShelfStore.shared.privateIDs
+        guard !ids.isEmpty else { return false }
+        let books = (try? context.fetch(FetchDescriptor<Book>())) ?? []
+        return books.contains { ids.contains($0.id) }
     }
 
     static func makeFileName(_ date: Date = Date()) -> String {
@@ -306,6 +323,7 @@ enum BackupManager {
 
     /// 从备份恢复：同 id 的书和笔记覆盖，其余保留；返回恢复的书本数
     static func restore(from url: URL, context: ModelContext) async throws -> Int {
+        lastRestoreNote = nil
         let manifest: BackupManifest
         let defaultsData: Data?
         do {
@@ -382,6 +400,9 @@ enum BackupManager {
         ReplaceRuleStore.shared.reload()
         HighlightColors.invalidate()
         ShelfStore.shared.reload()
+        if ShelfStore.shared.privateCheckFailed {
+            lastRestoreNote = "备份里的私密书名单无法校验（旧版本或别的设备的备份，或文件被改过），没有用它取消任何私密书；本机原来的私密书仍然隐藏。"
+        }
         PrivateShelf.shared.reloadSettings()
         ReadingStatsStore.shared.reload()
         // 回收站（v0.62.0）：备份里的 Documents/Trash 已经解出来了，重新读一遍；

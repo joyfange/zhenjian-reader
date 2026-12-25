@@ -518,6 +518,12 @@ enum BookOpener {
         }
     }
 
+    /// 中途取消开书（v0.63.1：私密书架在翻书途中重新隐藏）：动画层收掉，还没呈现的阅读页不再呈现
+    static func cancel() {
+        generation += 1
+        finish()
+    }
+
     static func finish() {
         let wasAnimating = overlay != nil
         if wasAnimating { BookTransitionCenter.shared.hiddenSource = nil }

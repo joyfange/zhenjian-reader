@@ -286,8 +286,19 @@ struct RootView: View {
             speech.stop()
             return
         }
-        router.open(book, paperColor: settings.effectivePalette(systemDark: UITraitCollection.current.userInterfaceStyle == .dark).backgroundColor,
-                    fromCover: tab == .bookshelf)
+        let open = {
+            router.open(book, paperColor: settings.effectivePalette(systemDark: UITraitCollection.current.userInterfaceStyle == .dark).backgroundColor,
+                        fromCover: tab == .bookshelf)
+        }
+        // v0.63.1（A3）：私密书架藏着这本书时，先验证解锁再打开
+        let privacy = PrivateShelf.shared
+        guard privacy.isHidden(book.id) else {
+            open()
+            return
+        }
+        privacy.unlock { ok, _ in
+            if ok { open() }
+        }
     }
 }
 

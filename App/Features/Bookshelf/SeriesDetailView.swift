@@ -99,11 +99,10 @@ struct SeriesDetailView: View {
 
     private func grid(_ item: ShelfSeriesItem) -> some View {
         let current = item.current
-        let pace = ReadingPace.charsPerMinute(books: allBooks)
         let currentIndex = item.volumes.firstIndex { $0.id == current.id } ?? 0
         return ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                SeriesHeader(item: item, currentIndex: currentIndex, remaining: Self.remaining(item.volumes, pace: pace)) {
+                SeriesHeader(item: item, currentIndex: currentIndex, totalWords: Self.totalWords(item.volumes)) {
                     open(current)
                 }
                 .padding(.horizontal, 16)
@@ -119,12 +118,16 @@ struct SeriesDetailView: View {
         }
     }
 
-    /// 全系列还要读多久（各卷相加；一卷都算不出来时为 nil）
+    /// v0.63.1（B6）：头部不再写「还需 N 小时」，改成全系列共多少字（各卷字数相加；字数还没算出来时为 nil）
     @MainActor
-    private static func remaining(_ volumes: [Book], pace: Double) -> String? {
-        let minutes = volumes.compactMap { ReadingPace.remainingMinutes(for: $0, charsPerMinute: pace) }
-        guard !minutes.isEmpty else { return nil }
-        return "全系列" + ReadingPace.label(minutes: minutes.reduce(0, +))
+    private static func totalWords(_ volumes: [Book]) -> String? {
+        let total = volumes.reduce(0) { $0 + max($1.wordCount, 0) }
+        guard total > 0 else { return nil }
+        if total >= 10_000 {
+            let wan = Double(total) / 10_000
+            return wan >= 100 ? "共 \(Int(wan.rounded())) 万字" : String(format: "共 %.1f 万字", wan)
+        }
+        return "共 \(total) 字"
     }
 
     /// 一卷：轻点打开；长按在下方弹出菜单（不用 contextMenu：它会把封面放进系统预览层，翻书动画找不到封面位置）
@@ -256,7 +259,7 @@ struct SeriesDetailView: View {
 private struct SeriesHeader: View {
     let item: ShelfSeriesItem
     let currentIndex: Int
-    let remaining: String?
+    let totalWords: String?
     let onContinue: () -> Void
     @Environment(\.appTheme) private var appTheme
 
@@ -265,18 +268,28 @@ private struct SeriesHeader: View {
             HStack(alignment: .center, spacing: 14) {
                 BookCoverView(title: item.coverBook.title, author: item.coverBook.author, coverPath: item.coverBook.coverPath)
                     .frame(width: 64, height: 90)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 info
             }
-            Button(action: onContinue) {
-                Label(buttonTitle, systemImage: "book.fill")
-                    .font(.themed(.headline))
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-            }
-            .glassProminentButtonStyle()
+            continueButton
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    /// v0.63.1（B1）：不再是整宽的实心大胶囊——居左、高 48 的玻璃胶囊，主题色字，图标 18
+    private var continueButton: some View {
+        Button(action: onContinue) {
+            HStack(spacing: 8) {
+                Image(systemName: "book.fill").font(.system(size: 18, weight: .semibold))
+                Text(buttonTitle).font(.themed(.subheadline).weight(.semibold)).lineLimit(1)
+            }
+            .foregroundStyle(.tint)
+            .padding(.horizontal, 18)
+            .frame(height: 48)
+            .glassPanel(in: Capsule(), interactive: true)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private var buttonTitle: String {
@@ -297,8 +310,8 @@ private struct SeriesHeader: View {
             SeriesProgressBar(value: progress, tint: ThemeTint.fill(appTheme))
                 .frame(height: 4)
                 .padding(.top, 2)
-            if let remaining {
-                Text(remaining)
+            if let totalWords {
+                Text(totalWords)
                     .font(.themed(.caption))
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
@@ -342,11 +355,12 @@ private struct SeriesVolumeCell: View {
             cover
                 .frame(maxWidth: .infinity)
                 .padding(.bottom, 4)
-            Text("第 \(index + 1) 卷")
+            // v0.63.1（B6）：卷下先写书名，再写卷号和进度
+            Text(book.title)
                 .font(.themed(.subheadline).weight(isCurrent ? .semibold : .regular))
                 .lineLimit(1)
             HStack(spacing: 4) {
-                Text(progressText)
+                Text("第 \(index + 1) 卷 · " + progressText)
                     .font(.themed(.caption2))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

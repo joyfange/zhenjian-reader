@@ -136,9 +136,22 @@ struct BackupView: View {
     }
 
     private func exportToFile() {
-        run("正在打包…") {
-            shareURL = try await BackupManager.createBackup(context: context)
-            return nil
+        withPrivateAuth {
+            run("正在打包…") {
+                shareURL = try await BackupManager.createBackup(context: context)
+                return nil
+            }
+        }
+    }
+
+    /// v0.63.1（A2）：备份里有私密书时，导出（存文件、传 WebDAV）前先验证面容 ID / 设备密码
+    private func withPrivateAuth(_ then: @escaping () -> Void) {
+        guard BackupManager.needsPrivateAuth(context: context) else {
+            then()
+            return
+        }
+        PrivateShelf.verify(reason: "导出包含私密书的备份") { ok, error in
+            if ok { then() } else if let error { message = error }
         }
     }
 
@@ -153,7 +166,9 @@ struct BackupView: View {
         confirmRestore = nil
         run("正在恢复…") {
             let count = try await BackupManager.restore(from: url, context: context)
-            return "已恢复 \(count) 本书。部分阅读设置重新打开 App 后生效。"
+            var text = "已恢复 \(count) 本书。部分阅读设置重新打开 App 后生效。"
+            if let note = BackupManager.lastRestoreNote { text += "\n" + note }
+            return text
         }
     }
 
@@ -169,12 +184,14 @@ struct BackupView: View {
     private func backupToWebDAV() {
         config.save()
         let client = WebDAVClient(config: config)
-        run("正在备份…") {
-            let file = try await BackupManager.createBackup(context: context)
-            defer { try? FileManager.default.removeItem(at: file) }
-            try await client.upload(file)
-            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: WebDAVConfig.lastKey)
-            return "已备份到 WebDAV"
+        withPrivateAuth {
+            run("正在备份…") {
+                let file = try await BackupManager.createBackup(context: context)
+                defer { try? FileManager.default.removeItem(at: file) }
+                try await client.upload(file)
+                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: WebDAVConfig.lastKey)
+                return "已备份到 WebDAV"
+            }
         }
     }
 

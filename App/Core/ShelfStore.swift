@@ -87,11 +87,13 @@ final class ShelfStore: ObservableObject {
         var seriesOrder: [String: Int] = [:]
         /// 私密书（v0.63.0）：只存 id，不进书籍数据库
         var privateIDs: [String] = []
+        /// 私密名单的校验码（v0.63.1，HMAC-SHA256，密钥在钥匙串里）。旧文件没有，读出来是 nil
+        var privateCheck: String? = nil
 
         init() {}
 
         private enum CodingKeys: String, CodingKey {
-            case groups, membership, pinned, tags, tagMembership, series, seriesMembership, seriesOrder, privateIDs
+            case groups, membership, pinned, tags, tagMembership, series, seriesMembership, seriesOrder, privateIDs, privateCheck
         }
 
         /// 每一项单独解码、坏一项不影响其他项（以前任何一项读不出来整个文件就读不出来）
@@ -106,6 +108,7 @@ final class ShelfStore: ObservableObject {
             seriesMembership = (try? c.decodeIfPresent([String: UUID].self, forKey: .seriesMembership)) ?? [:]
             seriesOrder = (try? c.decodeIfPresent([String: Int].self, forKey: .seriesOrder)) ?? [:]
             privateIDs = (try? c.decodeIfPresent([String].self, forKey: .privateIDs)) ?? []
+            privateCheck = (try? c.decodeIfPresent(String.self, forKey: .privateCheck)) ?? nil
         }
 
         func encode(to encoder: Encoder) throws {
@@ -119,6 +122,7 @@ final class ShelfStore: ObservableObject {
             try c.encode(seriesMembership, forKey: .seriesMembership)
             try c.encode(seriesOrder, forKey: .seriesOrder)
             try c.encode(privateIDs, forKey: .privateIDs)
+            try c.encodeIfPresent(privateCheck, forKey: .privateCheck)
         }
     }
 
@@ -133,17 +137,27 @@ final class ShelfStore: ObservableObject {
     @Published private(set) var seriesOrder: [UUID: Int] = [:]
     /// 私密书的 id（v0.63.0，见 PrivateShelf）。书进回收站时保留，彻底删除时去掉
     @Published private(set) var privateIDs: Set<UUID> = []
+    /// 最近一次读 shelf.json 时私密名单的校验没通过（旧版本文件、别的设备的备份、被改过）。恢复备份后用来提示一句
+    private(set) var privateCheckFailed = false
 
     private let fileURL = URL.documentsDirectory.appending(path: "shelf.json")
 
     private init() { reload() }
 
     func reload() {
-        guard let data = try? Data(contentsOf: fileURL) else { return }
+        // v0.63.1（A2）：私密名单在钥匙串里另有一份。shelf.json 被删、被改、被一份旧备份盖掉，都不会让私密书露出来：
+        // 名单 = 文件里的 ∪ 钥匙串里的；只有在 App 里「取消私密」（或书被彻底删除）才会把书从名单里去掉
+        let kept = PrivateListGuard.storedIDs()
+        privateCheckFailed = false
+        guard let data = try? Data(contentsOf: fileURL) else {
+            if !kept.isEmpty { privateIDs = kept }
+            return
+        }
         guard let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data) else {
             // 整个文件都读不出来（损坏）：先留一份副本，免得下一次保存把它盖掉
             let backup = URL.documentsDirectory.appending(path: "shelf.unreadable.json")
             if !FileManager.default.fileExists(atPath: backup.path) { try? data.write(to: backup, options: .atomic) }
+            if !kept.isEmpty { privateIDs = privateIDs.union(kept) }
             return
         }
         func keyed<T>(_ dict: [String: T]) -> [UUID: T] {
@@ -176,7 +190,12 @@ final class ShelfStore: ObservableObject {
         let validSeries = Set(snapshot.series.map(\.id))
         seriesMembership = keyed(snapshot.seriesMembership).filter { validSeries.contains($0.value) }
         seriesOrder = keyed(snapshot.seriesOrder).filter { seriesMembership[$0.key] != nil }
-        privateIDs = Set(snapshot.privateIDs.compactMap(UUID.init(uuidString:)))
+        let fileIDs = Set(snapshot.privateIDs.compactMap(UUID.init(uuidString:)))
+        let checked = PrivateListGuard.isValid(snapshot.privateIDs, check: snapshot.privateCheck)
+        privateCheckFailed = !checked && (!snapshot.privateIDs.isEmpty || snapshot.privateCheck != nil)
+        privateIDs = fileIDs.union(kept)
+        // 文件里的名单不完整或没有校验码（旧版本、恢复了旧备份、被改过）：按合并后的名单重新写一遍
+        if privateIDs != fileIDs || !checked || kept != privateIDs { persist() }
     }
 
     private func persist() {
@@ -193,6 +212,8 @@ final class ShelfStore: ObservableObject {
         snapshot.seriesMembership = Dictionary(seriesMembership.map { ($0.key.uuidString, $0.value) }, uniquingKeysWith: { first, _ in first })
         snapshot.seriesOrder = Dictionary(seriesOrder.map { ($0.key.uuidString, $0.value) }, uniquingKeysWith: { first, _ in first })
         snapshot.privateIDs = privateIDs.map(\.uuidString).sorted()
+        snapshot.privateCheck = PrivateListGuard.check(snapshot.privateIDs)
+        PrivateListGuard.store(privateIDs)
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         try? data.write(to: fileURL, options: .atomic)
     }

@@ -1105,12 +1105,14 @@ final class ReadAloudController: NSObject, ObservableObject {
 
     private func updateNowPlaying() {
         guard state != .idle, let vm else { return }
+        // v0.63.1（A3）：私密书在锁屏、控制中心只显示「私密书籍」，不露书名、章节名和封面（锁屏谁都看得见，解没解锁都一样）
+        let masked = PrivateShelf.shared.masks(vm.book.id)
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: chapterTitle,
-            MPMediaItemPropertyArtist: vm.book.title,
+            MPMediaItemPropertyTitle: masked ? "私密书籍" : chapterTitle,
+            MPMediaItemPropertyArtist: masked ? "枕简" : vm.book.title,
             MPNowPlayingInfoPropertyPlaybackRate: state == .playing ? 1.0 : 0.0,
         ]
-        if let cover = vm.coverImage {
+        if !masked, let cover = vm.coverImage {
             info[MPMediaItemPropertyArtwork] = Self.makeArtwork(cover)
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
@@ -1984,13 +1986,23 @@ struct ReadAloudFollowPrompt: View {
 struct ReadAloudMiniBar: View {
     @ObservedObject var speech: ReadAloudController
     let onOpen: () -> Void
+    @ObservedObject private var privacy = PrivateShelf.shared
+
+    /// v0.63.1（A3）：私密书架藏着这本书时，只显示「私密书籍」和一把锁（点按先验证再打开，见 RootView.openSpeakingBook）
+    private var masked: Bool { speech.bookID.map { privacy.isHidden($0) } ?? false }
 
     var body: some View {
         HStack(spacing: 10) {
             Button(action: onOpen) {
                 HStack(spacing: 10) {
                     Group {
-                        if let cover = speech.coverImage {
+                        if masked {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 16))
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .background(Color.secondary.opacity(0.15))
+                        } else if let cover = speech.coverImage {
                             Image(uiImage: cover).resizable().scaledToFill()
                         } else {
                             Image(systemName: "book.closed.fill")
@@ -2003,10 +2015,10 @@ struct ReadAloudMiniBar: View {
                     .frame(width: 36, height: 48)
                     .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(speech.bookTitle)
+                        Text(masked ? "私密书籍" : speech.bookTitle)
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
-                        Text(speech.chapterTitle)
+                        Text(masked ? "正在朗读 · 点按验证后打开" : speech.chapterTitle)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
