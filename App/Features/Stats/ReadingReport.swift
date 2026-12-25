@@ -246,24 +246,28 @@ struct ReadingReportCard: View {
     /// 不用 Lazy 容器：ImageRenderer 画图时懒加载的格子可能还没出来
     private var metrics: some View {
         VStack(alignment: .leading, spacing: 12) {
+            // v0.64.1：每项一条小色标，颜色和统计页里同一含义的一致（StatsTone）
             HStack(alignment: .top, spacing: 12) {
-                metric("阅读天数", "\(report.activeDays) / \(report.dayCount) 天")
-                metric("最长连续", "\(report.longestRun) 天")
+                metric("阅读天数", "\(report.activeDays) / \(report.dayCount) 天", tint: StatsTone.days)
+                metric("最长连续", "\(report.longestRun) 天", tint: StatsTone.streak)
             }
             HStack(alignment: .top, spacing: 12) {
-                metric("读过的书", "\(report.bookCount) 本")
+                metric("读过的书", "\(report.bookCount) 本", tint: StatsTone.goal)
                 if let speed = report.speed {
-                    metric("阅读速度", "\(Int(speed.rounded())) 字/分")
+                    metric("阅读速度", "\(Int(speed.rounded())) 字/分", tint: StatsTone.speed)
                 } else {
-                    metric("最常时段", report.peak ?? "—")
+                    metric("最常时段", report.peak ?? "—", tint: StatsTone.average)
                 }
             }
         }
     }
 
-    private func metric(_ title: String, _ value: String) -> some View {
+    private func metric(_ title: String, _ value: String, tint: Color) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.system(size: 11)).foregroundStyle(.secondary)
+            HStack(spacing: 5) {
+                Capsule().fill(tint).frame(width: 3, height: 9)
+                Text(title).font(.system(size: 11)).foregroundStyle(.secondary)
+            }
             Text(value).font(.system(size: 16, weight: .semibold).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -336,7 +340,7 @@ struct ReadingReportCard: View {
                 HStack(spacing: 8) {
                     Text("\(index + 1)")
                         .font(.system(size: 12, weight: .bold).monospacedDigit())
-                        .foregroundStyle(accent)
+                        .foregroundStyle(StatsTone.books[min(index, StatsTone.books.count - 1)])
                         .frame(width: 14)
                     Text("《\(item.title)》").font(.system(size: 14, weight: .medium)).lineLimit(1)
                     Spacer(minLength: 6)

@@ -219,23 +219,32 @@ struct NotesView: View {
         }
     }
 
+    @ViewBuilder
     private func headerButtons(glass: Bool) -> some View {
-        HStack(spacing: glass ? PageHeader.hitSpacing : 18) {
-            Button {
-                withAnimation(.snappy) {
-                    isSelecting = true
-                    selection.removeAll()
-                }
-            } label: {
-                HeaderCircleIcon(symbol: "checkmark.circle", glass: glass)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("选择")
-            PopoverMenu(items: exportItems) {
-                HeaderCircleIcon(symbol: "ellipsis", glass: glass)
-            }
-            .accessibilityLabel("导出与更多")
+        if glass {
+            // v0.64.1：和书架、统计同一条右边线（HeaderTrailingGroup 按实际位置对齐）
+            HeaderTrailingGroup { headerButtonRow(glass: true) }
+        } else {
+            HStack(spacing: 18) { headerButtonRow(glass: false) }
         }
+    }
+
+    @ViewBuilder
+    private func headerButtonRow(glass: Bool) -> some View {
+        Button {
+            withAnimation(.snappy) {
+                isSelecting = true
+                selection.removeAll()
+            }
+        } label: {
+            HeaderCircleIcon(symbol: "checkmark.circle", glass: glass)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("选择")
+        PopoverMenu(items: exportItems) {
+            HeaderCircleIcon(symbol: "ellipsis", glass: glass)
+        }
+        .accessibilityLabel("导出与更多")
     }
 
     private var list: some View {

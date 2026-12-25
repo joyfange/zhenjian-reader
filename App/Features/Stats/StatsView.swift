@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import SwiftData
 import Charts
 
@@ -42,7 +43,8 @@ struct StatsView: View {
         Dictionary(books.filter { !privacy.masks($0.id) }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
-    /// 图表、数字卡的颜色：主题强调色（经典主题是系统强调色），靠透明度分深浅，看起来是降饱和的同一色系
+    /// 主题强调色（经典主题是系统强调色）：v0.64.1 起只用在热力图（统计页的视觉锚点）和引导图标上；
+    /// 其他图表、数字卡按含义用 StatsTone 里一组低饱和的颜色，不再整页都是主题色
     private var accent: Color { Color.accentColor }
 
     /// 时间范围的起止日
@@ -153,9 +155,9 @@ struct StatsView: View {
         let weekStart = calendar.dateInterval(of: .weekOfYear, for: today)?.start ?? today
         let monthStart = calendar.dateInterval(of: .month, for: today)?.start ?? today
         return HStack(spacing: 10) {
-            StatsNumberCard(title: "今日", seconds: stats.todaySeconds, tint: accent)
-            StatsNumberCard(title: "本周", seconds: stats.summary(from: weekStart, to: today).total, tint: accent)
-            StatsNumberCard(title: "本月", seconds: stats.summary(from: monthStart, to: today).total, tint: accent)
+            StatsNumberCard(title: "今日", seconds: stats.todaySeconds, tint: StatsTone.read)
+            StatsNumberCard(title: "本周", seconds: stats.summary(from: weekStart, to: today).total, tint: StatsTone.days)
+            StatsNumberCard(title: "本月", seconds: stats.summary(from: monthStart, to: today).total, tint: StatsTone.average)
         }
     }
 
@@ -166,7 +168,7 @@ struct StatsView: View {
         let goal = max(dailyGoal, 1) * 60
         let ratio = min(Double(today) / Double(goal), 1)
         return HStack(spacing: 18) {
-            StatsGoalRing(ratio: ratio, tint: accent)
+            StatsGoalRing(ratio: ratio, tint: StatsTone.goal)
                 .frame(width: 84, height: 84)
             VStack(alignment: .leading, spacing: 6) {
                 Text(today >= goal ? "今日目标已完成" : "距离今日目标还差 \(max(0, (goal - today + 59) / 60)) 分钟")
@@ -186,7 +188,7 @@ struct StatsView: View {
                         .foregroundStyle(.primary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
-                        .background(accent.opacity(0.14), in: Capsule())
+                        .background(StatsTone.goal.opacity(0.14), in: Capsule())
                         .expandedHitArea(vertical: 8)
                 }
                 .padding(.top, 2)
@@ -207,16 +209,16 @@ struct StatsView: View {
         let dayCount = max(1, (calendar.dateComponents([.day], from: range.start, to: range.end).day ?? 0) + 1)
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
-                metric("阅读时长", ReadingStatsStore.format(summary.total), tint: accent,
+                metric("阅读时长", ReadingStatsStore.format(summary.total), tint: StatsTone.read,
                        detail: compareText(summary.total) ?? (summary.listen > 0 ? "含听书 \(ReadingStatsStore.format(summary.listen))" : nil))
                 Divider().frame(height: 44)
-                metric("阅读天数", "\(summary.activeDays) 天", tint: accent.opacity(0.75), detail: "共 \(dayCount) 天")
+                metric("阅读天数", "\(summary.activeDays) 天", tint: StatsTone.days, detail: "共 \(dayCount) 天")
             }
             Divider().padding(.horizontal, 14)
             HStack(spacing: 0) {
-                metric("日均阅读", ReadingStatsStore.format(summary.total / dayCount), tint: accent.opacity(0.55), detail: nil)
+                metric("日均阅读", ReadingStatsStore.format(summary.total / dayCount), tint: StatsTone.average, detail: nil)
                 Divider().frame(height: 44)
-                metric("连续阅读", "\(stats.streak) 天", tint: accent.opacity(0.4), detail: "最长 \(stats.longestStreak) 天")
+                metric("连续阅读", "\(stats.streak) 天", tint: StatsTone.streak, detail: "最长 \(stats.longestStreak) 天")
             }
         }
         .glassPanel(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
@@ -329,7 +331,7 @@ struct StatsView: View {
                         .font(.themed(.caption).weight(.medium))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .background(accent.opacity(0.14), in: Capsule())
+                        .background(StatsTone.read.opacity(0.14), in: Capsule())
                 }
             }
             if data.bars.allSatisfy({ $0.minutes <= 0 }) {
@@ -351,7 +353,7 @@ struct StatsView: View {
                     .cornerRadius(4)
                     .opacity(selectedBar == nil || calendar.isDate(bar.date, equalTo: selectedBar!, toGranularity: data.unit) ? 1 : 0.35)
             }
-            .chartForegroundStyleScale(["阅读": accent.opacity(0.85), "听书": accent.opacity(0.35)])
+            .chartForegroundStyleScale(["阅读": StatsTone.read, "听书": StatsTone.listen])
             .chartLegend(position: .top, alignment: .trailing)
             .chartXSelection(value: $selectedBar)
             .chartXAxis {
@@ -392,7 +394,7 @@ struct StatsView: View {
             }
             Chart(Array(summary.hours.enumerated()), id: \.offset) { item in
                 BarMark(x: .value("时", item.offset), y: .value("分钟", Double(item.element) / 60))
-                    .foregroundStyle(accent.opacity(item.offset == peak ? 0.9 : 0.4))
+                    .foregroundStyle(StatsTone.hour(item.offset).opacity(item.offset == peak ? 1 : 0.5))
                     .cornerRadius(3)
             }
             .chartXScale(domain: 0...23)
@@ -641,10 +643,9 @@ struct StatsView: View {
         .glassPanel(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 
-    /// 排行第 index 名的颜色：主题强调色由深到浅
+    /// 排行第 index 名的颜色（v0.64.1：五本书五种低饱和色，环形图一眼分得清；以前是主题色由深到浅）
     private func shade(_ index: Int) -> Color {
-        let shades: [Double] = [0.9, 0.7, 0.52, 0.38, 0.26]
-        return accent.opacity(shades[min(max(index, 0), shades.count - 1)])
+        StatsTone.books[min(max(index, 0), StatsTone.books.count - 1)]
     }
 
     // MARK: 阅读速度
@@ -679,7 +680,7 @@ struct StatsView: View {
                                icon: "speedometer")
                     .frame(height: 96)
             } else {
-                StatsSpeedChart(points: points, tint: accent)
+                StatsSpeedChart(points: points, tint: StatsTone.speed)
                     .frame(height: 150)
             }
         }
@@ -713,22 +714,21 @@ struct StatsView: View {
         let finished = Double(books.filter { ShelfFilter.finished.contains($0) }.count)
         let days = Double(stats.activeDays)
         let notes = Double(annotations.count)
-        var index = 0
-        func badge(_ id: String, _ title: String, _ icon: String, _ value: Double, _ goal: Double) -> Badge {
-            defer { index += 1 }
-            return Badge(id: id, title: title, icon: icon, color: accent, done: value >= goal, progress: min(value / goal, 1))
+        // 成就按类别上色（时长 / 连读 / 读完 / 天数 / 笔记），和上面卡片里同一含义的颜色一致
+        func badge(_ id: String, _ title: String, _ icon: String, _ value: Double, _ goal: Double, _ color: Color) -> Badge {
+            Badge(id: id, title: title, icon: icon, color: color, done: value >= goal, progress: min(value / goal, 1))
         }
         let list = [
-            badge("h1", "初读 1 小时", "hourglass", hours, 1),
-            badge("h10", "累计 10 小时", "clock.fill", hours, 10),
-            badge("h100", "累计 100 小时", "crown.fill", hours, 100),
-            badge("s3", "连读 3 天", "flame.fill", streak, 3),
-            badge("s7", "连读 7 天", "flame.circle.fill", streak, 7),
-            badge("s30", "连读 30 天", "sparkles", streak, 30),
-            badge("f1", "读完 1 本", "checkmark.seal.fill", finished, 1),
-            badge("f10", "读完 10 本", "books.vertical.fill", finished, 10),
-            badge("d100", "读书 100 天", "calendar.badge.checkmark", days, 100),
-            badge("n50", "笔记 50 条", "bookmark.fill", notes, 50),
+            badge("h1", "初读 1 小时", "hourglass", hours, 1, StatsTone.read),
+            badge("h10", "累计 10 小时", "clock.fill", hours, 10, StatsTone.read),
+            badge("h100", "累计 100 小时", "crown.fill", hours, 100, StatsTone.read),
+            badge("s3", "连读 3 天", "flame.fill", streak, 3, StatsTone.streak),
+            badge("s7", "连读 7 天", "flame.circle.fill", streak, 7, StatsTone.streak),
+            badge("s30", "连读 30 天", "sparkles", streak, 30, StatsTone.streak),
+            badge("f1", "读完 1 本", "checkmark.seal.fill", finished, 1, StatsTone.goal),
+            badge("f10", "读完 10 本", "books.vertical.fill", finished, 10, StatsTone.goal),
+            badge("d100", "读书 100 天", "calendar.badge.checkmark", days, 100, StatsTone.days),
+            badge("n50", "笔记 50 条", "bookmark.fill", notes, 50, StatsTone.speed),
         ]
         return list.filter(\.done) + list.filter { !$0.done }
     }
@@ -898,7 +898,44 @@ struct StatsSpeedChart: View {
 
 // MARK: - 配色
 
-/// 阅读记录页的多彩配色（v0.64.0 起统计页本身改用主题强调色，见 StatsView.accent）
+/// 统计页按含义分的一组颜色（v0.64.1，用户：「统计界面颜色太单一了全是主题色」）。
+/// 都是降了饱和度的中间色，深色模式各自提亮一档；同一含义全页同一个颜色（阅读时长 = 雾蓝、天数 = 豆沙玫瑰、
+/// 日均 = 琥珀、连读 = 赭石、听书 = 青、速度 / 笔记 = 藕紫、目标 / 读完 = 苔绿）。热力图仍用主题强调色
+enum StatsTone {
+    private static func tone(_ light: UInt32, _ dark: UInt32) -> Color {
+        func make(_ value: UInt32) -> UIColor {
+            UIColor(red: CGFloat((value >> 16) & 0xFF) / 255, green: CGFloat((value >> 8) & 0xFF) / 255,
+                    blue: CGFloat(value & 0xFF) / 255, alpha: 1)
+        }
+        let lightColor = make(light), darkColor = make(dark)
+        return Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? darkColor : lightColor })
+    }
+
+    static let read = tone(0x5B7DB1, 0x86A6DA)
+    static let listen = tone(0x4E9A93, 0x72BFB6)
+    static let days = tone(0xB0708A, 0xD394AC)
+    static let average = tone(0xC28F45, 0xDEAE68)
+    static let streak = tone(0xC06C52, 0xDD8E74)
+    static let speed = tone(0x8869A8, 0xAA8DCB)
+    static let goal = tone(0x5E9474, 0x82B898)
+    /// 深夜
+    static let night = tone(0x5D6499, 0x8E95CB)
+
+    /// 「读了哪些书」前五名
+    static let books: [Color] = [read, average, goal, speed, streak]
+
+    /// 阅读时段按一天里的时间上色：清晨上午琥珀、白天雾蓝、晚上藕紫、深夜靛蓝
+    static func hour(_ hour: Int) -> Color {
+        switch hour {
+        case 5..<12: return average
+        case 12..<18: return read
+        case 18..<22: return speed
+        default: return night
+        }
+    }
+}
+
+/// 阅读记录页的多彩配色（统计页本身用 StatsTone）
 enum StatsPalette {
     private static func hex(_ value: UInt32) -> Color {
         Color(red: Double((value >> 16) & 0xFF) / 255, green: Double((value >> 8) & 0xFF) / 255, blue: Double(value & 0xFF) / 255)

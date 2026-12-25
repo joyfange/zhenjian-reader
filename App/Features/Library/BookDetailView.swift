@@ -21,7 +21,7 @@ struct BookDetailView: View {
     @State private var editing = false
     @State private var editTitle = ""
     @State private var editAuthor = ""
-    @State private var photoItem: PhotosPickerItem?
+    @State private var showCoverPicker = false
     @State private var confirmDelete = false
     @State private var exported: ExportedFile?
     @State private var exporting = false
@@ -96,9 +96,12 @@ struct BookDetailView: View {
                         editAuthor = book.author
                         editing = true
                     } label: { Label("编辑书名和作者", systemImage: "pencil") }
-                    PhotosPicker(selection: $photoItem, matching: .images) {
-                        Label("更换封面", systemImage: "photo")
-                    }
+                    // v0.64.1：以前这里直接把 PhotosPicker 放在菜单里——菜单一收起，选图器跟着被移走，
+                    // 相册打不开或者选了图也收不到（「详情里的更换照片不好使」）。现在菜单里只是一个按钮，
+                    // 选图器挂在页面上（.photosPicker），菜单收起后再弹
+                    Button {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { showCoverPicker = true }
+                    } label: { Label("更换封面", systemImage: "photo") }
                     if book.coverPath?.contains(".cover-") == true {
                         Button {
                             restoreCover()
@@ -190,15 +193,7 @@ struct BookDetailView: View {
                 .presentationDragIndicator(.visible)
                 .glassSheetBackground()
         }
-        .onChange(of: photoItem) { _, item in
-            guard let item else { return }
-            Task { @MainActor in
-                if let data = try? await item.loadTransferable(type: Data.self) {
-                    BookActions.setCustomCover(book, data: data)
-                }
-                photoItem = nil
-            }
-        }
+        .modifier(DetailCoverPicker(book: book, isPresented: $showCoverPicker))
         .task {
             let id = book.id
             let loaded = await Task.detached { (BookStorage.loadChapters(for: id), BookStorage.size(of: id)) }.value
@@ -462,5 +457,32 @@ extension BookDetailView {
             exporting = false
             if let url { exported = ExportedFile(url: url) }
         }
+    }
+}
+
+/// 详情页「更换封面」的选图器（v0.64.1）：挂在页面上，不放在菜单里；读不出图片时提示
+private struct DetailCoverPicker: ViewModifier {
+    let book: Book
+    @Binding var isPresented: Bool
+    @State private var item: PhotosPickerItem?
+    @State private var failed = false
+
+    func body(content: Content) -> some View {
+        content
+            .photosPicker(isPresented: $isPresented, selection: $item, matching: .images)
+            .onChange(of: item) { _, picked in
+                guard let picked else { return }
+                Task { @MainActor in
+                    let data = try? await picked.loadTransferable(type: Data.self)
+                    let saved = data.map { BookActions.setCustomCover(book, data: $0) } ?? false
+                    if !saved { failed = true }
+                    item = nil
+                }
+            }
+            .alert("换封面失败", isPresented: $failed) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text("这张图片读不出来，换一张试试。")
+            }
     }
 }

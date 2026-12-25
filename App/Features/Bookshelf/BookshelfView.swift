@@ -162,10 +162,6 @@ struct BookshelfView: View {
     @State private var press = ShelfPressTracker()
     @State private var showAddBook = false
     @State private var showWiFiTransfer = false
-    /// 长按「换封面」：选相册图片
-    @State private var coverTarget: Book?
-    @State private var showCoverPicker = false
-    @State private var coverItem: PhotosPickerItem?
     /// 随便翻一本（v0.63.0）
     @State private var randomPick: RandomPickRequest?
     /// 标为已读完后弹评分卡的那本书（v0.63.0，只在单本操作时弹）
@@ -561,17 +557,6 @@ struct BookshelfView: View {
             } message: { prompt in
                 Text(promptMessage(prompt))
             }
-            .photosPicker(isPresented: $showCoverPicker, selection: $coverItem, matching: .images)
-            .onChange(of: coverItem) { _, item in
-                guard let item, let book = coverTarget else { return }
-                Task { @MainActor in
-                    if let data = try? await item.loadTransferable(type: Data.self) {
-                        if !BookActions.setCustomCover(book, data: data) { showAlert("这张图片读不出来，换一张试试。", title: "换封面失败") }
-                    }
-                    coverItem = nil
-                    coverTarget = nil
-                }
-            }
     }
 
     /// v0.61 以前把选中的分组存在 shelf.filter（"group:<id>"）：挪到筛选面板的分组里，页签回到「全部」
@@ -643,8 +628,9 @@ struct BookshelfView: View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             // v0.64.0（B）：两颗圆放在同一个导航栏按钮里横排，圆和圆之间正好 12pt（四页共用 PageHeader 的尺寸）
+            // v0.64.1：整组按量出来的位置挪到和筛选圆、底部搜索圆同一条右边线（HeaderTrailingGroup）
             ToolbarItem(placement: .topBarTrailing) {
-                HStack(spacing: PageHeader.hitSpacing) {
+                HeaderTrailingGroup {
                     moreMenu(glass: true)
                     addMenu(glass: true)
                 }
@@ -871,7 +857,7 @@ struct BookshelfView: View {
                 }
             }
             .contentMargins(.horizontal, 16, for: .scrollContent)
-            // v0.64.0（A1）：筛选圆和导航栏的「…」「+」同直径（40）、同一条右边线
+            // v0.64.0（A1）：筛选圆和导航栏的「…」「+」同直径（40）、同一条右边线（v0.64.1 起是顶栏的圆对齐到这里）
             filterButton(tint: tint)
                 .padding(.trailing, PageHeader.inlineTrailing)
         }
@@ -1021,7 +1007,7 @@ struct BookshelfView: View {
             case .status?:
                 popoverSubpage("阅读状态") { statusRows(book) }
             case .group?:
-                popoverSubpage("移到分组") { groupRows(book.id) }
+                popoverSubpage("分组") { groupRows(book.id) }
             case .series?:
                 popoverSubpage(shelfStore.seriesID(of: book.id) == nil ? "加入系列" : "系列") { seriesRows(book) }
             case nil:
@@ -1031,26 +1017,24 @@ struct BookshelfView: View {
         .frame(width: 240)
     }
 
+    /// v0.64.1 整理：去掉和详情页重复的「换封面」（换封面、恢复原封面都在详情页右上角）；
+    /// 「分组」「系列」「标签」三行挨在一起，右边直接写出这本书现在在哪个分组 / 系列、有哪些标签，不用点进去才知道
     private func bookPopoverMain(_ book: Book) -> some View {
         let pinned = shelfStore.pinned.contains(book.id)
-        let inSeries = shelfStore.seriesID(of: book.id)
+        let inSeries = shelfStore.seriesID(of: book.id).flatMap { shelfStore.seriesInfo($0) }
+        let groupName = shelfStore.group(of: book.id).flatMap { id in shelfStore.groups.first { $0.id == id }?.name }
         return VStack(spacing: 0) {
-            popoverRow("书籍详情", icon: "info.circle") { detailBook = book }
+            popoverRow("书籍详情", icon: "info.circle", subtitle: "换封面等") { detailBook = book }
             Divider()
             popoverRow(pinned ? "取消置顶" : "置顶", icon: pinned ? "pin.slash" : "pin") { shelfStore.togglePin(book.id) }
             Divider()
             popoverPageRow("阅读状态", icon: book.effectiveStatus.icon, value: book.effectiveStatus.name, page: .status)
             Divider()
-            popoverRow("标签…", icon: "tag") { tagTargets = ShelfTagTargets(ids: [book.id]) }
+            popoverPageRow("分组", icon: "folder", value: groupName ?? "未分组", page: .group)
             Divider()
-            popoverPageRow("移到分组", icon: "folder", value: nil, page: .group)
+            popoverPageRow("系列", icon: "square.stack", value: inSeries?.name ?? "无", page: .series)
             Divider()
-            popoverPageRow(inSeries == nil ? "加入系列" : "系列", icon: "square.stack", value: nil, page: .series)
-            Divider()
-            popoverRow("换封面", icon: "photo") {
-                coverTarget = book
-                showCoverPicker = true
-            }
+            popoverRow("标签", icon: "tag", subtitle: tagSummary(book.id)) { tagTargets = ShelfTagTargets(ids: [book.id]) }
             Divider()
             if privacy.enabled {
                 let isPrivate = shelfStore.isPrivate(book.id)
@@ -1118,14 +1102,37 @@ struct BookshelfView: View {
         }
     }
 
-    /// 二级页「移到分组」
+    /// 标签行右边的小字：没有标签写「无」，一两个写名字，多了写前两个和总数
+    private func tagSummary(_ id: UUID) -> String {
+        let names = shelfStore.tagList(of: id).map(\.name)
+        switch names.count {
+        case 0: return "无"
+        case 1, 2: return names.joined(separator: "、")
+        default: return names.prefix(2).joined(separator: "、") + " 等 \(names.count) 个"
+        }
+    }
+
+    /// 二级页里的选项多了（分组、系列很多）在固定高度里滚动，弹出层不会长出屏幕（v0.64.1）
+    @ViewBuilder
+    private func popoverList<Rows: View>(count: Int, @ViewBuilder rows: () -> Rows) -> some View {
+        if count > 6 {
+            ScrollView { VStack(spacing: 0) { rows() } }
+                .frame(height: 6 * 46)
+        } else {
+            rows()
+        }
+    }
+
+    /// 二级页「分组」（一本书只在一个分组里；分组像文件夹，标签可以有很多个）
     @ViewBuilder
     private func groupRows(_ id: UUID) -> some View {
         let current = shelfStore.group(of: id)
-        popoverRow("不分组", icon: current == nil ? "checkmark" : "tray") { shelfStore.setGroup(nil, for: [id]) }
-        ForEach(shelfStore.groups) { group in
-            Divider()
-            popoverRow(group.name, icon: current == group.id ? "checkmark" : "folder") { shelfStore.setGroup(group.id, for: [id]) }
+        popoverList(count: shelfStore.groups.count + 1) {
+            popoverRow("不分组", icon: current == nil ? "checkmark" : "tray") { shelfStore.setGroup(nil, for: [id]) }
+            ForEach(shelfStore.groups) { group in
+                Divider()
+                popoverRow(group.name, icon: current == group.id ? "checkmark" : "folder") { shelfStore.setGroup(group.id, for: [id]) }
+            }
         }
         Divider()
         popoverRow("新建分组…", icon: "folder.badge.plus") {
@@ -1135,26 +1142,43 @@ struct BookshelfView: View {
         }
     }
 
-    /// 二级页「加入系列」/「系列」
+    /// 二级页「加入系列」/「系列」。v0.64.1：所在的系列打勾排在最前（点它打开系列页），其他系列写「移到」；
+    /// 私密书架锁着时，只有私密书的系列不列出来（系列名也算书的信息）
     @ViewBuilder
     private func seriesRows(_ book: Book) -> some View {
         let current = shelfStore.seriesID(of: book.id)
-        if current != nil {
+        let others = otherSeries(for: book, excluding: current)
+        if let current, let info = shelfStore.seriesInfo(current) {
+            popoverRow(info.name, icon: "checkmark", subtitle: "打开系列") { seriesPage = current }
+            Divider()
             popoverRow("移出系列", icon: "rectangle.stack.badge.minus") {
                 withAnimation { shelfStore.removeFromSeries([book.id]) }
             }
             Divider()
         }
-        ForEach(shelfStore.series.filter { $0.id != current }) { series in
-            popoverRow(series.name, icon: "square.stack") {
-                withAnimation { shelfStore.addToSeries(series.id, books: [book.id]) }
+        popoverList(count: others.count) {
+            ForEach(others) { series in
+                popoverRow(current == nil ? series.name : "移到「\(series.name)」", icon: "square.stack") {
+                    withAnimation { shelfStore.addToSeries(series.id, books: [book.id]) }
+                }
+                Divider()
             }
-            Divider()
         }
         popoverRow("新建系列…", icon: "plus.square.on.square") {
             seriesTargets = [book.id]
             newSeriesName = SeriesDetector.defaultName(for: [book.title])
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { showNewSeries = true }
+        }
+    }
+
+    /// 可以加入 / 移到的其他系列：私密书架锁着（或这本书不是私密书）时，不列只含私密书的系列
+    private func otherSeries(for book: Book, excluding current: UUID?) -> [ShelfStore.Series] {
+        let candidates = shelfStore.series.filter { $0.id != current }
+        guard privacy.enabled, !shelfStore.privateIDs.isEmpty else { return candidates }
+        if privacy.unlocked && shelfStore.isPrivate(book.id) { return candidates }
+        let hidden = shelfStore.privateIDs
+        return candidates.filter { series in
+            shelfStore.memberIDs(of: series.id).contains { !hidden.contains($0) }
         }
     }
 
@@ -1195,7 +1219,8 @@ struct BookshelfView: View {
     private func popoverLabel(_ title: String, icon: String, trailing: String?, value: String? = nil) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon).font(.system(size: 16)).frame(width: 22)
-            Text(title).font(.themed(.body)).lineLimit(1)
+            // 右边的小字（书名、标签名）再长也先保住这一行自己的名字
+            Text(title).font(.themed(.body)).lineLimit(1).layoutPriority(1)
             Spacer(minLength: 4)
             if let value {
                 Text(value).font(.themed(.footnote)).foregroundStyle(.secondary).lineLimit(1)

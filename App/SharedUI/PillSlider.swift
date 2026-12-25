@@ -162,10 +162,61 @@ final class PillHitControl: UIControl {
         inset + knob / 2 + travel * CGFloat(min(max(value, 0), 1))
     }
 
+    /// 这一点在不在圆钮的接触区里
+    private func isOnKnob(_ point: CGPoint) -> Bool {
+        abs(point.x - knobCenterX(fraction)) <= Self.hitSize / 2
+    }
+
+    // v0.64.1 根因修复（录屏 20:28「界面效果」页）：iOS 26 的导航栈多了「在页面任意位置往右滑就返回上一页」的手势
+    // （interactiveContentPopGestureRecognizer）。它不认识这个自己画的控件（推断：系统 UISlider 有专门让路的处理）。
+    // 录屏里按住圆钮往右拖时圆钮一动不动、整页先往右滑出（看起来就是「退出」）：页面是滚动视图，会把按下先压住约 0.15 秒
+    // 再交给滑杆，返回手势却立刻看得到手指，往右一动就被它认走了。往左拖不会触发，所以时好时坏。
+    // 现在手指一按到圆钮上（hitTest，比任何手势都早），就把所在导航栈的两个返回手势先停用，松手、取消或控件被移走时恢复；
+    // 按在轨道别处、页面其他地方，右滑返回照常。
+    private var suspendedPopGestures: [UIGestureRecognizer] = []
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        if hit === self, event?.type == .touches, isOnKnob(point) {
+            suspendPopGestures()
+            // 这次按下最后没变成拖动（被列表滚动接走等）：过一会儿自己恢复，不会把返回手势一直停着
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                guard let self, !self.isDragging else { return }
+                self.resumePopGestures()
+            }
+        }
+        return hit
+    }
+
+    private func suspendPopGestures() {
+        guard suspendedPopGestures.isEmpty else { return }
+        var responder: UIResponder? = self
+        while let current = responder {
+            if let navigation = current as? UINavigationController {
+                var recognizers: [UIGestureRecognizer?] = [navigation.interactivePopGestureRecognizer]
+                #if compiler(>=6.2)
+                if #available(iOS 26.0, *) { recognizers.append(navigation.interactiveContentPopGestureRecognizer) }
+                #endif
+                for case let recognizer? in recognizers where recognizer.isEnabled {
+                    recognizer.isEnabled = false
+                    suspendedPopGestures.append(recognizer)
+                }
+            }
+            responder = current.next
+        }
+    }
+
+    func resumePopGestures() {
+        guard !suspendedPopGestures.isEmpty else { return }
+        for recognizer in suspendedPopGestures { recognizer.isEnabled = true }
+        suspendedPopGestures.removeAll()
+    }
+
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
         let point = touch.location(in: self)
         let center = knobCenterX(fraction)
-        guard abs(point.x - center) <= Self.hitSize / 2 else { return false }
+        guard isOnKnob(point) else { return false }
+        suspendPopGestures()
         grabOffset = point.x - center
         isDragging = true
         onBegin?()
@@ -192,9 +243,16 @@ final class PillHitControl: UIControl {
     }
 
     func finishDragIfNeeded() {
+        resumePopGestures()
         guard isDragging else { return }
         isDragging = false
         onEnd?()
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        // 离开窗口（页面关掉、被换掉）：停用的返回手势一定要还回去
+        if newWindow == nil { resumePopGestures() }
     }
 
     override func accessibilityIncrement() { onStep?(1) }
