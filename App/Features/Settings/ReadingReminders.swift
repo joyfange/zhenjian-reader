@@ -17,12 +17,16 @@ final class ReadingReminderStore: ObservableObject {
         static let restMinutes = "reminder.restMinutes"
         static let lastBook = "reminder.lastBook"
         static let lastBookID = "reminder.lastBookID"
+        static let review = "reminder.review"
+        static let reviewHour = "reminder.reviewHour"
+        static let reviewMinute = "reminder.reviewMinute"
     }
 
     /// 统计页「每日目标」用的键（分钟，没改过时是 30）
     static let goalKey = "stats.dailyGoal"
     static let restOptions = [20, 30, 45, 60, 90]
     private static let idPrefix = "zj.reading.reminder."
+    private static let reviewPrefix = "zj.notes.review."
     private static let daysAhead = 14
 
     @Published var dailyOn: Bool {
@@ -47,6 +51,20 @@ final class ReadingReminderStore: ObservableObject {
     @Published var restMinutes: Int {
         didSet { UserDefaults.standard.set(restMinutes, forKey: Keys.restMinutes) }
     }
+    /// 笔记回顾提醒（v0.64.0）：每天一条通知，提醒去笔记页看「今日回顾」。通知里不写书名、不写摘句
+    @Published var reviewOn: Bool {
+        didSet {
+            guard reviewOn != oldValue else { return }
+            UserDefaults.standard.set(reviewOn, forKey: Keys.review)
+            if reviewOn { requestPermissionThenSchedule() } else { reschedule() }
+        }
+    }
+    @Published var reviewHour: Int {
+        didSet { UserDefaults.standard.set(reviewHour, forKey: Keys.reviewHour); reschedule() }
+    }
+    @Published var reviewMinute: Int {
+        didSet { UserDefaults.standard.set(reviewMinute, forKey: Keys.reviewMinute); reschedule() }
+    }
     /// 系统设置里关掉了通知
     @Published private(set) var permissionDenied = false
 
@@ -59,6 +77,9 @@ final class ReadingReminderStore: ObservableObject {
         restOn = defaults.bool(forKey: Keys.rest)
         let rest = defaults.integer(forKey: Keys.restMinutes)
         restMinutes = rest > 0 ? rest : 45
+        reviewOn = defaults.bool(forKey: Keys.review)
+        reviewHour = defaults.object(forKey: Keys.reviewHour) as? Int ?? 8
+        reviewMinute = defaults.object(forKey: Keys.reviewMinute) as? Int ?? 30
     }
 
     var goalMinutes: Int {
@@ -80,11 +101,24 @@ final class ReadingReminderStore: ObservableObject {
 
     var timeText: String { String(format: "%02d:%02d", hour, minute) }
 
+    /// 笔记回顾提醒时间（DatePicker 用）
+    var reviewTime: Date {
+        get { Calendar.current.date(bySettingHour: reviewHour, minute: reviewMinute, second: 0, of: Date()) ?? Date() }
+        set {
+            let parts = Calendar.current.dateComponents([.hour, .minute], from: newValue)
+            let newHour = parts.hour ?? 8
+            let newMinute = parts.minute ?? 30
+            if newHour != reviewHour { reviewHour = newHour }
+            if newMinute != reviewMinute { reviewMinute = newMinute }
+        }
+    }
+
     /// 我的 › 阅读提醒 那一行右边的小字
     var summary: String? {
         var parts: [String] = []
         if dailyOn { parts.append("每天 \(timeText)") }
         if restOn { parts.append("\(restMinutes) 分钟休息") }
+        if reviewOn { parts.append("笔记回顾") }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
@@ -113,7 +147,8 @@ final class ReadingReminderStore: ObservableObject {
                 let store = ReadingReminderStore.shared
                 store.permissionDenied = !granted
                 if !granted {
-                    store.dailyOn = false
+                    if store.dailyOn { store.dailyOn = false }
+                    if store.reviewOn { store.reviewOn = false }
                 } else {
                     store.reschedule()
                 }
@@ -131,6 +166,7 @@ final class ReadingReminderStore: ObservableObject {
 
     /// 重新排之后 14 天的提醒（先全部撤掉再排；关掉时只撤）
     func reschedule() {
+        scheduleReviews()
         let center = UNUserNotificationCenter.current()
         let ids = (0..<Self.daysAhead).map { Self.idPrefix + String($0) }
         center.removePendingNotificationRequests(withIdentifiers: ids)
@@ -156,6 +192,32 @@ final class ReadingReminderStore: ObservableObject {
             }
             if !book.isEmpty { body += "继续读《\(book)》吧。" }
             content.body = body
+            content.sound = .default
+            let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: fire)
+            let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
+            center.add(UNNotificationRequest(identifier: ids[day], content: content, trigger: trigger))
+        }
+    }
+}
+
+extension ReadingReminderStore {
+    /// 笔记回顾提醒：之后 14 天每天一条（和每日提醒一起重排）。内容是固定的一句话，
+    /// 不带书名、不带摘句——锁屏上谁都看得到通知，私密书和划线内容都不会露出来
+    fileprivate func scheduleReviews() {
+        let center = UNUserNotificationCenter.current()
+        let ids = (0..<Self.daysAhead).map { Self.reviewPrefix + String($0) }
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+        guard reviewOn else { return }
+        let calendar = Calendar.current
+        let now = Date()
+        let startOfToday = calendar.startOfDay(for: now)
+        for day in 0..<Self.daysAhead {
+            guard let base = calendar.date(byAdding: .day, value: day, to: startOfToday),
+                  let fire = calendar.date(bySettingHour: reviewHour, minute: reviewMinute, second: 0, of: base),
+                  fire > now.addingTimeInterval(20) else { continue }
+            let content = UNMutableNotificationContent()
+            content.title = "今日回顾"
+            content.body = "笔记页里有一条以前划过的句子，花一分钟再读一遍吧。"
             content.sound = .default
             let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: fire)
             let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
@@ -193,6 +255,16 @@ struct ReadingRemindersView: View {
                         .font(.footnote.weight(.semibold))
                     }
                     .padding(.vertical, 10)
+                }
+            }
+            MinePageSection(title: "笔记回顾",
+                            footer: "每天到这个时间提醒你去「笔记」页看看今日回顾（每天换一条以前划过的句子）。通知里只有一句固定的话，不写书名、不写划线内容。") {
+                Toggle("每天提醒我回顾笔记", isOn: $store.reviewOn).frame(minHeight: 50)
+                if store.reviewOn {
+                    MinePageDivider()
+                    DatePicker("提醒时间", selection: Binding(get: { store.reviewTime }, set: { store.reviewTime = $0 }),
+                               displayedComponents: .hourAndMinute)
+                        .frame(minHeight: 50)
                 }
             }
             MinePageSection(title: "休息提醒",

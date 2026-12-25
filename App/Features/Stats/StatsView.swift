@@ -2,18 +2,21 @@ import SwiftUI
 import SwiftData
 import Charts
 
-/// 阅读统计（参考 主流阅读软件 的今日卡片 + 概览网格 + 热力图，主流阅读软件 的时间范围切换 + 排行）
+/// 阅读统计（参考 主流阅读软件 的今日卡片 + 概览网格 + 热力图，主流阅读软件 的时间范围切换 + 排行）。
+/// v0.64.0（规格 E）：顶部今日 / 本周 / 本月三张玻璃数字卡 + 每日目标达成环；热力图可切近 12 周 / 全年；
+/// 加了阅读速度趋势和可分享的月度 / 年度报告图；图表改用主题强调色（降饱和的深浅），不再是一套固定的多彩配色；
+/// 没有数据时显示引导而不是空图表；数字一律等宽
 struct StatsView: View {
     @ObservedObject private var stats = ReadingStatsStore.shared
     /// 只在点按时读（开书取纸色等），不订阅变化（见 ReaderSettings.shared）
     private var settings: ReaderSettings { .shared }
     @Environment(\.colorScheme) private var colorScheme
 
-    /// 统计页用自己的多彩配色，不跟随主题强调色；今日卡片的渐变每次打开统计页随机一套
-    @State private var paletteIndex = Int.random(in: 0..<StatsPalette.heroes.count)
     @State private var showRecords = false
-    private var heroColors: [Color] { StatsPalette.heroes[paletteIndex % StatsPalette.heroes.count] }
-    /// 成就按全部的书算（锁上私密书架不会让成就消失）；列书名的地方用 visibleBooks
+    @State private var showReport = false
+    /// 热力图范围：12 = 近 12 周，53 = 全年
+    @AppStorage("stats.heatWeeks") private var heatWeeks = 12
+    /// 成就按全部的书算（锁上私密书架不会让成就消失）；列书名的地方用 bookMap
     @Query private var books: [Book]
     @Query private var annotations: [Annotation]
     @ObservedObject private var privacy = PrivateShelf.shared
@@ -33,11 +36,14 @@ struct StatsView: View {
         return calendar
     }
 
-    /// 书名、封面出现的地方（读了哪些书、某天读了什么）：私密书架锁着时不含私密书（v0.63.0）。
+    /// 书名、封面出现的地方（读了哪些书、某天读了什么）：v0.64.0 起私密书一律不列（解锁了也不列，私密书只在书架「私密」页签里）。
     /// 时长总数照算（只是数字，不露书名）
     private var bookMap: [UUID: Book] {
-        Dictionary(privacy.visible(books).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        Dictionary(books.filter { !privacy.masks($0.id) }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
+
+    /// 图表、数字卡的颜色：主题强调色（经典主题是系统强调色），靠透明度分深浅，看起来是降饱和的同一色系
+    private var accent: Color { Color.accentColor }
 
     /// 时间范围的起止日
     private var range: (start: Date, end: Date) {
@@ -58,15 +64,8 @@ struct StatsView: View {
         NavigationStack { ThemePageContainer(scope: .statistics) {
             ScrollView {
                 VStack(spacing: 16) {
-                    header
-                    todayCard
-                    periodPicker
-                    let summary = stats.summary(from: range.start, to: range.end)
-                    overviewGrid(summary)
-                    trendCard
-                    booksCard(summary)
-                    heatmapCard
-                    if summary.hours.contains(where: { $0 > 0 }) { hoursCard(summary) }
+                    topSection
+                    periodSection(stats.summary(from: range.start, to: range.end))
                     achievementsCard
                 }
                 .padding(.horizontal, 16)
@@ -74,87 +73,128 @@ struct StatsView: View {
                 .frame(maxWidth: 720)
                 .frame(maxWidth: .infinity)
             }
-            .toolbar(.hidden, for: .navigationBar)
+            // v0.64.0（B）：标题在导航栏左侧，和书架 / 笔记 / 我的同一套位置和字号；右边是分享阅读报告
+            .rootPageTitle("统计")
+            .rootPageTrailingCircles {
+                Button { showReport = true } label: {
+                    HeaderCircleIcon(symbol: "square.and.arrow.up", glass: HeaderGlass.available)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("分享阅读报告")
+            }
+            .sheet(isPresented: $showReport) {
+                ReadingReportSheet()
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
+            }
             .navigationDestination(isPresented: $showRecords) { ReadRecordsView() }
             .animation(.easeInOut(duration: 0.25), value: period)
         } }
     }
 
+    /// 顶部：累计、（没有记录时的）引导、今日 / 本周 / 本月、每日目标、热力图（拆开写，免得一个 VStack 里视图太多）
+    private var topSection: some View {
+        VStack(spacing: 16) {
+            header
+            if stats.totalSeconds == 0 { emptyGuide }
+            numberCards
+            goalCard
+            heatmapCard
+        }
+    }
+
+    /// 跟着「本周 / 本月 / 今年 / 全部」变的几张卡
+    private func periodSection(_ summary: ReadingStatsStore.Summary) -> some View {
+        VStack(spacing: 16) {
+            periodPicker
+            overviewGrid(summary)
+            trendCard
+            speedCard
+            if summary.hours.contains(where: { $0 > 0 }) { hoursCard(summary) }
+            booksCard(summary)
+        }
+    }
+
     // MARK: 标题
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("阅读统计").font(.themed(.largeTitle).bold())
-            Text("累计 \(ReadingStatsStore.format(stats.totalSeconds)) · 每一页，都算数")
-                .font(.themed(.subheadline)).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.top, 12)
-        .padding(.horizontal, 4)
+        Text("累计 \(ReadingStatsStore.format(stats.totalSeconds)) · 每一页，都算数")
+            .font(.themed(.subheadline))
+            .foregroundStyle(.secondary)
+            .monospacedDigit()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 4)
+            .padding(.horizontal, 4)
     }
 
-    // MARK: 今日
+    /// 还没有任何阅读记录：告诉用户怎么开始，而不是一页空图表
+    private var emptyGuide: some View {
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: "chart.bar.xaxis")
+                .font(.system(size: 26, weight: .regular))
+                .foregroundStyle(accent)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("还没有阅读记录").font(.themed(.headline))
+                Text("打开一本书读上几分钟，这里就会出现你的热力图、连续阅读天数、阅读时段和阅读速度。听书的时长也算。")
+                    .font(.themed(.subheadline))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(18)
+        .glassPanel(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+    }
 
-    private var todayCard: some View {
+    // MARK: 今日 / 本周 / 本月
+
+    private var numberCards: some View {
+        let today = calendar.startOfDay(for: Date())
+        let weekStart = calendar.dateInterval(of: .weekOfYear, for: today)?.start ?? today
+        let monthStart = calendar.dateInterval(of: .month, for: today)?.start ?? today
+        return HStack(spacing: 10) {
+            StatsNumberCard(title: "今日", seconds: stats.todaySeconds, tint: accent)
+            StatsNumberCard(title: "本周", seconds: stats.summary(from: weekStart, to: today).total, tint: accent)
+            StatsNumberCard(title: "本月", seconds: stats.summary(from: monthStart, to: today).total, tint: accent)
+        }
+    }
+
+    // MARK: 每日目标
+
+    private var goalCard: some View {
         let today = stats.todaySeconds
         let goal = max(dailyGoal, 1) * 60
         let ratio = min(Double(today) / Double(goal), 1)
         return HStack(spacing: 18) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("今日阅读").font(.themed(.subheadline).weight(.medium))
-                    Text(Date().formatted(.dateTime.month().day().weekday(.abbreviated)))
-                        .font(.themed(.caption))
-                        .opacity(0.8)
-                }
-                Text(ReadingStatsStore.format(today))
-                    .font(.system(size: 34, weight: .bold, design: .rounded))
+            StatsGoalRing(ratio: ratio, tint: accent)
+                .frame(width: 84, height: 84)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(today >= goal ? "今日目标已完成" : "距离今日目标还差 \(max(0, (goal - today + 59) / 60)) 分钟")
+                    .font(.themed(.subheadline).weight(.semibold))
                     .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                    .contentTransition(.numericText())
-                Text(today >= goal ? "今日目标已完成，真棒" : "距离今日目标还差 \(max(0, (goal - today + 59) / 60)) 分钟")
+                Text("连续阅读 \(stats.streak) 天 · 最长 \(stats.longestStreak) 天")
                     .font(.themed(.caption))
-                    .opacity(0.9)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
                 // 用 App 自己的弹出菜单：iOS 26 的系统 Menu 放在滚动页里，滚动时按钮会和卡片错位
                 PopoverMenu(items: [15, 30, 45, 60, 90, 120].map { minutes in
                     PopoverMenuItem(title: "\(minutes) 分钟", checked: minutes == dailyGoal) { dailyGoal = minutes }
                 }) {
                     Label("每日目标 \(dailyGoal) 分钟", systemImage: "target")
                         .font(.themed(.caption).weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(.white.opacity(0.22), in: Capsule())
+                        .padding(.vertical, 6)
+                        .background(accent.opacity(0.14), in: Capsule())
+                        .expandedHitArea(vertical: 8)
                 }
+                .padding(.top, 2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            ZStack {
-                Circle().stroke(.white.opacity(0.25), lineWidth: 10)
-                Circle()
-                    .trim(from: 0, to: ratio)
-                    .stroke(.white, style: StrokeStyle(lineWidth: 10, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                VStack(spacing: 0) {
-                    Text("\(Int(ratio * 100))").font(.themed(.title2).weight(.bold).monospacedDigit())
-                    Text("%").font(.themed(.caption2))
-                }
-            }
-            .frame(width: 92, height: 92)
-            .animation(.easeOut(duration: 0.6), value: ratio)
         }
-        .foregroundStyle(.white)
-        .padding(20)
-        .background {
-            ZStack(alignment: .bottomTrailing) {
-                LinearGradient(colors: heroColors, startPoint: .topLeading, endPoint: .bottomTrailing)
-                Image(systemName: "books.vertical.fill")
-                    .font(.system(size: 120))
-                    .foregroundStyle(.white.opacity(0.08))
-                    .offset(x: 18, y: 26)
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .shadow(color: (heroColors.first ?? .accentColor).opacity(0.3), radius: 16, y: 8)
+        .padding(18)
+        .glassPanel(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 
     private var periodPicker: some View {
@@ -167,16 +207,16 @@ struct StatsView: View {
         let dayCount = max(1, (calendar.dateComponents([.day], from: range.start, to: range.end).day ?? 0) + 1)
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
-                metric("阅读时长", ReadingStatsStore.format(summary.total), tint: StatsPalette.series[0],
+                metric("阅读时长", ReadingStatsStore.format(summary.total), tint: accent,
                        detail: compareText(summary.total) ?? (summary.listen > 0 ? "含听书 \(ReadingStatsStore.format(summary.listen))" : nil))
                 Divider().frame(height: 44)
-                metric("阅读天数", "\(summary.activeDays) 天", tint: StatsPalette.series[1], detail: "共 \(dayCount) 天")
+                metric("阅读天数", "\(summary.activeDays) 天", tint: accent.opacity(0.75), detail: "共 \(dayCount) 天")
             }
             Divider().padding(.horizontal, 14)
             HStack(spacing: 0) {
-                metric("日均阅读", ReadingStatsStore.format(summary.total / dayCount), tint: StatsPalette.series[2], detail: nil)
+                metric("日均阅读", ReadingStatsStore.format(summary.total / dayCount), tint: accent.opacity(0.55), detail: nil)
                 Divider().frame(height: 44)
-                metric("连续阅读", "\(stats.streak) 天", tint: StatsPalette.series[3], detail: "最长 \(stats.longestStreak) 天")
+                metric("连续阅读", "\(stats.streak) 天", tint: accent.opacity(0.4), detail: "最长 \(stats.longestStreak) 天")
             }
         }
         .glassPanel(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
@@ -185,7 +225,7 @@ struct StatsView: View {
     private func metric(_ title: String, _ value: String, tint: Color, detail: String?) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Capsule().fill(tint.gradient).frame(width: 4, height: 12)
+                Capsule().fill(tint).frame(width: 4, height: 12)
                 Text(title).font(.themed(.caption)).foregroundStyle(.secondary)
             }
             Text(value)
@@ -194,7 +234,7 @@ struct StatsView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
             Text(detail ?? " ")
-                .font(.themed(.caption2))
+                .font(.themed(.caption2).monospacedDigit())
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
@@ -289,16 +329,29 @@ struct StatsView: View {
                         .font(.themed(.caption).weight(.medium))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .background(StatsPalette.read.opacity(0.14), in: Capsule())
+                        .background(accent.opacity(0.14), in: Capsule())
                 }
             }
+            if data.bars.allSatisfy({ $0.minutes <= 0 }) {
+                // 这段时间没有记录：不画一张空图表
+                StatsEmptyHint(text: "这段时间还没有阅读记录，打开一本书开始吧。", icon: "book.closed")
+                    .frame(height: 120)
+            } else {
+                trendChart(data)
+            }
+        }
+        .padding(18)
+        .glassPanel(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+    }
+
+    private func trendChart(_ data: (bars: [Bar], unit: Calendar.Component)) -> some View {
             Chart(data.bars) { bar in
                 BarMark(x: .value("日期", bar.date, unit: data.unit), y: .value("分钟", bar.minutes))
                     .foregroundStyle(by: .value("类型", bar.kind))
                     .cornerRadius(4)
                     .opacity(selectedBar == nil || calendar.isDate(bar.date, equalTo: selectedBar!, toGranularity: data.unit) ? 1 : 0.35)
             }
-            .chartForegroundStyleScale(["阅读": StatsPalette.read, "听书": StatsPalette.listen])
+            .chartForegroundStyleScale(["阅读": accent.opacity(0.85), "听书": accent.opacity(0.35)])
             .chartLegend(position: .top, alignment: .trailing)
             .chartXSelection(value: $selectedBar)
             .chartXAxis {
@@ -311,13 +364,10 @@ struct StatsView: View {
             .chartYAxis {
                 AxisMarks(position: .leading) { value in
                     AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3]))
-                    AxisValueLabel { if let minutes = value.as(Double.self) { Text("\(Int(minutes))") } }
+                    AxisValueLabel { if let minutes = value.as(Double.self) { Text("\(Int(minutes))").monospacedDigit() } }
                 }
             }
             .frame(height: 190)
-        }
-        .padding(18)
-        .glassPanel(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 
     // MARK: 时段
@@ -338,11 +388,11 @@ struct StatsView: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("阅读时段").font(.themed(.headline))
                 Spacer()
-                Text("你最常在\(label)阅读（\(peak):00 左右）").font(.themed(.caption)).foregroundStyle(.secondary)
+                Text("你最常在\(label)阅读（\(peak):00 左右）").font(.themed(.caption).monospacedDigit()).foregroundStyle(.secondary)
             }
             Chart(Array(summary.hours.enumerated()), id: \.offset) { item in
                 BarMark(x: .value("时", item.offset), y: .value("分钟", Double(item.element) / 60))
-                    .foregroundStyle(StatsPalette.hourColor(item.offset).opacity(item.offset == peak ? 1 : 0.55).gradient)
+                    .foregroundStyle(accent.opacity(item.offset == peak ? 0.9 : 0.4))
                     .cornerRadius(3)
             }
             .chartXScale(domain: 0...23)
@@ -360,45 +410,40 @@ struct StatsView: View {
 
     // MARK: 热力图
 
+    /// 热力图（GitHub 式，统计页的视觉锚点）：近 12 周铺满卡片宽度；全年 53 周格子固定大小、横向滑动，打开时停在最近一周
     private var heatmapCard: some View {
-        let weeks = 18
+        let weeks = heatWeeks >= 53 ? 53 : 12
         let today = calendar.startOfDay(for: Date())
         let thisWeek = calendar.dateInterval(of: .weekOfYear, for: today)?.start ?? today
         let start = calendar.date(byAdding: .day, value: -7 * (weeks - 1), to: thisWeek) ?? today
+        let periodDays = heatDays(from: start, to: today)
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 Text("阅读热力图").font(.themed(.headline))
                 Spacer()
-                Text("共读 \(stats.activeDays) 天 · 最长连续 \(stats.longestStreak) 天")
-                    .font(.themed(.caption))
-                    .foregroundStyle(.secondary)
-            }
-            HStack(alignment: .top, spacing: 4) {
-                ForEach(0..<weeks, id: \.self) { week in
-                    let weekStart = calendar.date(byAdding: .day, value: week * 7, to: start) ?? today
-                    VStack(spacing: 3) {
-                        Text(monthLabel(weekStart, previous: week == 0 ? nil : calendar.date(byAdding: .day, value: -7, to: weekStart)))
-                            .font(.system(size: 8))
-                            .foregroundStyle(.secondary)
-                            .frame(height: 12)
-                            .fixedSize()
-                        ForEach(0..<7, id: \.self) { day in
-                            let date = calendar.date(byAdding: .day, value: day, to: weekStart) ?? today
-                            let selected = selectedDay.map { calendar.isDate($0, inSameDayAs: date) } ?? false
-                            RoundedRectangle(cornerRadius: 3)
-                                .fill(date > today ? Color.clear : color(level: level(stats.seconds(on: date))))
-                                .aspectRatio(1, contentMode: .fit)
-                                .overlay {
-                                    if selected { RoundedRectangle(cornerRadius: 3).stroke(Color.primary, lineWidth: 1.5) }
-                                }
-                                .onTapGesture {
-                                    guard date <= today else { return }
-                                    withAnimation(.easeOut(duration: 0.2)) { selectedDay = selected ? nil : date }
-                                }
-                        }
+                PopoverMenu(items: [
+                    PopoverMenuItem(title: "近 12 周", checked: weeks == 12) { heatWeeks = 12 },
+                    PopoverMenuItem(title: "近一年（53 周）", checked: weeks == 53) { heatWeeks = 53 },
+                ]) {
+                    HStack(spacing: 3) {
+                        Text(weeks == 53 ? "近一年" : "近 12 周")
+                        Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
                     }
-                    .frame(maxWidth: .infinity)
+                    .font(.themed(.caption).weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .expandedHitArea(horizontal: 8, vertical: 12)
                 }
+            }
+            Text("这段时间读了 \(periodDays) 天 · 连续 \(stats.streak) 天 · 最长连续 \(stats.longestStreak) 天")
+                .font(.themed(.caption).monospacedDigit())
+                .foregroundStyle(.secondary)
+            if weeks > 12 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    heatGrid(weeks: weeks, start: start, today: today, cell: 12)
+                }
+                .defaultScrollAnchor(.trailing)
+            } else {
+                heatGrid(weeks: weeks, start: start, today: today, cell: nil)
             }
             HStack(spacing: 4) {
                 if let selectedDay { dayDetail(selectedDay) } else {
@@ -414,6 +459,53 @@ struct StatsView: View {
         }
         .padding(18)
         .glassPanel(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+    }
+
+    /// 热力图范围里读过（≥1 分钟）的天数
+    private func heatDays(from start: Date, to end: Date) -> Int {
+        let startKey = ReadingStatsStore.key(start)
+        let endKey = ReadingStatsStore.key(end)
+        return stats.days.filter { $0.key >= startKey && $0.key <= endKey && $0.value.total >= 60 }.count
+    }
+
+    /// cell 为 nil：列宽平分卡片宽度（近 12 周）；有值：每格固定大小（全年，放在横向滚动里）
+    private func heatGrid(weeks: Int, start: Date, today: Date, cell: CGFloat?) -> some View {
+        HStack(alignment: .top, spacing: cell == nil ? 4 : 3) {
+            ForEach(0..<weeks, id: \.self) { week in
+                heatColumn(week: week, start: start, today: today, cell: cell)
+            }
+        }
+    }
+
+    private func heatColumn(week: Int, start: Date, today: Date, cell: CGFloat?) -> some View {
+        let weekStart = calendar.date(byAdding: .day, value: week * 7, to: start) ?? today
+        return VStack(spacing: 3) {
+            Text(monthLabel(weekStart, previous: week == 0 ? nil : calendar.date(byAdding: .day, value: -7, to: weekStart)))
+                .font(.system(size: 8).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(height: 12)
+                .fixedSize()
+            ForEach(0..<7, id: \.self) { day in
+                heatCell(calendar.date(byAdding: .day, value: day, to: weekStart) ?? today, today: today, cell: cell)
+            }
+        }
+        .frame(width: cell)
+        .frame(maxWidth: cell == nil ? CGFloat.infinity : nil)
+    }
+
+    private func heatCell(_ date: Date, today: Date, cell: CGFloat?) -> some View {
+        let selected = selectedDay.map { calendar.isDate($0, inSameDayAs: date) } ?? false
+        return RoundedRectangle(cornerRadius: 3)
+            .fill(date > today ? Color.clear : color(level: level(stats.seconds(on: date))))
+            .aspectRatio(1, contentMode: .fit)
+            .frame(width: cell, height: cell)
+            .overlay {
+                if selected { RoundedRectangle(cornerRadius: 3).stroke(Color.primary, lineWidth: 1.5) }
+            }
+            .onTapGesture {
+                guard date <= today else { return }
+                withAnimation(.easeOut(duration: 0.2)) { selectedDay = selected ? nil : date }
+            }
     }
 
     private func dayDetail(_ date: Date) -> some View {
@@ -446,8 +538,10 @@ struct StatsView: View {
         }
     }
 
+    /// 0 级灰；1～4 级主题强调色由浅到深（降饱和的同一色系）
     private func color(level: Int) -> Color {
-        level == 0 ? Color.secondary.opacity(0.14) : StatsPalette.heat[min(level, 4) - 1]
+        let shades: [Double] = [0.22, 0.42, 0.65, 0.9]
+        return level == 0 ? Color.secondary.opacity(0.14) : accent.opacity(shades[min(level, 4) - 1])
     }
 
     // MARK: 读了哪些书：环形占比 + 排行
@@ -477,13 +571,13 @@ struct StatsView: View {
                 .padding(.vertical, 6)
             } else {
                 if items.count >= 2 {
-                    let slices = top.enumerated().map { (seconds: $0.element.seconds, color: StatsPalette.color($0.offset)) }
+                    let slices = top.enumerated().map { (seconds: $0.element.seconds, color: shade($0.offset)) }
                         + (rest > 0 ? [(seconds: rest, color: Color.gray.opacity(0.4))] : [])
                     HStack(spacing: 16) {
                         Chart(Array(slices.enumerated()), id: \.offset) { item in
                             SectorMark(angle: .value("时长", item.element.seconds), innerRadius: .ratio(0.64), angularInset: 1.5)
                                 .cornerRadius(3)
-                                .foregroundStyle(item.element.color.gradient)
+                                .foregroundStyle(item.element.color)
                         }
                         .frame(width: 92, height: 92)
                         VStack(alignment: .leading, spacing: 4) {
@@ -508,7 +602,7 @@ struct StatsView: View {
                                 .frame(width: 34, height: 48)
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack {
-                                    Circle().fill(StatsPalette.color(index)).frame(width: 7, height: 7)
+                                    Circle().fill(shade(index)).frame(width: 7, height: 7)
                                     Text(item.book.title).font(.themed(.subheadline).weight(.medium)).lineLimit(1)
                                     Spacer(minLength: 6)
                                     Text(ReadingStatsStore.format(item.seconds))
@@ -519,7 +613,7 @@ struct StatsView: View {
                                     ZStack(alignment: .leading) {
                                         Capsule().fill(Color.secondary.opacity(0.12))
                                         Capsule()
-                                            .fill(StatsPalette.color(index).gradient)
+                                            .fill(shade(index))
                                             .frame(width: max(6, proxy.size.width * CGFloat(item.seconds) / CGFloat(max(top[0].seconds, 1))))
                                     }
                                 }
@@ -547,6 +641,61 @@ struct StatsView: View {
         .glassPanel(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 
+    /// 排行第 index 名的颜色：主题强调色由深到浅
+    private func shade(_ index: Int) -> Color {
+        let shades: [Double] = [0.9, 0.7, 0.52, 0.38, 0.26]
+        return accent.opacity(shades[min(max(index, 0), shades.count - 1)])
+    }
+
+    // MARK: 阅读速度
+
+    /// 每周的阅读速度（字 / 分钟，近 8 周）：只算阅读页上往后翻过的页（v0.64.0 开始记录）
+    private var speedCard: some View {
+        let today = calendar.startOfDay(for: Date())
+        let thisWeek = calendar.dateInterval(of: .weekOfYear, for: today)?.start ?? today
+        let points: [StatsSpeedPoint] = (0..<8).reversed().compactMap { back in
+            guard let start = calendar.date(byAdding: .day, value: -7 * back, to: thisWeek),
+                  let end = calendar.date(byAdding: .day, value: 6, to: start),
+                  let value = stats.speed(from: start, to: min(end, today)) else { return nil }
+            return StatsSpeedPoint(week: start, value: value)
+        }
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("阅读速度").font(.themed(.headline))
+                    Text("单位：字 / 分钟，按周").font(.themed(.caption2)).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if let last = points.last {
+                    Text(speedSummary(points, last: last))
+                        .font(.themed(.caption).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if points.count < 2 {
+                StatsEmptyHint(text: points.isEmpty
+                               ? "在阅读页翻页读上一阵，这里会画出每周的阅读速度。从这个版本开始记录，听书和跳转不算。"
+                               : "再读一周就能看到速度的变化。",
+                               icon: "speedometer")
+                    .frame(height: 96)
+            } else {
+                StatsSpeedChart(points: points, tint: accent)
+                    .frame(height: 150)
+            }
+        }
+        .padding(18)
+        .glassPanel(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+    }
+
+    private func speedSummary(_ points: [StatsSpeedPoint], last: StatsSpeedPoint) -> String {
+        let text = "最近 \(Int(last.value.rounded())) 字/分"
+        guard points.count >= 2 else { return text }
+        let previous = points[points.count - 2].value
+        guard previous > 0 else { return text }
+        let change = Int(((last.value - previous) / previous * 100).rounded())
+        return text + (change >= 0 ? " · +\(change)%" : " · \(change)%")
+    }
+
     // MARK: 阅读成就（横向一排，已达成的在前）
 
     private struct Badge: Identifiable {
@@ -567,7 +716,7 @@ struct StatsView: View {
         var index = 0
         func badge(_ id: String, _ title: String, _ icon: String, _ value: Double, _ goal: Double) -> Badge {
             defer { index += 1 }
-            return Badge(id: id, title: title, icon: icon, color: StatsPalette.color(index), done: value >= goal, progress: min(value / goal, 1))
+            return Badge(id: id, title: title, icon: icon, color: accent, done: value >= goal, progress: min(value / goal, 1))
         }
         let list = [
             badge("h1", "初读 1 小时", "hourglass", hours, 1),
@@ -624,33 +773,136 @@ struct StatsView: View {
 }
 
 
+// MARK: - 统计页的小部件（v0.64.0）
+
+/// 今日 / 本周 / 本月的玻璃数字卡：不到 1 小时写分钟，满 1 小时写小时（一位小数），数字等宽不跳
+struct StatsNumberCard: View {
+    let title: String
+    let seconds: Int
+    let tint: Color
+
+    private var parts: (value: String, unit: String) {
+        let minutes = seconds / 60
+        if minutes < 60 { return ("\(minutes)", "分钟") }
+        return (String(format: "%.1f", Double(minutes) / 60), "小时")
+    }
+
+    var body: some View {
+        let shown = parts
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
+                Capsule().fill(tint).frame(width: 3, height: 10)
+                Text(title).font(.themed(.caption)).foregroundStyle(.secondary)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text(shown.value)
+                    .font(.system(size: 26, weight: .bold, design: .rounded).monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .contentTransition(.numericText())
+                Text(shown.unit).font(.themed(.caption2)).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassPanel(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// 每日目标达成环
+struct StatsGoalRing: View {
+    let ratio: Double
+    let tint: Color
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(tint.opacity(0.16), lineWidth: 9)
+            Circle()
+                .trim(from: 0, to: min(max(ratio, 0), 1))
+                .stroke(tint, style: StrokeStyle(lineWidth: 9, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            HStack(alignment: .firstTextBaseline, spacing: 1) {
+                Text("\(Int((min(max(ratio, 0), 1) * 100).rounded()))")
+                    .font(.system(size: 20, weight: .bold, design: .rounded).monospacedDigit())
+                Text("%").font(.themed(.caption2)).foregroundStyle(.secondary)
+            }
+        }
+        .animation(.easeOut(duration: 0.6), value: ratio)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("今日目标完成 \(Int((min(max(ratio, 0), 1) * 100).rounded()))%")
+    }
+}
+
+/// 图表没有数据时的引导（代替空图表）
+struct StatsEmptyHint: View {
+    let text: String
+    let icon: String
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 22))
+                .foregroundStyle(.tertiary)
+            Text(text)
+                .font(.themed(.caption))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct StatsSpeedPoint: Identifiable {
+    var id: Date { week }
+    let week: Date
+    let value: Double
+}
+
+/// 阅读速度折线（按周）
+struct StatsSpeedChart: View {
+    let points: [StatsSpeedPoint]
+    let tint: Color
+
+    var body: some View {
+        Chart(points) { point in
+            LineMark(x: .value("周", point.week, unit: .weekOfYear), y: .value("字/分钟", point.value))
+                .foregroundStyle(tint.opacity(0.85))
+                .interpolationMethod(.monotone)
+            PointMark(x: .value("周", point.week, unit: .weekOfYear), y: .value("字/分钟", point.value))
+                .foregroundStyle(tint)
+                .symbolSize(28)
+        }
+        .chartXAxis {
+            AxisMarks(values: points.map(\.week)) { value in
+                AxisValueLabel {
+                    if let date = value.as(Date.self) {
+                        Text("\(Calendar.current.component(.month, from: date))/\(Calendar.current.component(.day, from: date))")
+                            .monospacedDigit()
+                    }
+                }
+            }
+        }
+        .chartYAxis {
+            AxisMarks(position: .leading) { value in
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3]))
+                AxisValueLabel { if let speed = value.as(Double.self) { Text("\(Int(speed))").monospacedDigit() } }
+            }
+        }
+    }
+}
+
 // MARK: - 配色
 
-/// 统计页固定的多彩配色，不随主题变化
+/// 阅读记录页的多彩配色（v0.64.0 起统计页本身改用主题强调色，见 StatsView.accent）
 enum StatsPalette {
     private static func hex(_ value: UInt32) -> Color {
         Color(red: Double((value >> 16) & 0xFF) / 255, green: Double((value >> 8) & 0xFF) / 255, blue: Double(value & 0xFF) / 255)
     }
-
-    /// 今日卡片的渐变（每次打开统计页随机一套）
-    static let heroes: [[Color]] = [
-        [hex(0x5B6CF9), hex(0x9B5CF6)],   // 蓝紫
-        [hex(0xFF7A59), hex(0xFF4F8B)],   // 珊瑚粉
-        [hex(0x12B5A6), hex(0x2F80ED)],   // 青蓝
-        [hex(0xF7971E), hex(0xF2552C)],   // 橙红
-        [hex(0x11998E), hex(0x38C172)],   // 翠绿
-        [hex(0xEC6EAD), hex(0x7B61FF)],   // 粉紫
-        [hex(0x3A7BD5), hex(0x00D2FF)],   // 海蓝
-        [hex(0xFC5C7D), hex(0x6A82FB)],   // 玫瑰蓝
-        [hex(0xF857A6), hex(0xFF5858)],   // 莓红
-        [hex(0x8E2DE2), hex(0x4A00E0)],   // 深紫
-        [hex(0x00B09B), hex(0x96C93D)],   // 青柠
-        [hex(0xFF9966), hex(0xFF5E62)],   // 蜜桃
-        [hex(0x4568DC), hex(0xB06AB3)],   // 暮色
-        [hex(0x1D976C), hex(0x1FB5C9)],   // 湖绿
-        [hex(0xDA4453), hex(0x89216B)],   // 酒红
-        [hex(0x2B5876), hex(0x4E4376)],   // 夜蓝
-    ]
 
     /// 多本书、多段数据依次取色
     static let series: [Color] = [
@@ -661,24 +913,6 @@ enum StatsPalette {
     ]
 
     static func color(_ index: Int) -> Color { series[((index % series.count) + series.count) % series.count] }
-
-    static let read = hex(0x5B7CFA)
-    static let listen = hex(0xFF9F43)
-
-    /// 热力图 1~4 级
-    static let heat: [Color] = [hex(0xB7EFC5), hex(0x6EDC9A), hex(0x2DB87A), hex(0x157A55)]
-
-    /// 阅读时段按一天里的时间换色：清晨橙、上午黄、午间绿、下午青、晚上蓝、深夜紫
-    static func hourColor(_ hour: Int) -> Color {
-        switch hour {
-        case 5..<9: return hex(0xFF9F43)
-        case 9..<12: return hex(0xFFC43D)
-        case 12..<14: return hex(0x06D6A0)
-        case 14..<18: return hex(0x2EC4B6)
-        case 18..<22: return hex(0x5B7CFA)
-        default: return hex(0x9B5DE5)
-        }
-    }
 }
 
 

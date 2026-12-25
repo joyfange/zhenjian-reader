@@ -90,9 +90,11 @@ struct BookRatingSheet: View {
 struct StarPicker: View {
     @Binding var rating: Int
     var size: CGFloat = 26
+    /// 紧凑：星星挨得近一些（每颗点按区宽 size + 14、高 44），详情页用（v0.64.0）
+    var compact = false
 
     var body: some View {
-        HStack(spacing: size * 0.3) {
+        HStack(spacing: compact ? 0 : size * 0.3) {
             ForEach(1...5, id: \.self) { value in
                 Button {
                     rating = rating == value ? 0 : value
@@ -101,7 +103,7 @@ struct StarPicker: View {
                     Image(systemName: value <= rating ? "star.fill" : "star")
                         .font(.system(size: size, weight: .medium))
                         .foregroundStyle(value <= rating ? Color.orange : Color.secondary.opacity(0.6))
-                        .frame(width: max(size + 8, 44), height: max(size + 8, 44))
+                        .frame(width: compact ? size + 14 : max(size + 8, 44), height: max(size + 8, 44))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -112,21 +114,25 @@ struct StarPicker: View {
     }
 }
 
-/// 详情页的「评分与短评」卡片
+/// 详情页的评分与短评（v0.64.0：不再是一张卡片——小星星左对齐，旁边一个小字的「写短评」链接，有短评时显示在下面）
 struct BookRatingCard: View {
     let book: Book
     @State private var editing = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("评分与短评").font(.themed(.headline))
-                Spacer()
-                Button(book.review.isEmpty ? "写短评" : "编辑") { editing = true }
-                    .font(.themed(.subheadline))
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                Text("评分").font(.themed(.subheadline)).foregroundStyle(.secondary)
+                StarPicker(rating: Binding(get: { book.stars }, set: { book.rating = $0 }), size: 17, compact: true)
+                Spacer(minLength: 8)
+                Button { editing = true } label: {
+                    Text(book.review.isEmpty ? "写短评" : "编辑短评")
+                        .font(.themed(.footnote))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
             }
-            StarPicker(rating: Binding(get: { book.stars }, set: { book.rating = $0 }), size: 22)
-                .frame(maxWidth: .infinity, alignment: .leading)
             if !book.review.isEmpty {
                 Text(book.review)
                     .font(.themed(.subheadline))
@@ -135,8 +141,7 @@ struct BookRatingCard: View {
                     .textSelection(.enabled)
             }
         }
-        .padding(16)
-        .glassPanel(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .frame(maxWidth: .infinity, alignment: .leading)
         .sheet(isPresented: $editing) {
             BookRatingSheet(book: book)
                 .presentationDetents([.medium, .large])

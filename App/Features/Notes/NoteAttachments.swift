@@ -1,4 +1,5 @@
 import UIKit
+import Vision
 
 /// 想法里的图片：存在 Documents/NoteImages/<划线 id>/ 下（不进数据库，旧数据不受影响；整个 Documents 会进备份）
 enum NoteAttachments {
@@ -92,5 +93,31 @@ enum NoteAttachments {
         let thumb = UIGraphicsImageRenderer(size: size).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
         thumbnails.setObject(thumb, forKey: key)
         return thumb
+    }
+}
+
+/// 图片笔记识别文字（v0.64.0）：用系统的 Vision 在手机上识别（不联网），简体、繁体中文和英文。
+/// 笔记图片存的时候已经按方向画正了（见 NoteAttachments.add），所以按 .up 识别
+enum NoteOCR {
+    static func recognize(_ urls: [URL]) async -> String {
+        await Task.detached(priority: .userInitiated) {
+            var parts: [String] = []
+            for url in urls {
+                guard let image = UIImage(contentsOfFile: url.path), let cgImage = image.cgImage else { continue }
+                let request = VNRecognizeTextRequest()
+                request.recognitionLevel = .accurate
+                request.usesLanguageCorrection = true
+                request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+                let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
+                do {
+                    try handler.perform([request])
+                } catch {
+                    continue
+                }
+                let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+                if !lines.isEmpty { parts.append(lines.joined(separator: "\n")) }
+            }
+            return parts.joined(separator: "\n\n")
+        }.value
     }
 }

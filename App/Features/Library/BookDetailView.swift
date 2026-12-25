@@ -2,7 +2,9 @@ import SwiftUI
 import SwiftData
 import PhotosUI
 
-/// 书籍详情：模糊封面做背景，书名作者、格式大小、阅读进度与时长、目录、笔记，常用操作
+/// 书籍详情：模糊封面做背景，书名作者、格式大小、阅读进度与时长、目录、笔记，常用操作。
+/// v0.64.0 改版（规格第 3 条）：封面左对齐（宽 110）、右边书名 / 作者 / 状态 / 进度环横排；进度·时长·章数三格无底色；
+/// 详情信息两列紧凑网格、不再放在卡片里；评分缩小；目录只预览前 3 章；继续阅读在底部常驻的继续阅读条里
 struct BookDetailView: View {
     let book: Book
     /// 只在点按时读（开书取纸色等），不订阅变化（见 ReaderSettings.shared）
@@ -55,10 +57,10 @@ struct BookDetailView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 18) {
+            VStack(alignment: .leading, spacing: 20) {
                 header
-                actionRow
-                infoCard
+                dataStrip
+                infoGrid
                 BookRatingCard(book: book)
                 if !chapters.isEmpty { chapterCard }
                 if !annotations.isEmpty { notesCard }
@@ -73,11 +75,14 @@ struct BookDetailView: View {
                 .foregroundStyle(.red)
                 .glassPanel(in: RoundedRectangle(cornerRadius: 18, style: .continuous), interactive: true)
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 90)
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            .padding(.bottom, 24)
             .frame(maxWidth: 680)
             .frame(maxWidth: .infinity)
         }
+        // 底部常驻的继续阅读条（v0.64.0）：内容自动让出底部，最后的删除按钮不会被挡住
+        .safeAreaInset(edge: .bottom, spacing: 0) { continueBar }
         .background(alignment: .top) { backdrop }
         .themePage(.shelf)
         .modifier(DismissWhenPrivateHides(bookID: book.id))
@@ -230,7 +235,10 @@ struct BookDetailView: View {
                     .blur(radius: 40, opaque: true)
                     .opacity(0.55)
             } else {
-                Color.accentColor.opacity(0.22)
+                // 没有封面图：用生成封面的那组颜色（以前是大面积主题橙）
+                LinearGradient(colors: BookCoverView.palettes[BookCoverView.seed(book.title) % BookCoverView.palettes.count],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                    .opacity(0.3)
             }
         }
         .frame(height: 460)
@@ -246,85 +254,143 @@ struct BookDetailView: View {
         .ignoresSafeArea(edges: .top)
     }
 
+    /// 顶部：封面左对齐（宽 110），右边书名、作者、状态标签，底部对齐封面底边的进度环
     private var header: some View {
-        VStack(spacing: 12) {
+        HStack(alignment: .top, spacing: 16) {
             BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
-                .frame(width: 132, height: 184)
+                .frame(width: 110, height: 153)
                 .bookTransitionSource(book.id, slot: "detail")
-                .shadow(color: .black.opacity(0.25), radius: 14, y: 8)
-                .padding(.top, 8)
-            Text(book.title)
-                .font(.themed(.title2).weight(.bold))
-                .multilineTextAlignment(.center)
-            if !book.author.isEmpty {
-                Text(book.author).font(.themed(.subheadline)).foregroundStyle(.secondary)
+                .shadow(color: .black.opacity(0.2), radius: 10, y: 6)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(book.title)
+                    .font(.themed(.title3).weight(.bold))
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !book.author.isEmpty {
+                    Text(book.author)
+                        .font(.themed(.subheadline))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                statusTag
+                Spacer(minLength: 4)
+                progressRing
             }
+            .frame(maxWidth: .infinity, minHeight: 153, alignment: .topLeading)
         }
-        .frame(maxWidth: .infinity)
+        .padding(.top, 8)
     }
 
-    private var actionRow: some View {
-        HStack(spacing: 12) {
-            Button {
-                AppRouter.shared.open(book, paperColor: settings.paperColor(for: colorScheme), slot: "detail")
-            } label: {
-                Label(book.lastReadAt == nil ? "开始阅读" : "继续阅读", systemImage: "book.fill")
-                    .font(.themed(.headline))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 13)
+    private var statusTag: some View {
+        HStack(spacing: 4) {
+            Image(systemName: book.effectiveStatus.icon).font(.system(size: 11, weight: .semibold))
+            Text(book.manualStatus == nil ? "\(book.effectiveStatus.name) · 自动" : book.effectiveStatus.name)
+                .font(.themed(.caption).weight(.medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(Color.primary.opacity(0.07), in: Capsule())
+        .padding(.top, 2)
+    }
+
+    private var progressRing: some View {
+        let value = min(max(book.progress, 0), 1)
+        return HStack(spacing: 8) {
+            ZStack {
+                Circle().stroke(Color.primary.opacity(0.1), lineWidth: 4)
+                Circle()
+                    .trim(from: 0, to: value)
+                    .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
             }
-            .glassProminentButtonStyle()
+            .frame(width: 30, height: 30)
+            Text("已读 " + ContinueReadingText.percent(value))
+                .font(.themed(.subheadline).weight(.semibold).monospacedDigit())
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// 底部继续阅读条：左边读到哪里、进度（和预计还要多久），右边开始 / 继续阅读
+    private var continueBar: some View {
+        let remaining = ReadingPace.remaining(for: book, charsPerMinute: ReadingPace.charsPerMinute(books: allBooks, stats: stats))
+        return ContinueReadingBar(
+            title: ContinueReadingText.position(of: book),
+            detail: "已读 " + ContinueReadingText.percent(book.progress) + (remaining.map { " · " + $0 } ?? ""),
+            buttonTitle: book.lastReadAt == nil ? "开始阅读" : "继续阅读",
+            action: { AppRouter.shared.open(book, paperColor: settings.paperColor(for: colorScheme), slot: "detail") })
+    }
+
+    /// 进度 / 累计时长 / 章数：无底色横排，细分隔线，数字 20pt 粗体
+    private var dataStrip: some View {
+        HStack(spacing: 0) {
+            stat(value: ContinueReadingText.percent(book.progress), label: "进度")
+            stripDivider
+            stat(value: ReadingStatsStore.format(stats.seconds(for: book.id)), label: "累计时长")
+            stripDivider
+            stat(value: "\(max(book.chapterCount, chapters.count))", label: book.format == "pdf" ? "页" : "章")
         }
     }
 
-    private var infoCard: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                stat(value: String(format: "%.0f%%", min(max(book.progress, 0), 1) * 100), label: "进度")
-                Divider().frame(height: 30)
-                stat(value: ReadingStatsStore.format(stats.seconds(for: book.id)), label: "累计时长")
-                Divider().frame(height: 30)
-                stat(value: "\(max(book.chapterCount, chapters.count))", label: book.format == "pdf" ? "页" : "章")
-            }
-            .padding(.vertical, 14)
-            Divider()
-            VStack(spacing: 10) {
-                infoRow("状态", book.manualStatus == nil ? "\(book.effectiveStatus.name)（自动）" : book.effectiveStatus.name)
-                if let words = BookWordCounter.label(book.wordCount) { infoRow("字数", words) }
-                if let remaining = ReadingPace.remaining(for: book, charsPerMinute: ReadingPace.charsPerMinute(books: allBooks, stats: stats)) {
-                    infoRow("预计", remaining)
-                }
-                let tags = shelfStore.tagList(of: book.id)
-                if !tags.isEmpty { infoRow("标签", tags.map(\.name).joined(separator: "、")) }
-                if let seriesID = shelfStore.seriesID(of: book.id), let series = shelfStore.seriesInfo(seriesID) {
-                    infoRow("系列", series.name)
-                }
-                infoRow("格式", formatName)
-                infoRow("大小", ByteCountFormatter.string(fromByteCount: Int64(max(size, book.fileSize)), countStyle: .file))
-                if !book.currentChapterTitle.isEmpty { infoRow("读到", book.currentChapterTitle) }
-                if let last = book.lastReadAt { infoRow("上次阅读", last.formatted(date: .abbreviated, time: .shortened)) }
-                infoRow("导入时间", book.addedAt.formatted(date: .abbreviated, time: .omitted))
-            }
-            .padding(16)
-        }
-        .glassPanel(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    private var stripDivider: some View {
+        Rectangle().fill(Color.primary.opacity(0.12)).frame(width: 0.5, height: 30)
     }
 
     private func stat(value: String, label: String) -> some View {
-        VStack(spacing: 4) {
-            Text(value).font(.themed(.headline).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.6)
+        VStack(spacing: 3) {
+            Text(value)
+                .font(.system(size: 20, weight: .bold).monospacedDigit())
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
             Text(label).font(.themed(.caption)).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
     }
 
-    private func infoRow(_ title: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(title).foregroundStyle(.secondary)
-            Spacer(minLength: 16)
-            Text(value).multilineTextAlignment(.trailing).lineLimit(2)
+    /// 详情信息：两列紧凑网格，不放在卡片里（以前的整宽信息卡在米色底上像一块黄卡）
+    private var infoGrid: some View {
+        let columns = [GridItem(.flexible(), spacing: 16, alignment: .topLeading),
+                       GridItem(.flexible(), spacing: 16, alignment: .topLeading)]
+        return VStack(alignment: .leading, spacing: 14) {
+            Divider()
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+                ForEach(infoItems, id: \.title) { item in
+                    infoCell(item.title, item.value)
+                }
+            }
         }
-        .font(.themed(.subheadline))
+    }
+
+    private var infoItems: [(title: String, value: String)] {
+        var items: [(title: String, value: String)] = []
+        if let words = BookWordCounter.label(book.wordCount) { items.append(("字数", words)) }
+        items.append(("格式", formatName))
+        items.append(("大小", ByteCountFormatter.string(fromByteCount: Int64(max(size, book.fileSize)), countStyle: .file)))
+        if let remaining = ReadingPace.remaining(for: book, charsPerMinute: ReadingPace.charsPerMinute(books: allBooks, stats: stats)) {
+            items.append(("预计", remaining))
+        }
+        if !book.currentChapterTitle.isEmpty { items.append(("读到", book.currentChapterTitle)) }
+        if let last = book.lastReadAt { items.append(("上次阅读", last.formatted(date: .abbreviated, time: .shortened))) }
+        if let seriesID = shelfStore.seriesID(of: book.id), let series = shelfStore.seriesInfo(seriesID) {
+            items.append(("系列", series.name))
+        }
+        let tags = shelfStore.tagList(of: book.id)
+        if !tags.isEmpty { items.append(("标签", tags.map(\.name).joined(separator: "、"))) }
+        items.append(("导入时间", book.addedAt.formatted(date: .abbreviated, time: .omitted)))
+        return items
+    }
+
+    private func infoCell(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.themed(.caption)).foregroundStyle(.secondary)
+            Text(value)
+                .font(.themed(.subheadline))
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 
     private var chapterCard: some View {
@@ -332,14 +398,15 @@ struct BookDetailView: View {
             HStack {
                 Text("目录").font(.themed(.headline))
                 Spacer()
-                if chapters.count > 8 {
-                    Button(showAllChapters ? "收起" : "全部 \(chapters.count) 章") {
+                if chapters.count > 3 {
+                    Button(showAllChapters ? "收起" : "全部 \(chapters.count) \(book.format == "pdf" ? "页" : "章")") {
                         withAnimation(.easeInOut(duration: 0.2)) { showAllChapters.toggle() }
                     }
                     .font(.themed(.subheadline))
                 }
             }
-            let shown = showAllChapters ? chapters : Array(chapters.prefix(8))
+            // v0.64.0：只预览前 3 章，点「全部」展开
+            let shown = showAllChapters ? chapters : Array(chapters.prefix(3))
             ForEach(Array(shown.enumerated()), id: \.offset) { index, chapter in
                 HStack {
                     Text(chapter.title)

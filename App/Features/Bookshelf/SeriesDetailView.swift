@@ -2,8 +2,9 @@ import SwiftUI
 import SwiftData
 
 /// 系列页（v0.63.0 改版，和书架同一套样子）：
-/// · 紧凑头部：小封面 + 系列名 +「N 本 · 总进度 X%」+ 细进度条，下面整行「继续阅读第 N 卷」
-/// · 各卷用和书架一样的网格（列数、间距、边距、封面比例），当前卷描边并标「当前」
+/// · 紧凑头部：小封面 + 系列名 +「N 本 · 总进度 X%」+ 细进度条
+/// · 继续阅读放在底部常驻的继续阅读条里（v0.64.0，和详情页同一个 ContinueReadingBar）
+/// · 各卷用和书架一样的网格（列数、间距、边距、封面比例），当前卷描边（v0.64.0 去掉了重复的「当前」角标）
 /// · 点一卷翻书打开（和书架同一套翻书动画，封面位置当场换算）；长按一卷只弹菜单（详情 / 设为系列封面 / 移出系列），不开书
 /// · 右上角菜单：调整卷序（网格换成可拖动的列表，点「完成」回到网格）、重命名、系列封面、解散系列
 /// · 系列只剩一本时自动解散（ShelfStore 里的规则不变），页面回到书架
@@ -102,10 +103,8 @@ struct SeriesDetailView: View {
         let currentIndex = item.volumes.firstIndex { $0.id == current.id } ?? 0
         return ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                SeriesHeader(item: item, currentIndex: currentIndex, totalWords: Self.totalWords(item.volumes)) {
-                    open(current)
-                }
-                .padding(.horizontal, 16)
+                SeriesHeader(item: item, totalWords: Self.totalWords(item.volumes))
+                    .padding(.horizontal, 16)
                 LazyVGrid(columns: ShelfGridLayout.columns(appTheme), alignment: .leading, spacing: ShelfGridLayout.spacing) {
                     ForEach(Array(item.volumes.enumerated()), id: \.element.id) { index, book in
                         volumeItem(book, index: index, isCurrent: book.id == current.id, isCover: item.series.coverBookID == book.id)
@@ -114,8 +113,22 @@ struct SeriesDetailView: View {
                 .padding(.horizontal, 16)
             }
             .padding(.top, 4)
-            .padding(.bottom, 32)
+            .padding(.bottom, 24)
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            continueBar(item, current: current, currentIndex: currentIndex)
+        }
+    }
+
+    /// 底部继续阅读条（v0.64.0）：左边「第 N 卷 · 书名」和读到哪里 / 系列总进度，右边继续阅读
+    private func continueBar(_ item: ShelfSeriesItem, current: Book, currentIndex: Int) -> some View {
+        let started = current.lastReadAt != nil
+        let total = ContinueReadingText.percent(item.progress)
+        return ContinueReadingBar(
+            title: "第 \(currentIndex + 1) 卷 · \(current.title)",
+            detail: started ? ContinueReadingText.position(of: current) + " · 系列 " + total : "系列总进度 " + total,
+            buttonTitle: started ? "继续阅读" : "开始阅读",
+            action: { open(current) })
     }
 
     /// v0.63.1（B6）：头部不再写「还需 N 小时」，改成全系列共多少字（各卷字数相加；字数还没算出来时为 nil）
@@ -255,46 +268,19 @@ struct SeriesDetailView: View {
     }
 }
 
-/// 系列页头部：横排小封面 + 系列名 / 本数与总进度 / 进度条 / 预计剩余，下面整行「继续阅读第 N 卷」（总高约 140pt）
+/// 系列页头部：横排小封面 + 系列名 / 本数与总进度 / 进度条 / 共多少字（继续阅读在底部的继续阅读条里，v0.64.0）
 private struct SeriesHeader: View {
     let item: ShelfSeriesItem
-    let currentIndex: Int
     let totalWords: String?
-    let onContinue: () -> Void
     @Environment(\.appTheme) private var appTheme
 
     var body: some View {
-        VStack(spacing: 12) {
-            HStack(alignment: .center, spacing: 14) {
-                BookCoverView(title: item.coverBook.title, author: item.coverBook.author, coverPath: item.coverBook.coverPath)
-                    .frame(width: 64, height: 90)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                info
-            }
-            continueButton
-                .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(alignment: .center, spacing: 14) {
+            BookCoverView(title: item.coverBook.title, author: item.coverBook.author, coverPath: item.coverBook.coverPath)
+                .frame(width: 64, height: 90)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            info
         }
-    }
-
-    /// v0.63.1（B1）：不再是整宽的实心大胶囊——居左、高 48 的玻璃胶囊，主题色字，图标 18
-    private var continueButton: some View {
-        Button(action: onContinue) {
-            HStack(spacing: 8) {
-                Image(systemName: "book.fill").font(.system(size: 18, weight: .semibold))
-                Text(buttonTitle).font(.themed(.subheadline).weight(.semibold)).lineLimit(1)
-            }
-            .foregroundStyle(.tint)
-            .padding(.horizontal, 18)
-            .frame(height: 48)
-            .glassPanel(in: Capsule(), interactive: true)
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var buttonTitle: String {
-        let started = item.current.lastReadAt != nil
-        return (started ? "继续阅读第 " : "开始阅读第 ") + "\(currentIndex + 1) 卷"
     }
 
     private var info: some View {
@@ -307,7 +293,9 @@ private struct SeriesHeader: View {
                 .font(.themed(.subheadline))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+            // v0.64.0：进度条收到标题区的宽度（不再拉满整行）
             SeriesProgressBar(value: progress, tint: ThemeTint.fill(appTheme))
+                .frame(maxWidth: 220)
                 .frame(height: 4)
                 .padding(.top, 2)
             if let totalWords {
@@ -335,7 +323,8 @@ private struct SeriesProgressBar: View {
     }
 }
 
-/// 系列页的一卷：封面（和书架同一比例、同一套翻书来源）+「第 N 卷」+ 进度；当前卷描边并标「当前」
+/// 系列页的一卷：封面（和书架同一比例、同一套翻书来源）+ 书名 +「第 N 卷 · 进度」；当前卷只描边（v0.64.0 去掉「当前」角标）。
+/// 书名最多两行、卷号和进度一行放不下时缩小字号，不再用省略号截断
 private struct SeriesVolumeCell: View {
     let book: Book
     let index: Int
@@ -358,12 +347,15 @@ private struct SeriesVolumeCell: View {
             // v0.63.1（B6）：卷下先写书名，再写卷号和进度
             Text(book.title)
                 .font(.themed(.subheadline).weight(isCurrent ? .semibold : .regular))
-                .lineLimit(1)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 4) {
                 Text("第 \(index + 1) 卷 · " + progressText)
                     .font(.themed(.caption2))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .layoutPriority(1)
                 Spacer(minLength: 0)
                 StarRow(rating: book.stars, size: 7)
             }
@@ -373,7 +365,7 @@ private struct SeriesVolumeCell: View {
         .accessibilityLabel("第 \(index + 1) 卷，\(book.title)，\(progressText)\(isCurrent ? "，当前" : "")")
     }
 
-    /// 描边和「当前」标记放在翻书来源里面：翻书时和封面一起藏起来
+    /// 描边放在翻书来源里面：翻书时和封面一起藏起来
     private var cover: some View {
         let tint = ThemeTint.fill(appTheme)
         return BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
@@ -382,17 +374,6 @@ private struct SeriesVolumeCell: View {
                 if isCurrent {
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
                         .strokeBorder(tint, lineWidth: 1.5)
-                }
-            }
-            .overlay(alignment: .topLeading) {
-                if isCurrent {
-                    Text("当前")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(ThemeTint.onFill(appTheme))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(tint))
-                        .padding(5)
                 }
             }
             .bookTransitionSource(book.id, slot: "series")

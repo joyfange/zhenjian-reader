@@ -144,6 +144,8 @@ struct BackupManifest: Codable {
         /// v0.60.5 起：划线样式、修改时间（旧备份没有这两项，读出来是 nil）
         var styleRaw: String? = nil
         var updatedAt: Date? = nil
+        /// v0.64.0 起：收藏（置顶）时间（旧备份没有，读出来是 nil）
+        var favoritedAt: Date? = nil
     }
 
     var version = 1
@@ -197,7 +199,8 @@ extension BackupManifest.AnnotationRecord {
     init(_ note: Annotation) {
         self.init(id: note.id, bookID: note.bookID, kind: note.kind, chapterIndex: note.chapterIndex, offset: note.offset,
                   length: note.length, text: note.text, note: note.note, colorIndex: note.colorIndex,
-                  chapterTitle: note.chapterTitle, createdAt: note.createdAt, styleRaw: note.styleRaw, updatedAt: note.updatedAt)
+                  chapterTitle: note.chapterTitle, createdAt: note.createdAt, styleRaw: note.styleRaw, updatedAt: note.updatedAt,
+                  favoritedAt: note.favoritedAt)
     }
 
     @MainActor
@@ -222,6 +225,7 @@ extension BackupManifest.AnnotationRecord {
         note.createdAt = createdAt
         note.styleRaw = styleRaw
         note.updatedAt = updatedAt
+        note.favoritedAt = favoritedAt
     }
 }
 

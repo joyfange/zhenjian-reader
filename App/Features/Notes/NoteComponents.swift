@@ -209,6 +209,10 @@ struct NoteItemRow: View {
                     }
                 }
                 HStack(spacing: 6) {
+                    if annotation.favoritedAt != nil {
+                        // 收藏（置顶）的笔记（v0.64.0）
+                        Image(systemName: "star.fill").foregroundStyle(.orange).accessibilityLabel("已收藏")
+                    }
                     if !annotation.isBookmark {
                         if annotation.hasLine {
                             HighlightStyleGlyph(style: annotation.style, color: HighlightColors.color(annotation.colorIndex), size: 16)
@@ -247,6 +251,9 @@ struct NoteEditor: View {
     @State private var pickerItems: [PhotosPickerItem] = []
     @State private var importingFile = false
     @State private var viewing: NoteImageViewing?
+    /// 正在识别图片里的文字（v0.64.0）
+    @State private var recognizing = false
+    @State private var ocrMessage: String?
     @FocusState private var focused: Bool
     @Environment(\.dismiss) private var dismiss
 
@@ -415,6 +422,15 @@ extension NoteEditor {
                 .buttonStyle(.plain)
                 .foregroundStyle(.tint)
                 .disabled(remaining == 0)
+                if !images.isEmpty {
+                    Button { recognizeText() } label: {
+                        Label(recognizing ? "识别中…" : "识别文字", systemImage: "text.viewfinder")
+                            .font(.footnote)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.tint)
+                    .disabled(recognizing)
+                }
                 Spacer()
                 Text(images.isEmpty ? "可附 \(NoteAttachments.limit) 张图" : "\(images.count)/\(NoteAttachments.limit)")
                     .font(.caption2)
@@ -423,6 +439,31 @@ extension NoteEditor {
         }
         .padding(12)
         .glassPanel(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        if let ocrMessage {
+            Text(ocrMessage)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+        }
+    }
+
+    /// 识别这条笔记所有图片里的文字，接在想法后面（可以再改；不点「保存」就不会存）
+    func recognizeText() {
+        guard !recognizing, !images.isEmpty else { return }
+        recognizing = true
+        ocrMessage = nil
+        let urls = images
+        Task { @MainActor in
+            let found = await NoteOCR.recognize(urls)
+            recognizing = false
+            guard !found.isEmpty else {
+                ocrMessage = "图片里没有识别出文字。"
+                return
+            }
+            let spacer = text.isEmpty || text.hasSuffix("\n") ? "" : "\n"
+            text += spacer + found
+            ocrMessage = "已把识别出的文字接在想法后面，可以再改。"
+        }
     }
 }
 
@@ -567,6 +608,58 @@ enum NotesExporter {
             if format == .plain { lines.append("") }
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// Obsidian 预设（v0.64.0）：Markdown 前面加一段 YAML 属性（front matter），放进 Obsidian 库就能按属性、标签检索；
+    /// 正文和普通 Markdown 导出一样（想法里的 #标签 在 Obsidian 里本来就是标签）
+    static func obsidian(_ groups: [(title: String, author: String, items: [Annotation])], title: String) -> String {
+        let books = groups.filter { !$0.items.isEmpty }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.dateFormat = "yyyy-MM-dd"
+        var lines = ["---", "title: " + yaml(title), "source: 枕简"]
+        if books.count == 1, let book = books.first {
+            lines.append("book: " + yaml(book.title))
+            if !book.author.isEmpty { lines.append("author: " + yaml(book.author)) }
+        } else {
+            lines.append("books:")
+            lines += books.map { "  - " + yaml($0.title) }
+        }
+        let highlightCount = books.reduce(0) { total, book in total + book.items.filter { !$0.isBookmark }.count }
+        lines.append("highlights: \(highlightCount)")
+        lines.append("created: " + formatter.string(from: Date()))
+        lines += ["tags:", "  - 枕简", "  - 读书笔记", "---", ""]
+        return lines.joined(separator: "\n") + export(books, format: .markdown)
+    }
+
+    /// YAML 里的一个字符串：总是加双引号，转义反斜杠、双引号和换行
+    private static func yaml(_ text: String) -> String {
+        let escaped = text.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: " ")
+        return "\"" + escaped + "\""
+    }
+
+    /// flomo 预设（v0.64.0）：一条笔记一段，原文、想法、出处，末尾带 #枕简 #书名 标签，段与段之间空一行。
+    /// 通过系统分享面板交给 flomo（不接 flomo 的 API，不联网）
+    static func flomo(_ groups: [(title: String, author: String, items: [Annotation])]) -> String {
+        var blocks: [String] = []
+        for group in groups where !group.items.isEmpty {
+            let tag = "#" + group.title.filter { !$0.isWhitespace && $0 != "#" }
+            for item in group.items.sorted(by: { ($0.chapterIndex, $0.offset) < ($1.chapterIndex, $1.offset) }) {
+                var lines: [String] = []
+                let text = item.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty { lines.append(item.isBookmark ? "🔖 " + text : "「" + text + "」") }
+                if item.hasNote { lines.append(item.note.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                var source = "——《\(group.title)》"
+                if !item.chapterTitle.isEmpty { source += " · " + item.chapterTitle }
+                lines.append(source)
+                lines.append(tag.count > 1 ? "#枕简 " + tag : "#枕简")
+                blocks.append(lines.joined(separator: "\n"))
+            }
+        }
+        return blocks.joined(separator: "\n\n")
     }
 
     /// 写成临时文件（分享到「文件」、其他 App）

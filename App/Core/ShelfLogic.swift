@@ -156,7 +156,21 @@ enum SeriesDetector {
         let volume: Int?
     }
 
+    /// v0.64.0：卷号前面加了两种「章」的写法——章节区间（「第1-100章」「1-50章」「第一百零一章-第二百章」）和单章（「第3章」）。
+    /// 以前没有这两种：「某书第1-100章」被拆成「某书第」+ 卷 1，「某书 第1章」整个书名当系列名，
+    /// 合并后书架系列格的标题就成了「…第1章」这样的章节号（规格第 4 条说的「系列格显示第几章」）。
+    /// 区间按起始章号排序；数字最多 5 位，中文数字到千
+    private static let chapterNumber = "[0-9０-９]{1,5}|[零〇一二两三四五六七八九十百千]+"
     private static let regex: NSRegularExpression? = try? NSRegularExpression(pattern:
+        "^(.+?)[\\s_\\-·:：,，]*[（(\\[【〔]?\\s*(?:"
+        + "第?\\s*(" + chapterNumber + ")\\s*[章回节话]?\\s*[-－~～至到—]+\\s*第?\\s*(?:" + chapterNumber + ")\\s*[章回节话]"
+        + "|第\\s*(" + chapterNumber + ")\\s*[章回节话]"
+        + "|第\\s*([0-9０-９零〇一二两三四五六七八九十百]+)\\s*[卷部册集季篇辑]"
+        + "|(?:vol|Vol|VOL|Volume|volume)\\.?\\s*([0-9]{1,3})|([0-9０-９]{1,3})|([上中下])\\s*[卷部册]?)\\s*[)）\\]】〕]?"
+        + "(?:\\s*[:：·\\-—_ ，,]\\s*.*)?$")
+
+    /// v0.63.x 及以前的写法（只用来认出旧版自动起的系列名，见 legacyDefaultBase）
+    private static let legacyRegex: NSRegularExpression? = try? NSRegularExpression(pattern:
         "^(.+?)[\\s_\\-·:：,，]*[（(\\[【〔]?\\s*(?:第\\s*([0-9０-９零〇一二两三四五六七八九十百]+)\\s*[卷部册集季篇辑]"
         + "|(?:vol|Vol|VOL|Volume|volume)\\.?\\s*([0-9]{1,3})|([0-9０-９]{1,3})|([上中下])\\s*[卷部册]?)\\s*[)）\\]】〕]?"
         + "(?:\\s*[:：·\\-—_ ，,]\\s*.*)?$")
@@ -175,11 +189,25 @@ enum SeriesDetector {
         // 卷号前面只剩一个字（「1984」会被拆成「1」+「984」）或什么都没有：不当作系列
         guard base.count >= 2 else { return Parsed(base: clean, volume: nil) }
         var volume: Int?
-        if let chinese = group(2) { volume = number(chinese) }
-        else if let latin = group(3) { volume = Int(latin) }
-        else if let digits = group(4) { volume = number(digits) }
-        else if let part = group(5) { volume = ["上": 1, "中": 2, "下": 3][part] }
+        if let start = group(2) { volume = number(start) }
+        else if let chapter = group(3) { volume = number(chapter) }
+        else if let chinese = group(4) { volume = number(chinese) }
+        else if let latin = group(5) { volume = Int(latin) }
+        else if let digits = group(6) { volume = number(digits) }
+        else if let part = group(7) { volume = ["上": 1, "中": 2, "下": 3][part] }
         return Parsed(base: base, volume: volume)
+    }
+
+    /// 旧版（v0.64.0 以前）合并时默认起的系列名：用来判断一个系列名是不是当年自动起的（见书架的 fixLegacySeriesNames）
+    static func legacyDefaultBase(_ title: String) -> String {
+        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ns = clean as NSString
+        guard let regex = legacyRegex,
+              let match = regex.firstMatch(in: clean, range: NSRange(location: 0, length: ns.length)) else { return clean }
+        let range = match.range(at: 1)
+        guard range.location != NSNotFound else { return clean }
+        let base = ns.substring(with: range).trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+        return base.count >= 2 ? base : clean
     }
 
     /// 合并成系列时默认的名字：第一本去掉卷号后的书名
@@ -209,6 +237,9 @@ enum SeriesDetector {
                 current = 0
             } else if char == "百" {
                 total += (current == 0 ? 1 : current) * 100
+                current = 0
+            } else if char == "千" {
+                total += (current == 0 ? 1 : current) * 1000
                 current = 0
             } else {
                 return nil

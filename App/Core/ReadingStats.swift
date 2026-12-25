@@ -14,6 +14,8 @@ final class ReadingStatsStore: ObservableObject {
         var listen: [String: Int] = [:]
         /// 按小时（"0"…"23"）累计的秒数；旧数据没有这一项
         var hours: [String: Int]? = nil
+        /// 每本书当天往后翻过的页的字数（v0.64.0 起记录，算阅读速度用；旧数据没有这一项）
+        var chars: [String: Int]? = nil
 
         var readTotal: Int { read.values.reduce(0, +) }
         var listenTotal: Int { listen.values.reduce(0, +) }
@@ -94,6 +96,37 @@ final class ReadingStatsStore: ObservableObject {
         if let mark = listenMark { noteListening(mark.book) }
         listenMark = nil
         save()
+    }
+
+    /// 往后翻了一页：把刚读完那一页的字数记进今天（v0.64.0，阅读速度用）。跳转、往回翻、听书时不记
+    func noteChars(_ book: UUID, count: Int) {
+        guard count > 0, count < 20_000 else { return }
+        let key = Self.key(Date())
+        var day = days[key] ?? Day()
+        var chars = day.chars ?? [:]
+        chars[book.uuidString, default: 0] += count
+        day.chars = chars
+        days[key] = day
+        dirty = true
+    }
+
+    /// 某段日期（含两端）的阅读速度（字 / 分钟）：只算记了字数的书在那几天的阅读时长（不含听书）。
+    /// 读的时间不到 5 分钟时为 nil（数据太少，速度没意义）
+    func speed(from start: Date, to end: Date) -> Double? {
+        let startKey = Self.key(start)
+        let endKey = Self.key(end)
+        var chars = 0
+        var seconds = 0
+        for (key, day) in days where key >= startKey && key <= endKey {
+            for (id, count) in day.chars ?? [:] where count > 0 {
+                guard let read = day.read[id], read > 0 else { continue }
+                chars += count
+                seconds += read
+            }
+        }
+        guard seconds >= 300, chars > 0 else { return nil }
+        let value = Double(chars) / (Double(seconds) / 60)
+        return value.isFinite ? value : nil
     }
 
     /// 阅读页重新出现：听书计时交给阅读计时
@@ -189,9 +222,10 @@ final class ReadingStatsStore: ObservableObject {
     /// 删除书时一并删掉它的时长记录（总时长会随之减少）
     func forget(_ book: UUID) {
         let key = book.uuidString
-        for (date, var day) in days where day.read[key] != nil || day.listen[key] != nil {
+        for (date, var day) in days where day.read[key] != nil || day.listen[key] != nil || day.chars?[key] != nil {
             day.read.removeValue(forKey: key)
             day.listen.removeValue(forKey: key)
+            day.chars?.removeValue(forKey: key)
             days[date] = day
         }
         dirty = true

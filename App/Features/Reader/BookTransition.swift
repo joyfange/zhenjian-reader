@@ -96,7 +96,10 @@ final class BookTransitionCenter: ObservableObject {
                 }
             }
         }
-        for slot in slots {
+        // 后备的旧记录只认点的那个封面（v0.64.0）：详情页、系列页有了常驻底部的继续阅读条，封面滚出屏幕时也能开书，
+        // 这时不能拿书架格子以前记下的位置（那一页正被详情页盖着）来翻，找不到就从屏幕中间翻开。合书（slot 为 nil）照旧找全部
+        let fallbackSlots = slot.map { [$0] } ?? slots
+        for slot in fallbackSlots {
             if let rect = coverFrames[Self.key(id, slot)], isMostlyVisible(rect, in: window.bounds) { return (rect, nil) }
         }
         return nil

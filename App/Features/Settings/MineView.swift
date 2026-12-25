@@ -23,10 +23,6 @@ struct MineView: View {
             ScrollView(showsIndicators: false) {
                 // 参照 主流阅读软件「我的」：顶部概览卡 + 按用途分组，每项一条独立玻璃长条，名称直白
                 VStack(alignment: .leading, spacing: 24) {
-                    Text("我的")
-                        .font(.themed(.largeTitle).bold())
-                        .padding(.top, 12)
-                        .padding(.bottom, -10)
                     section("阅读") {
                         linkRow("阅读设置", icon: "book", value: nil) {
                             ReadingSettingsHub(settings: settings)
@@ -70,11 +66,13 @@ struct MineView: View {
                     }
                 }
                 .padding(.horizontal, 20)
+                .padding(.top, 8)
                 .padding(.bottom, 100)
                 .frame(maxWidth: 720)
                 .frame(maxWidth: .infinity)
             }
-            .toolbar(.hidden, for: .navigationBar)
+            // v0.64.0（B）：标题在导航栏左侧，和书架 / 笔记 / 统计同一套位置和字号（以前是内容里的大标题）
+            .rootPageTitle("我的")
             .task {
                 storage = await Task.detached { BookStorage.totalSize() }.value
             }

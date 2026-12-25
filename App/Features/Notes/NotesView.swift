@@ -15,7 +15,7 @@ struct NotesView: View {
     private var books: [Book] { privacy.visible(allBooks) }
 
     private enum Kind: String, CaseIterable, Identifiable {
-        case all = "全部", highlights = "划线", thoughts = "想法", bookmarks = "书签"
+        case all = "全部", highlights = "划线", thoughts = "想法", bookmarks = "书签", favorites = "收藏"
         var id: String { rawValue }
     }
 
@@ -30,6 +30,8 @@ struct NotesView: View {
     /// 左滑 / 长按菜单里点了删除的那一条（先确认，v0.61.1）
     @State private var pendingDeleteNote: Annotation?
     @State private var exportFile: ExportedFile?
+    /// 分享给 flomo 之类只收文字的 App（v0.64.0）
+    @State private var sharedText: SharedNotesText?
     @State private var editing: Annotation?
     @State private var excerpt: ExcerptCardRequest?
     @State private var toast: String?
@@ -56,6 +58,7 @@ struct NotesView: View {
             case .highlights: if annotation.isBookmark { return false }
             case .thoughts: if !annotation.hasNote { return false }
             case .bookmarks: if !annotation.isBookmark { return false }
+            case .favorites: if annotation.favoritedAt == nil { return false }
             }
             guard filter.matches(annotation) else { return false }
             guard !keyword.isEmpty else { return true }
@@ -66,7 +69,7 @@ struct NotesView: View {
         }
     }
 
-    /// 按书分组；书的顺序按最近一条笔记的时间，书内按选的排序
+    /// 按书分组；书的顺序按最近一条笔记的时间，书内按选的排序（v0.64.0：收藏的排在这本书最前面，收藏之间按收藏时间从新到旧）
     private var groups: [(book: Book, items: [Annotation])] {
         var order: [UUID] = []
         var grouped: [UUID: [Annotation]] = [:]
@@ -75,7 +78,14 @@ struct NotesView: View {
             grouped[annotation.bookID, default: []].append(annotation)
         }
         let sort = NoteSort(rawValue: sortRaw) ?? .position
-        return order.compactMap { id in bookMap[id].map { ($0, sort.sorted(grouped[id] ?? [])) } }
+        return order.compactMap { id in bookMap[id].map { ($0, Self.favoritesFirst(sort.sorted(grouped[id] ?? []))) } }
+    }
+
+    private static func favoritesFirst(_ items: [Annotation]) -> [Annotation] {
+        let favorites = items.filter { $0.favoritedAt != nil }
+        guard !favorites.isEmpty else { return items }
+        let pinned = favorites.sorted { ($0.favoritedAt ?? .distantPast) > ($1.favoritedAt ?? .distantPast) }
+        return pinned + items.filter { $0.favoritedAt == nil }
     }
 
     /// 回顾：每天固定一条（点「换一条」往后挪）
@@ -101,27 +111,14 @@ struct NotesView: View {
                     list
                 }
             }
-            .navigationTitle("笔记")
+            // v0.64.0（B）：标题在导航栏左侧，和书架 / 统计 / 我的同一套位置和字号
+            .rootPageTitle("笔记")
             .sheet(isPresented: $showStyleSettings) {
                 NoteStyleSettingsView(layout: settings.layoutStyle(systemDark: colorScheme == .dark))
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
             }
-            .toolbar {
-                if !annotations.isEmpty {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        SelectModeButton(isSelecting: $isSelecting) { selection.removeAll() }
-                    }
-                    if !isSelecting {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            PopoverMenu(items: exportItems) {
-                                Image(systemName: "square.and.arrow.up").foregroundStyle(.tint)
-                            }
-                            .accessibilityLabel("导出笔记")
-                        }
-                    }
-                }
-            }
+            .toolbar { notesToolbar }
             .safeAreaInset(edge: .bottom) {
                 if isSelecting {
                     BatchSelectionBar(selection: $selection, all: shown.map(\.id), unit: "条", hint: "点笔记或书签选择", actions: [
@@ -149,7 +146,10 @@ struct NotesView: View {
             .confirmationDialog("删除选中的 \(selection.intersection(Set(shown.map(\.id))).count) 条？", isPresented: $confirmDelete,
                                 titleVisibility: .visible) {
                 Button("删除", role: .destructive) {
-                    for annotation in annotations where selection.contains(annotation.id) {
+                    // v0.64.0：只删现在看得见的选中项（和标题里的数一致）。以前选了之后换分类、搜索，
+                    // 或者私密书重新藏起来，看不见的已选笔记也会被一起删掉
+                    let ids = selection.intersection(Set(shown.map(\.id)))
+                    for annotation in annotations where ids.contains(annotation.id) {
                         NoteAttachments.removeAll(for: annotation.id)
                         context.delete(annotation)
                     }
@@ -163,6 +163,9 @@ struct NotesView: View {
             }
             .sheet(item: $exportFile) { file in
                 ActivitySheet(items: [file.url]).presentationDetents([.medium, .large])
+            }
+            .sheet(item: $sharedText) { shared in
+                ActivitySheet(items: [shared.text]).presentationDetents([.medium, .large])
             }
             .confirmationDialog((pendingDeleteNote?.isBookmark == true ? "删除这个书签？" : "删除这条笔记？") as String,
                                 isPresented: Binding(get: { pendingDeleteNote != nil }, set: { if !$0 { pendingDeleteNote = nil } }),
@@ -191,6 +194,48 @@ struct NotesView: View {
             }
             .sheet(item: $excerpt) { item in ExcerptCardSheet(request: item) }
         } }
+    }
+
+    /// 右上角（v0.64.0，B）：平时是「选择」「…」两颗 40pt 玻璃圆（和书架同一套 PageHeader 尺寸）；多选时是「完成」
+    @ToolbarContentBuilder
+    private var notesToolbar: some ToolbarContent {
+        if !annotations.isEmpty {
+            if isSelecting {
+                ToolbarItem(placement: .topBarTrailing) {
+                    SelectModeButton(isSelecting: $isSelecting) { selection.removeAll() }
+                }
+            } else {
+                #if compiler(>=6.2)
+                if #available(iOS 26.0, *) {
+                    ToolbarItem(placement: .topBarTrailing) { headerButtons(glass: true) }
+                        .sharedBackgroundVisibility(.hidden)
+                } else {
+                    ToolbarItem(placement: .topBarTrailing) { headerButtons(glass: false) }
+                }
+                #else
+                ToolbarItem(placement: .topBarTrailing) { headerButtons(glass: false) }
+                #endif
+            }
+        }
+    }
+
+    private func headerButtons(glass: Bool) -> some View {
+        HStack(spacing: glass ? PageHeader.hitSpacing : 18) {
+            Button {
+                withAnimation(.snappy) {
+                    isSelecting = true
+                    selection.removeAll()
+                }
+            } label: {
+                HeaderCircleIcon(symbol: "checkmark.circle", glass: glass)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("选择")
+            PopoverMenu(items: exportItems) {
+                HeaderCircleIcon(symbol: "ellipsis", glass: glass)
+            }
+            .accessibilityLabel("导出与更多")
+        }
     }
 
     private var list: some View {
@@ -346,6 +391,13 @@ struct NotesView: View {
             }
             .buttonStyle(.plain)
         }
+        .swipeActions(edge: .leading) {
+            Button { toggleFavorite(annotation) } label: {
+                Label(annotation.favoritedAt == nil ? "收藏" : "取消收藏",
+                      systemImage: annotation.favoritedAt == nil ? "star" : "star.slash")
+            }
+            .tint(.orange)
+        }
         .swipeActions {
             Button(role: .destructive) {
                 pendingDeleteNote = annotation
@@ -362,6 +414,10 @@ struct NotesView: View {
     @ViewBuilder
     private func menu(_ annotation: Annotation, book: Book) -> some View {
         Button { open(annotation, book: book) } label: { Label("回到原文", systemImage: "book") }
+        Button { toggleFavorite(annotation) } label: {
+            Label(annotation.favoritedAt == nil ? "收藏（置顶）" : "取消收藏",
+                  systemImage: annotation.favoritedAt == nil ? "star" : "star.slash")
+        }
         Button { editing = annotation } label: {
             Label(annotation.isBookmark ? "书签备注" : (annotation.hasNote ? "编辑想法、颜色和样式" : "写想法、改颜色和样式"),
                   systemImage: "square.and.pencil")
@@ -386,6 +442,15 @@ struct NotesView: View {
         } label: { Label("删除", systemImage: "trash") }
     }
 
+    /// 收藏 / 取消收藏（v0.64.0）：收藏的笔记在这本书里置顶，「收藏」分类里能一次看到全部
+    private func toggleFavorite(_ annotation: Annotation) {
+        withAnimation(.easeOut(duration: 0.2)) {
+            annotation.favoritedAt = annotation.favoritedAt == nil ? Date() : nil
+        }
+        try? context.save()
+        show(annotation.favoritedAt == nil ? "已取消收藏" : "已收藏，排在这本书最前面")
+    }
+
     private func open(_ annotation: Annotation, book: Book) {
         AppRouter.shared.open(book, paperColor: settings.paperColor(for: colorScheme),
                               jump: .annotation(annotation.id), fromCover: false)
@@ -406,6 +471,13 @@ struct NotesView: View {
             PopoverMenuItem(title: "导出\(bookFilter == nil ? "" : "这本书的")笔记（\(format.rawValue)）", subtitle: "按现在的筛选，存成文件或发给其他 App",
                             icon: "square.and.arrow.up", afterDismiss: true) { export(format) }
         }
+        // v0.64.0：导出目标预设（不联网，都走文件或系统分享面板）
+        items.append(PopoverMenuItem(title: "导出到 Obsidian", subtitle: "带属性（front matter）的 Markdown 文件，存进库里就能用",
+                                     icon: "doc.text", afterDismiss: true) { exportObsidian() })
+        items.append(PopoverMenuItem(title: "分享到 flomo", subtitle: "每条一段、带 #枕简 标签，在分享面板里选 flomo",
+                                     icon: "square.and.arrow.up.on.square", afterDismiss: true) {
+            sharedText = SharedNotesText(text: NotesExporter.flomo(exportGroups()))
+        })
         items.append(PopoverMenuItem(title: "复制为 Markdown", icon: "doc.on.doc") {
             UIPasteboard.general.string = NotesExporter.export(exportGroups(), format: .markdown)
             show("已复制")
@@ -432,10 +504,23 @@ struct NotesView: View {
         if let url = NotesExporter.file(text, name: name, format: format) { exportFile = ExportedFile(url: url) }
     }
 
+    private func exportObsidian() {
+        let single = bookFilter.flatMap { bookMap[$0] }
+        let text = NotesExporter.obsidian(exportGroups(), title: single.map { "《\($0.title)》笔记" } ?? "枕简笔记")
+        let name = single.map { "\($0.title) 笔记" } ?? "枕简笔记"
+        if let url = NotesExporter.file(text, name: name, format: .markdown) { exportFile = ExportedFile(url: url) }
+    }
+
     private func citations(only ids: Set<UUID>) -> String {
         groups.flatMap { group in
             group.items.filter { ids.contains($0.id) }.map { $0.citation(bookTitle: group.book.title, author: group.book.author) }
         }
         .joined(separator: "\n\n")
     }
+}
+
+/// 交给系统分享面板的一段文字（v0.64.0，分享到 flomo）
+struct SharedNotesText: Identifiable {
+    let id = UUID()
+    let text: String
 }

@@ -89,7 +89,7 @@ struct BookGridCell: View {
     }
 }
 
-/// 网格里的一个系列：叠起来的封面 + 本数角标，下面系列名、本数、总进度
+/// 网格里的一个系列：叠起来的封面，下面系列名，再下面一行「系列 · N 本 · 已读 X%」（v0.64.0 两行合成一行）
 struct SeriesGridCell: View {
     let item: ShelfSeriesItem
 
@@ -103,14 +103,11 @@ struct SeriesGridCell: View {
                 .font(.themed(.subheadline))
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Text("系列 · \(item.volumes.count) 本")
+            Text("系列 · \(item.volumes.count) 本 · " + SeriesProgressLabel.text(item))
                 .font(.themed(.caption2))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-            Text(SeriesProgressLabel.text(item))
-                .font(.themed(.caption2))
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
+                .minimumScaleFactor(0.85)
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
@@ -125,23 +122,27 @@ enum SeriesProgressLabel {
 }
 
 /// 叠层封面：后面一层错开的书影，前面是封面（登记成这一卷的翻书来源）。
-/// v0.63.1（B3、B6）：后面两层灰色书影改成一层——同一张封面淡一些、往右上错开，边是封面自己的颜色，不再是脏灰描边；
-/// 右下角「N 本」角标去掉（下面已经写着「系列 · N 本」）。count 留着给读屏
+/// v0.63.1（B3、B6）：后面两层灰色书影改成一层，右下角「N 本」角标去掉（下面已经写着「系列 · N 本」）。count 留着给读屏。
+/// v0.64.0（第 4 条）：后层只在右上露出 6pt；不再半透明（半透明时底色和两层阴影透出来，边看着脏），
+/// 改成同一张封面压暗一点，颜色和封面同一色系
 struct StackedCover: View {
     let book: Book
     let count: Int
 
+    static let peek: CGFloat = 6
+
     var body: some View {
         GeometryReader { proxy in
-            let step = max(min(proxy.size.width * 0.06, 8), 3)
+            let step = Self.peek
             ZStack(alignment: .bottomLeading) {
                 BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
-                    .opacity(0.45)
-                    .padding(EdgeInsets(top: 0, leading: step * 2, bottom: step * 2, trailing: 0))
+                    .saturation(0.85)
+                    .brightness(-0.1)
+                    .padding(EdgeInsets(top: 0, leading: step, bottom: step, trailing: 0))
                     .accessibilityHidden(true)
                 BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
                     .bookTransitionSource(book.id)
-                    .padding(EdgeInsets(top: step * 2, leading: 0, bottom: 0, trailing: step * 2))
+                    .padding(EdgeInsets(top: step, leading: 0, bottom: 0, trailing: step))
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
         }

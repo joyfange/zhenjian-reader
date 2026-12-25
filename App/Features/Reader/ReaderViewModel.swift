@@ -698,6 +698,8 @@ final class ReaderViewModel: ObservableObject {
 
     /// 翻页完成后记录进度
     func didShow(_ p: PagePosition) {
+        // v0.64.0 阅读速度：在阅读页上自己往后翻了一页（不是跳转、不是听书在翻）就记下刚读完那一页的字数
+        if p != position, speech.isReaderVisible, !speech.isActive { noteCharsRead(from: position, to: p) }
         if p != position { pagesTurned += 1 }
         if p != position, notePeek != nil { notePeek = nil }
         if jumpOrigin != nil, pagesTurned - jumpTurnMark > 6 { jumpOrigin = nil }
@@ -711,6 +713,17 @@ final class ReaderViewModel: ObservableObject {
         book.currentChapterTitle = chapters[p.chapter].title
         if speech.isReaderVisible { ReadingStatsStore.shared.noteReading(book.id) }
         if !isSpeechJumping { noteSpeechFollow(at: p) }
+    }
+
+    /// 从 old 翻到紧挨着的下一页 new（同一章下一页，或上一章最后一页翻到下一章第一页）时，把 old 那一页的字数记进今天
+    private func noteCharsRead(from old: PagePosition, to new: PagePosition) {
+        guard isConfigured, chapters.indices.contains(old.chapter), chapters.indices.contains(new.chapter) else { return }
+        let pages = layout(for: old.chapter).pages
+        guard pages.indices.contains(old.page) else { return }
+        let next = (new.chapter == old.chapter && new.page == old.page + 1)
+            || (new.chapter == old.chapter + 1 && new.page == 0 && old.page == pages.count - 1)
+        guard next else { return }
+        ReadingStatsStore.shared.noteChars(book.id, count: pages[old.page].length)
     }
 
     func jump(toChapter index: Int, remember: Bool = false) {

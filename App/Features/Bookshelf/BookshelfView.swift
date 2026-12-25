@@ -129,6 +129,8 @@ struct BookshelfView: View {
     @ObservedObject private var privacy = PrivateShelf.shared
     /// 第一次把书设为私密时提示一次怎么找回来
     @AppStorage("shelf.privateHintShown") private var privateHintShown = false
+    /// v0.64.0：旧版自动起的带章节号的系列名已经改过一次
+    @AppStorage("shelf.seriesNameFix064") private var seriesNameFixed = false
     @State private var detailBook: Book?
     @State private var seriesPage: UUID?
     @State private var searchText = ""
@@ -404,7 +406,10 @@ struct BookshelfView: View {
         .onChange(of: privacy.hiding) { _, hiding in
             if hiding { privateDidHide() }
         }
-        .onAppear(perform: migrateLegacyFilter)
+        .onAppear {
+            migrateLegacyFilter()
+            fixLegacySeriesNames()
+        }
         // 存量书的字数后台补算（v0.62.0）
         .task(id: books.count) { WordCountBackfill.run(context: context) }
     }
@@ -585,6 +590,24 @@ struct BookshelfView: View {
         if !groupRaw.isEmpty, selectedGroup == nil { groupRaw = "" }
     }
 
+    /// v0.64.0（第 4 条「系列格显示第几章」）：旧版把「某书第1-100章」合并成系列时默认名是「某书第」、
+    /// 「某书 第1章」整个书名就是系列名。和旧版默认名一模一样的系列名改成新规则去掉章节号后的名字；
+    /// 用户自己起过的名字（和默认名不一样）不动。只跑一次（书还没读出来时不算）
+    private func fixLegacySeriesNames() {
+        guard !seriesNameFixed, !books.isEmpty else { return }
+        seriesNameFixed = true
+        for series in shelfStore.series {
+            for title in shelfStore.volumes(of: series.id, in: books).map(\.title)
+            where SeriesDetector.legacyDefaultBase(title) == series.name {
+                let parsed = SeriesDetector.parse(title)
+                if parsed.volume != nil, !parsed.base.isEmpty, parsed.base != series.name {
+                    shelfStore.renameSeries(series.id, to: parsed.base)
+                }
+                break
+            }
+        }
+    }
+
     // MARK: 顶部
 
     @ToolbarContentBuilder
@@ -614,16 +637,19 @@ struct BookshelfView: View {
     }
 
     /// 「…」在前、「+」在后，各自一颗玻璃。
-    /// v0.63.1（B5）：iOS 26 上不用导航栏自带的 44pt 玻璃底，改画直径 40 的玻璃圆、图标 18，点按区仍是 44×44
+    /// v0.63.1（B5）：iOS 26 上不用导航栏自带的 44pt 玻璃底，改画直径 40 的玻璃圆、图标 18，点按区仍是 44×44（HeaderCircleIcon）
     @ToolbarContentBuilder
     private var trailingButtons: some ToolbarContent {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            ToolbarItem(placement: .topBarTrailing) { moreMenu(glass: true) }
-                .sharedBackgroundVisibility(.hidden)
-            ToolbarSpacer(.fixed, placement: .topBarTrailing)
-            ToolbarItem(placement: .topBarTrailing) { addMenu(glass: true) }
-                .sharedBackgroundVisibility(.hidden)
+            // v0.64.0（B）：两颗圆放在同一个导航栏按钮里横排，圆和圆之间正好 12pt（四页共用 PageHeader 的尺寸）
+            ToolbarItem(placement: .topBarTrailing) {
+                HStack(spacing: PageHeader.hitSpacing) {
+                    moreMenu(glass: true)
+                    addMenu(glass: true)
+                }
+            }
+            .sharedBackgroundVisibility(.hidden)
         } else {
             ToolbarItem(placement: .topBarTrailing) { moreMenu(glass: false) }
             ToolbarItem(placement: .topBarTrailing) { addMenu(glass: false) }
@@ -643,7 +669,7 @@ struct BookshelfView: View {
                 showWiFiTransfer = true
             } label: { Label("电脑传书", systemImage: "desktopcomputer") }
         } label: {
-            ShelfToolbarIcon(symbol: "plus", glass: glass)
+            HeaderCircleIcon(symbol: "plus", glass: glass)
         }
         .accessibilityLabel("添加书籍")
     }
@@ -666,8 +692,10 @@ struct BookshelfView: View {
     /// 长按「书架」：验证后显示私密书（已解锁时长按 = 重新隐藏）。解锁期间标题旁有一把打开的锁
     private var shelfTitle: some View {
         HStack(spacing: 6) {
+            // v0.64.0（B）：四页同一个标题字号（PageHeader，28pt 粗体）
             Text("书架")
-                .font(.themed(.title2).weight(.bold))
+                .font(PageHeader.titleFont)
+                .dynamicTypeSize(...DynamicTypeSize.xLarge)
             if privacy.enabled && privacy.unlocked {
                 Image(systemName: "lock.open.fill")
                     .font(.system(size: 13, weight: .semibold))
@@ -731,7 +759,7 @@ struct BookshelfView: View {
                 }
             }
         } label: {
-            ShelfToolbarIcon(symbol: "ellipsis", glass: glass)
+            HeaderCircleIcon(symbol: "ellipsis", glass: glass)
         }
         .accessibilityLabel("更多")
     }
@@ -748,11 +776,8 @@ struct BookshelfView: View {
                     tabsRow
                 }
                 if entries.isEmpty {
-                    Text(emptyText)
-                        .font(.themed(.subheadline))
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 40)
+                    // 提示在下面的 overlay 里居中显示
+                    EmptyView()
                 } else if gridMode {
                     gridView(entries)
                         .padding(.horizontal, 16)
@@ -760,23 +785,20 @@ struct BookshelfView: View {
                     listView(entries)
                         .padding(.horizontal, 16)
                 }
-                if showsFewBooksCard {
-                    ShelfFewBooksCard { startRandomPick() }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 28)
-                }
             }
             .padding(.top, 4)
             .padding(.bottom, 24)
         }
+        // v0.64.0（A3）：空分类的提示放在内容区正中（以前紧贴页签下面、下半屏全空）
+        .overlay {
+            if entries.isEmpty { ShelfEmptyState(text: emptyText, icon: emptyIcon) }
+        }
     }
 
-    /// v0.63.1（B2）：书架上看得见的书不超过 6 本时，下半屏放今日阅读时长 + 随便翻一本；书多了自动不显示。
-    /// 搜索时、批量选择时不显示
-    private var showsFewBooksCard: Bool {
-        guard activeSearch.isEmpty, !selecting else { return false }
-        let count = privacy.visible(books).count
-        return count > 0 && count <= 6
+    private var emptyIcon: String {
+        if !activeSearch.isEmpty { return "magnifyingglass" }
+        if showsShelfGroups && filter == .secret { return "lock" }
+        return "books.vertical"
     }
 
     private var emptyText: String {
@@ -849,8 +871,9 @@ struct BookshelfView: View {
                 }
             }
             .contentMargins(.horizontal, 16, for: .scrollContent)
+            // v0.64.0（A1）：筛选圆和导航栏的「…」「+」同直径（40）、同一条右边线
             filterButton(tint: tint)
-                .padding(.trailing, 10)
+                .padding(.trailing, PageHeader.inlineTrailing)
         }
     }
 
@@ -860,9 +883,9 @@ struct BookshelfView: View {
             showFilterPanel = true
         } label: {
             Image(systemName: "line.3.horizontal.decrease")
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: PageHeader.iconSize - 1, weight: .semibold))
                 .foregroundStyle(count > 0 ? ThemeTint.onFill(appTheme) : Color.primary)
-                .frame(width: 34, height: 34)
+                .frame(width: PageHeader.buttonSize, height: PageHeader.buttonSize)
                 .background {
                     Circle().fill(tint).opacity(count > 0 ? 1 : 0)
                 }
@@ -879,7 +902,7 @@ struct BookshelfView: View {
                             .offset(x: 5, y: -4)
                     }
                 }
-                .frame(width: 44, height: 44)
+                .frame(width: PageHeader.hitSize, height: PageHeader.hitSize)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1652,57 +1675,25 @@ struct ShelfTagTargets: Identifiable {
     let ids: [UUID]
 }
 
-/// 书架右上角按钮的图标（v0.63.1，B5）：glass = 自己画直径 40 的玻璃圆（iOS 26 去掉了导航栏自带的玻璃底），
-/// 图标 18，外面留出 44×44 的点按区；false = 和以前一样只给图标，底由导航栏画
-private struct ShelfToolbarIcon: View {
-    let symbol: String
-    let glass: Bool
+/// 书架空分类 / 搜不到时的提示（v0.64.0，A3）：图标 + 一行字，放在内容区正中
+private struct ShelfEmptyState: View {
+    let text: String
+    let icon: String
 
     var body: some View {
-        if glass {
-            Image(systemName: symbol)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(Color.primary)
-                .frame(width: 40, height: 40)
-                .glassPanel(in: Circle(), interactive: true)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        } else {
-            Image(systemName: symbol)
+        VStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 30, weight: .regular))
+                .foregroundStyle(.tertiary)
+            Text(text)
+                .font(.themed(.subheadline))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
         }
-    }
-}
-
-/// 书少时书架下半屏的小卡（v0.63.1，B2）：今日阅读时长 + 随便翻一本，和书架卡片同一种玻璃
-private struct ShelfFewBooksCard: View {
-    let onRandom: () -> Void
-    @ObservedObject private var stats = ReadingStatsStore.shared
-
-    var body: some View {
-        let minutes = stats.todaySeconds / 60
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Label("今日阅读", systemImage: "clock")
-                    .font(.themed(.caption))
-                    .foregroundStyle(.secondary)
-                Text(minutes > 0 ? "\(minutes) 分钟" : "还没开始")
-                    .font(.themed(.title3).weight(.semibold))
-                    .monospacedDigit()
-            }
-            Spacer(minLength: 8)
-            Button(action: onRandom) {
-                Label("随便翻一本", systemImage: "dice")
-                    .font(.themed(.subheadline).weight(.semibold))
-                    .padding(.horizontal, 14)
-                    .frame(height: 40)
-                    .glassPanel(in: Capsule(), interactive: true)
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassPanel(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .padding(.horizontal, 32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
     }
 }
 

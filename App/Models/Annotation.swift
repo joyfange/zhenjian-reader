@@ -22,6 +22,8 @@ final class Annotation {
     var styleRaw: String?
     /// 最近一次修改想法 / 颜色 / 样式的时间（v0.60.5 新增，可选）
     var updatedAt: Date?
+    /// 收藏（置顶）的时间（v0.64.0 新增，可选：nil = 没收藏，旧数据都是 nil）。收藏的笔记排在这本书的最前面
+    var favoritedAt: Date?
 
     init(bookID: UUID, kind: String, chapterIndex: Int, offset: Int, length: Int, text: String,
          chapterTitle: String, colorIndex: Int = 0, note: String = "") {
