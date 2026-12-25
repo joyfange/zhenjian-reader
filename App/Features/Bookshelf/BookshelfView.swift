@@ -1309,10 +1309,9 @@ struct BookshelfView: View {
         }
     }
 
-    /// 私密书重新藏起来了：收起它们的详情页、菜单，选择里去掉它们
+    /// 私密书重新藏起来了：收起它们的菜单、评分卡，选择里去掉它们（详情页自己退出，见 DismissWhenPrivateHides）
     private func privateDidHide() {
         let ids = shelfStore.privateIDs
-        if let book = detailBook, ids.contains(book.id) { detailBook = nil }
         if let id = menuEntryID, ids.contains(id) { menuEntryID = nil }
         if let book = ratingBook, ids.contains(book.id) { ratingBook = nil }
         pruneSelection()

@@ -80,6 +80,7 @@ struct BookDetailView: View {
         }
         .background(alignment: .top) { backdrop }
         .themePage(.shelf)
+        .modifier(DismissWhenPrivateHides(bookID: book.id))
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

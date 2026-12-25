@@ -164,3 +164,16 @@ final class PrivateShelf: ObservableObject {
         LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil)
     }
 }
+
+/// 私密书架重新隐藏时，私密书的详情页自己退出（从书架、系列页、搜索进来的都一样）
+struct DismissWhenPrivateHides: ViewModifier {
+    let bookID: UUID
+    @ObservedObject private var privacy = PrivateShelf.shared
+    @Environment(\.dismiss) private var dismiss
+
+    func body(content: Content) -> some View {
+        content.onChange(of: privacy.hiding) { _, hiding in
+            if hiding, ShelfStore.shared.isPrivate(bookID) { dismiss() }
+        }
+    }
+}
