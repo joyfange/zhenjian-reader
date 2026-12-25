@@ -1057,12 +1057,44 @@ struct AppThemeForeground: ViewModifier {
 
 // MARK: - 卡片底
 
+/// 卡片底的用途（v0.64.2）：普通卡片，还是浮在别的内容上面的浮层（弹出菜单、长按卡片、说明气泡）
+enum ThemeSurfaceRole {
+    case card
+    /// 浮层下面可能是封面、正文这种花的内容：透明 / 卡片背景模式下也垫一层玻璃，并保证最低不透明度，文字始终看得清
+    case overlay
+}
+
+/// 界面效果的取值范围与可读性下限（v0.64.2）：设置页的滑杆和实际绘制用同一套数
+extension ThemeCustomization {
+    /// 透明：最低 10%——0% 时卡片只剩一圈光晕，压在背景图上的文字看不清
+    static let transparentOpacityRange: ClosedRange<Double> = 0.1...1
+    /// 毛玻璃：染色最多 80%——再高就只是一块实色，看不出毛玻璃了
+    static let frostedOpacityRange: ClosedRange<Double> = 0...0.8
+    /// 浮层的最低不透明度（透明 / 毛玻璃 / 卡片背景）
+    static let overlayMinimumTransparent: Double = 0.45
+    static let overlayMinimumFrosted: Double = 0.2
+    static let overlayMinimumCard: Double = 0.6
+
+    var effectiveTransparentOpacity: Double {
+        let range = Self.transparentOpacityRange
+        return transparentOpacity.isFinite ? min(max(transparentOpacity, range.lowerBound), range.upperBound) : range.lowerBound
+    }
+
+    var effectiveFrostedOpacity: Double {
+        let range = Self.frostedOpacityRange
+        return frostedOpacity.isFinite ? min(max(frostedOpacity, range.lowerBound), range.upperBound) : range.lowerBound
+    }
+}
+
 /// 所有玻璃卡片（glassPanel）的底：经典主题与「系统」效果是原来的液态玻璃；
-/// 毛玻璃 = 玻璃 + 主题卡片色；透明 = 主题卡片色按不透明度；卡片背景 = 自定义颜色、边框、图片
+/// 毛玻璃 = 玻璃 + 主题卡片色；透明 = 主题卡片色按不透明度；卡片背景 = 自定义颜色、边框、图片。
+/// v0.64.2：弹出菜单、长按卡片也走这里（role = .overlay），界面效果对卡片和浮层一起生效；
+/// 透明模式的光晕只画在卡片底的边缘，不再连卡片上的文字一起加光晕（原来 .shadow 加在整张卡片上，字会发虚）
 struct ThemedSurfaceModifier: ViewModifier {
     let shape: AnyShape
     let isRoundedRect: Bool
     let interactive: Bool
+    var role: ThemeSurfaceRole = .card
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var scheme
     @Environment(\.themeInReader) private var inReader
@@ -1088,28 +1120,41 @@ struct ThemedSurfaceModifier: ViewModifier {
         let surfaceShape: AnyShape = (mode == .card && isRoundedRect && palette.cardRadius != nil)
             ? AnyShape(RoundedRectangle(cornerRadius: palette.cardRadius ?? 14, style: .continuous))
             : shape
-        let useGlass = mode == .glass || mode == .frosted
+        let overlay = role == .overlay
+        let useGlass = mode == .glass || mode == .frosted || (overlay && (mode == .transparent || mode == .card))
         return content
             .background {
                 fill(mode: mode, palette: palette, custom: custom, shape: surfaceShape)
             }
-            .modifier(GlassLayer(enabled: useGlass, interactive: interactive, shape: surfaceShape))
-            .shadow(color: mode == .transparent ? palette.accent.opacity(0.18 * custom.glowIntensity) : .clear,
-                    radius: mode == .transparent ? 10 : 0)
+            .modifier(GlassLayer(enabled: useGlass, interactive: interactive, shape: surfaceShape, thick: overlay))
     }
 
     @ViewBuilder
     private func fill(mode: Mode, palette: ResolvedAppPalette, custom: ThemeCustomization, shape: AnyShape) -> some View {
+        let overlay = role == .overlay
         switch mode {
         case .glass:
             Color.clear
         case .frosted:
-            shape.fill(palette.surface.opacity(custom.frostedOpacity))
+            let opacity = custom.effectiveFrostedOpacity
+            shape.fill(palette.surface.opacity(overlay ? max(opacity, Self.minimum(.frosted)) : opacity))
         case .transparent:
-            shape.fill(palette.surface.opacity(custom.transparentOpacity))
-        case .card:
+            let opacity = custom.effectiveTransparentOpacity
             ZStack {
-                shape.fill(palette.surface.opacity(custom.cardOpacity))
+                if !overlay, custom.glowIntensity > 0 {
+                    // 光晕：只在卡片底的边缘晕开一圈，不影响卡片上的文字和图标
+                    shape.stroke(palette.accent.opacity(0.22 * custom.glowIntensity), lineWidth: 6)
+                        .blur(radius: 7)
+                }
+                shape.fill(palette.surface.opacity(overlay ? max(opacity, Self.minimum(.transparent)) : opacity))
+                // 细边：不透明度很低时也看得出卡片的边界
+                shape.stroke(Color.primary.opacity(scheme == .dark ? 0.16 : 0.1), lineWidth: 0.5)
+            }
+            .allowsHitTesting(false)
+        case .card:
+            let opacity = overlay ? max(custom.cardOpacity, Self.minimum(.card)) : custom.cardOpacity
+            ZStack {
+                shape.fill(palette.surface.opacity(opacity))
                 if let image = ThemeAssetStore.shared.image(for: custom.cardImage(dark: scheme == .dark)) {
                     ThemeCardImageFill(image: image, mode: custom.cardImageMode)
                         .opacity(max(custom.cardOpacity, 0.15))
@@ -1119,6 +1164,15 @@ struct ThemedSurfaceModifier: ViewModifier {
                     shape.stroke(palette.border.opacity(custom.cardBorderOpacity), lineWidth: custom.cardBorderWidth)
                 }
             }
+        }
+    }
+
+    private static func minimum(_ mode: Mode) -> Double {
+        switch mode {
+        case .frosted: return ThemeCustomization.overlayMinimumFrosted
+        case .transparent: return ThemeCustomization.overlayMinimumTransparent
+        case .card: return ThemeCustomization.overlayMinimumCard
+        case .glass: return 0
         }
     }
 }
@@ -1131,6 +1185,8 @@ private struct GlassLayer: ViewModifier {
     let enabled: Bool
     let interactive: Bool
     let shape: AnyShape
+    /// 浮层：iOS 26 以前用厚一点的毛玻璃（和原来的弹出菜单一样），压在封面上也看得清
+    var thick = false
 
     func body(content: Content) -> some View {
         if interactive {
@@ -1145,7 +1201,7 @@ private struct GlassLayer: ViewModifier {
             #endif
         } else {
             content.background {
-                if enabled { GlassBackdrop(shape: shape) }
+                if enabled { GlassBackdrop(shape: shape, thick: thick) }
             }
         }
     }
@@ -1154,6 +1210,7 @@ private struct GlassLayer: ViewModifier {
 /// 卡片后面的一层玻璃
 private struct GlassBackdrop: View {
     let shape: AnyShape
+    var thick = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var scheme
 
@@ -1177,10 +1234,10 @@ private struct GlassBackdrop: View {
                 .clipShape(shape)
                 .allowsHitTesting(false)
         } else {
-            shape.fill(.ultraThinMaterial).allowsHitTesting(false)
+            shape.fill(thick ? Material.regularMaterial : Material.ultraThinMaterial).allowsHitTesting(false)
         }
         #else
-        shape.fill(.ultraThinMaterial).allowsHitTesting(false)
+        shape.fill(thick ? Material.regularMaterial : Material.ultraThinMaterial).allowsHitTesting(false)
         #endif
     }
 }

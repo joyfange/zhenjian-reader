@@ -108,19 +108,59 @@ private struct PopoverRowStyle: ButtonStyle {
     }
 }
 
-/// 卡片的玻璃底
-private struct PopoverCardBackground: View {
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            Color.clear.glassEffect(.regular, in: shape)
-        } else {
-            shape.fill(.regularMaterial)
-        }
-        #else
-        shape.fill(.regularMaterial)
-        #endif
+/// 弹出卡片的外观（v0.64.2 起所有弹出卡片共用：选项卡片、长按卡片、说明气泡）：
+/// 圆角玻璃卡片、没有箭头，底跟随外观主题的界面效果（ThemeSurfaceRole.overlay：透明 / 卡片背景模式也保证看得清）；
+/// 外观主题开了「卡片背景」并改了卡片圆角时，弹出卡片的圆角跟着一起变
+struct PopoverCardChrome: ViewModifier {
+    static let radius: CGFloat = 26
+    @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.themeInReader) private var inReader
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        return content
+            .glassPanel(in: shape, role: .overlay)
+            .clipShape(shape)
+            .shadow(color: .black.opacity(0.14), radius: 24, y: 10)
+    }
+
+    /// 和 ThemedSurfaceModifier 的「卡片背景」圆角一致
+    private var cornerRadius: CGFloat {
+        let custom = theme.customization
+        let follows = !theme.isStandard && (!inReader || custom.readerPanelFollowsTheme)
+        guard follows, custom.customCard else { return Self.radius }
+        return ResolvedAppPalette(theme: theme, dark: scheme == .dark).cardRadius ?? Self.radius
+    }
+}
+
+extension View {
+    func popoverCardChrome() -> some View { modifier(PopoverCardChrome()) }
+}
+
+/// 弹出卡片放在单独的全屏透明层里（overFullScreen），拿不到页面的环境：把锚点处的外观主题、阅读页标记、深浅色带过去，
+/// 卡片的界面效果、强调色、文字颜色才和页面一致（v0.64.2；以前弹出菜单一直是系统玻璃，不跟随界面效果）
+struct PopoverHostEnvironment {
+    let theme: AppTheme
+    let inReader: Bool
+    let colorScheme: ColorScheme
+
+    init(_ values: EnvironmentValues) {
+        theme = values.appTheme
+        inReader = values.themeInReader
+        colorScheme = values.colorScheme
+    }
+
+    var interfaceStyle: UIUserInterfaceStyle { colorScheme == .dark ? .dark : .light }
+}
+
+extension View {
+    func popoverHostEnvironment(_ env: PopoverHostEnvironment) -> some View {
+        self.modifier(AppThemeForeground())
+            .modifier(ThemeTintModifier())
+            .environment(\.appTheme, env.theme)
+            .environment(\.themeInReader, env.inReader)
+            .environment(\.colorScheme, env.colorScheme)
     }
 }
 
@@ -155,11 +195,12 @@ private struct PopoverMenuOverlay: View {
             Color.black.opacity(0.001)
                 .contentShape(Rectangle())
                 .onTapGesture { close(nil) }
+                .accessibilityHidden(true)
             PopoverMenuList(items: items) { then in close(then) }
                 .frame(width: size.width, height: size.height)
-                .background(PopoverCardBackground())
-                .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-                .shadow(color: .black.opacity(0.14), radius: 24, y: 10)
+                .popoverCardChrome()
+                .accessibilityAddTraits(.isModal)
+                .accessibilityAction(.escape) { close(nil) }
                 .scaleEffect(shown ? 1 : 0.4, anchor: unit)
                 .opacity(shown ? 1 : 0)
                 .offset(x: x, y: y)
@@ -201,8 +242,9 @@ private struct PopoverAnchor: UIViewRepresentable {
         coordinator.onClose = { isPresented = false }
         if isPresented {
             if coordinator.controller == nil {
+                let env = PopoverHostEnvironment(context.environment)
                 // 等这一轮界面更新结束再弹，避免「正在更新视图时弹出」的警告
-                DispatchQueue.main.async { coordinator.present(items: items, from: view) }
+                DispatchQueue.main.async { coordinator.present(items: items, env: env, from: view) }
             }
         } else if coordinator.controller != nil {
             coordinator.dismiss()
@@ -218,7 +260,7 @@ private struct PopoverAnchor: UIViewRepresentable {
         var controller: UIViewController?
         var onClose: (() -> Void)?
 
-        func present(items: [PopoverMenuItem], from view: UIView) {
+        func present(items: [PopoverMenuItem], env: PopoverHostEnvironment, from view: UIView) {
             guard controller == nil else { return }
             guard let window = view.window, let top = DocumentPicker.topViewController() else {
                 onClose?()
@@ -230,8 +272,10 @@ private struct PopoverAnchor: UIViewRepresentable {
                 self?.dismiss()
                 self?.onClose?()
             }
-            let host = UIHostingController(rootView: overlay)
+            let host = UIHostingController(rootView: overlay.popoverHostEnvironment(env))
             host.view.backgroundColor = .clear
+            host.overrideUserInterfaceStyle = env.interfaceStyle
+            host.view.accessibilityViewIsModal = true
             host.modalPresentationStyle = .overFullScreen
             controller = host
             top.present(host, animated: false)
@@ -343,5 +387,239 @@ struct GlassSegmented<Value: Hashable>: View {
         }
         .padding(4)
         .background { Color.clear.glassPanel(in: Capsule()) }
+    }
+}
+
+// MARK: - 锚定卡片（没有箭头的弹出卡片，v0.64.2）
+//
+// 用户截图（IMG_1373）：书架长按弹出的卡片左上角有一个指向封面的小尖角（SwiftUI .popover 的箭头），
+// 和其他弹出卡片（PopoverMenu）不一样。SwiftUI 的 .popover 不能去掉箭头，所以长按卡片、系列页长按卡片、
+// 标题编辑器的「比例与大小」说明气泡都改用这里：和 PopoverMenu 同一种全屏透明层 + 圆角玻璃卡片，
+// 卡片放在锚点（封面、按钮）的下方，下面放不下就放上方，再放不下就贴着屏幕边、尽量少挡住锚点；
+// 点卡片外面关闭；卡片里的内容可以换页（长按卡片的二级页），高度跟着内容变。
+// 内容必须自己定宽（例如 .frame(width: 240)）；超出屏幕可用高度时卡片里可以滚动。
+
+/// 弹出层里的内容和状态：页面每次刷新都把最新的内容送过来（置顶、分组改了以后卡片上的字立即变）
+@MainActor
+final class AnchoredCardModel: ObservableObject {
+    @Published var content: AnyView
+    @Published var closing = false
+
+    init(content: AnyView) {
+        self.content = content
+    }
+}
+
+private struct AnchoredCardSizeKey: PreferenceKey {
+    static let defaultValue: CGSize = .zero
+    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
+        let next = nextValue()
+        if next != .zero { value = next }
+    }
+}
+
+private struct AnchoredCardOverlay: View {
+    @ObservedObject var model: AnchoredCardModel
+    let anchor: CGRect
+    let container: CGSize
+    let safeArea: UIEdgeInsets
+    /// true：先试锚点上方（说明气泡这类在页面下半部分的）
+    let prefersAbove: Bool
+    let tapOutside: () -> Void
+    @State private var measured: CGSize = .zero
+    @State private var appeared = false
+    /// 第一次量好尺寸时决定放在锚点上方还是下方，之后换二级页也不换边（免得卡片跳来跳去）
+    @State private var above: Bool?
+
+    private let margin: CGFloat = 12
+    private let gap: CGFloat = 8
+    private var top: CGFloat { safeArea.top + 6 }
+    private var bottom: CGFloat { container.height - max(safeArea.bottom, 12) - 6 }
+
+    var body: some View {
+        let width = min(measured.width, container.width - margin * 2)
+        let height = min(measured.height, max(bottom - top, 120))
+        let placeAbove = above ?? Self.choose(anchor: anchor, height: height, top: top, bottom: bottom,
+                                              gap: gap, prefersAbove: prefersAbove)
+        let alignTrailing = anchor.midX > container.width / 2
+        var x = alignTrailing ? anchor.maxX - width : anchor.minX
+        x = min(max(x, margin), max(margin, container.width - margin - width))
+        var y = placeAbove ? anchor.minY - gap - height : anchor.maxY + gap
+        y = min(max(y, top), max(top, bottom - height))
+        let visible = appeared && !model.closing
+        return ZStack(alignment: .topLeading) {
+            Color.black.opacity(0.001)
+                .contentShape(Rectangle())
+                .onTapGesture { tapOutside() }
+                .accessibilityHidden(true)
+            card(width: width, height: height)
+                .scaleEffect(visible ? 1 : 0.4, anchor: UnitPoint(x: alignTrailing ? 1 : 0, y: placeAbove ? 1 : 0))
+                .opacity(visible ? 1 : 0)
+                .offset(x: x, y: y)
+        }
+        .frame(width: container.width, height: container.height, alignment: .topLeading)
+        .ignoresSafeArea()
+        .onPreferenceChange(AnchoredCardSizeKey.self) { size in
+            MainActor.assumeIsolated { sizeChanged(size) }
+        }
+    }
+
+    private func sizeChanged(_ size: CGSize) {
+        guard size.width > 0, size.height > 0, size != measured else { return }
+        if appeared {
+            withAnimation(.easeInOut(duration: 0.2)) { measured = size }
+            return
+        }
+        measured = size
+        if above == nil {
+            above = Self.choose(anchor: anchor, height: min(size.height, max(bottom - top, 120)), top: top,
+                                bottom: bottom, gap: gap, prefersAbove: prefersAbove)
+            // 尺寸量好了再展开，第一帧不会从 0 大小跳出来
+            DispatchQueue.main.async {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) { appeared = true }
+            }
+        }
+    }
+
+    private func card(width: CGFloat, height: CGFloat) -> some View {
+        ScrollView {
+            model.content
+                .fixedSize(horizontal: false, vertical: true)
+                .background {
+                    GeometryReader { proxy in
+                        Color.clear.preference(key: AnchoredCardSizeKey.self, value: proxy.size)
+                    }
+                }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollIndicators(.hidden)
+        .frame(width: max(width, 1), height: max(height, 1))
+        .popoverCardChrome()
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape) { tapOutside() }
+    }
+
+    /// 放上方还是下方：先试偏好的一边，放不下试另一边，都放不下选空间大的一边（之后贴着屏幕边）
+    static func choose(anchor: CGRect, height: CGFloat, top: CGFloat, bottom: CGFloat,
+                       gap: CGFloat, prefersAbove: Bool) -> Bool {
+        let spaceAbove = anchor.minY - gap - top
+        let spaceBelow = bottom - anchor.maxY - gap
+        if prefersAbove {
+            if height <= spaceAbove { return true }
+            if height <= spaceBelow { return false }
+        } else {
+            if height <= spaceBelow { return false }
+            if height <= spaceAbove { return true }
+        }
+        return spaceAbove > spaceBelow
+    }
+}
+
+/// 放在锚点背后：负责弹出 / 更新 / 收起锚定卡片
+private struct AnchoredCardAnchor: UIViewRepresentable {
+    @Binding var isPresented: Bool
+    let content: AnyView?
+    let prefersAbove: Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.onClose = { isPresented = false }
+        guard isPresented, let content else {
+            coordinator.wanted = false
+            coordinator.dismiss(animated: true)
+            return
+        }
+        coordinator.latest = content
+        if let model = coordinator.model {
+            // 弹出层是另一个界面宿主：下一轮再改它的内容，带上这次改动的动画（换二级页时淡入淡出）
+            let transaction = context.transaction
+            DispatchQueue.main.async {
+                guard coordinator.model === model else { return }
+                withTransaction(transaction) { model.content = content }
+            }
+        } else if !coordinator.wanted {
+            coordinator.wanted = true
+            let env = PopoverHostEnvironment(context.environment)
+            let above = prefersAbove
+            // 等这一轮界面更新结束再弹，避免「正在更新视图时弹出」的警告
+            DispatchQueue.main.async { coordinator.present(env: env, prefersAbove: above, from: view) }
+        }
+    }
+
+    static func dismantleUIView(_ view: UIView, coordinator: Coordinator) {
+        coordinator.wanted = false
+        coordinator.dismiss(animated: false)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var controller: UIViewController?
+        var model: AnchoredCardModel?
+        var latest: AnyView?
+        /// 页面要求弹出（弹出要等下一轮，这期间可能又被收起）
+        var wanted = false
+        var onClose: (() -> Void)?
+
+        func present(env: PopoverHostEnvironment, prefersAbove: Bool, from view: UIView) {
+            guard wanted, controller == nil, let content = latest else { return }
+            guard let window = view.window, let top = DocumentPicker.topViewController() else {
+                wanted = false
+                onClose?()
+                return
+            }
+            let model = AnchoredCardModel(content: content)
+            let overlay = AnchoredCardOverlay(model: model, anchor: view.convert(view.bounds, to: window),
+                                              container: window.bounds.size, safeArea: window.safeAreaInsets,
+                                              prefersAbove: prefersAbove) { [weak self] in
+                guard let self else { return }
+                self.wanted = false
+                self.dismiss(animated: true)
+                self.onClose?()
+            }
+            let host = UIHostingController(rootView: overlay.popoverHostEnvironment(env))
+            host.view.backgroundColor = .clear
+            host.overrideUserInterfaceStyle = env.interfaceStyle
+            host.view.accessibilityViewIsModal = true
+            host.modalPresentationStyle = .overFullScreen
+            controller = host
+            self.model = model
+            top.present(host, animated: false)
+        }
+
+        func dismiss(animated: Bool) {
+            guard let controller else { return }
+            self.controller = nil
+            let model = self.model
+            self.model = nil
+            let remove = {
+                if controller.presentingViewController != nil { controller.dismiss(animated: false) }
+            }
+            guard animated, let model else {
+                remove()
+                return
+            }
+            withAnimation(.easeIn(duration: 0.16)) { model.closing = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.17) { remove() }
+        }
+    }
+}
+
+extension View {
+    /// 没有箭头的弹出卡片，锚定在这个视图上（v0.64.2，替代 SwiftUI 的 .popover）。
+    /// 内容只在弹出时生成；它读到的页面状态变了，卡片里的内容跟着变
+    func anchoredCard<Content: View>(isPresented: Binding<Bool>, prefersAbove: Bool = false,
+                                     @ViewBuilder content: () -> Content) -> some View {
+        background(AnchoredCardAnchor(isPresented: isPresented,
+                                      content: isPresented.wrappedValue ? AnyView(content()) : nil,
+                                      prefersAbove: prefersAbove))
     }
 }

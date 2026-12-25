@@ -2080,8 +2080,9 @@ struct TitleHeaderTab: View {
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel("比例与大小怎么算")
-                .popover(isPresented: $showsSizeHelp, arrowEdge: .bottom) {
-                    sizeHelp.presentationCompactAdaptation(.popover)
+                // v0.64.2：说明气泡也换成无箭头的弹出卡片（和其他卡片一致），优先放在按钮上方
+                .anchoredCard(isPresented: $showsSizeHelp, prefersAbove: true) {
+                    sizeHelp
                 }
             }
             .font(.caption)

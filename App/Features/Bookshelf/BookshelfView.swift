@@ -955,16 +955,14 @@ struct BookshelfView: View {
                     press.ended = CACurrentMediaTime()
                 }
             })
-            .popover(isPresented: Binding(get: { menuEntryID == id },
-                                          set: { if !$0, menuEntryID == id { menuEntryID = nil } }),
-                     attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
-                Group {
-                    switch entry {
-                    case .book(let book): bookPopover(book)
-                    case .series(let item): seriesPopover(item)
-                    }
+            // v0.64.2：不用 SwiftUI 的 .popover（左上角有一个指向封面的箭头，用户截图 IMG_1373），
+            // 改成和其他弹出卡片一样的无箭头圆角卡片（anchoredCard），放在封面下方，下面放不下放上方
+            .anchoredCard(isPresented: Binding(get: { menuEntryID == id },
+                                               set: { if !$0, menuEntryID == id { menuEntryID = nil } })) {
+                switch entry {
+                case .book(let book): bookPopover(book)
+                case .series(let item): seriesPopover(item)
                 }
-                .presentationCompactAdaptation(.popover)
             }
     }
 

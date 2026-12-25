@@ -3,9 +3,10 @@ import SwiftUI
 /// iOS 26 使用液态玻璃，低版本退回毛玻璃材质
 extension View {
     /// 玻璃卡片：经典主题是原来的液态玻璃（iOS 26）/ 毛玻璃；外观主题改了界面效果或卡片背景时按主题绘制
-    func glassPanel<S: Shape>(in shape: S, interactive: Bool = false) -> some View {
+    /// role = .overlay：弹出菜单、长按卡片这类浮层（v0.64.2，见 ThemeSurfaceRole）
+    func glassPanel<S: Shape>(in shape: S, interactive: Bool = false, role: ThemeSurfaceRole = .card) -> some View {
         modifier(ThemedSurfaceModifier(shape: AnyShape(shape), isRoundedRect: S.self == RoundedRectangle.self,
-                                       interactive: interactive))
+                                       interactive: interactive, role: role))
     }
 
     /// 弹出面板：iOS 26 使用系统液态玻璃面板，低版本用毛玻璃

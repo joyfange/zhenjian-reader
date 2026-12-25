@@ -164,11 +164,10 @@ struct SeriesDetailView: View {
                     press.ended = CACurrentMediaTime()
                 }
             })
-            .popover(isPresented: Binding(get: { menuBookID == id },
-                                          set: { if !$0, menuBookID == id { menuBookID = nil } }),
-                     attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+            // v0.64.2：和书架长按一样换成无箭头的弹出卡片
+            .anchoredCard(isPresented: Binding(get: { menuBookID == id },
+                                               set: { if !$0, menuBookID == id { menuBookID = nil } })) {
                 volumePopover(book, isCover: isCover)
-                    .presentationCompactAdaptation(.popover)
             }
     }
 

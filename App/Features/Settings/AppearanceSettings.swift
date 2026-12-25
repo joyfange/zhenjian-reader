@@ -1487,6 +1487,10 @@ struct AppearanceBackgroundPage: View {
 
 // MARK: - 界面效果
 
+/// v0.64.2：原来是「透明模式」「毛玻璃」两个互斥开关（开一个会关掉另一个），改成三选一（系统 / 毛玻璃 / 透明）；
+/// 顶上实时预览（卡片 + 弹出菜单压在彩色封面上）；每种样式一句说明；滑杆范围按样式收窄：
+/// 透明最低 10%（0% 时卡片只剩光晕，字压在背景图上看不清），毛玻璃最多 80%（再高就是实色，看不出毛玻璃）；
+/// 光晕只对透明有效，只在透明时显示；写明作用到哪些界面、哪些故意不跟随
 struct AppearanceEffectPage: View {
     @ObservedObject private var model = AppearanceLiveModel.shared
 
@@ -1494,27 +1498,16 @@ struct AppearanceEffectPage: View {
 
     var body: some View {
         AppearancePage(title: "界面效果") {
-            AppearanceGroup {
-                AppearanceToggleRow(title: "透明模式", isOn: Binding(
-                    get: { effect == .transparent },
-                    set: { on in model.custom { $0.effect = on ? .transparent : .system } }
-                ))
-                if effect == .transparent {
-                    AppearanceSliderRow(title: "不透明度", value: Binding(
-                        get: { model.settings.transparentOpacity },
-                        set: { value in model.custom { $0.transparentOpacity = value } }
-                    ), range: 0...1, format: AppearanceSliderRow.percent)
+            AppearanceGroup("预览") { AppearanceEffectPreview() }
+            AppearanceGroup("样式") {
+                styleCard
+                opacityRow
+                if model.settings.customCard {
+                    AppearanceTextCard(text: "已开启「卡片背景」：卡片和弹出菜单按卡片背景绘制，这里的样式暂不生效。", icon: "info.circle")
                 }
-                AppearanceToggleRow(title: "毛玻璃", isOn: Binding(
-                    get: { effect == .frosted },
-                    set: { on in model.custom { $0.effect = on ? .frosted : .system } }
-                ))
-                if effect == .frosted {
-                    AppearanceSliderRow(title: "不透明度", value: Binding(
-                        get: { model.settings.frostedOpacity },
-                        set: { value in model.custom { $0.frostedOpacity = value } }
-                    ), range: 0...1, format: AppearanceSliderRow.percent)
-                }
+            }
+            if effect == .transparent { glowGroup }
+            AppearanceGroup("作用范围") {
                 AppearanceToggleRow(title: "阅读半屏卡片跟随外观", isOn: Binding(
                     get: { model.settings.readerPanelFollowsTheme },
                     set: { on in model.custom { $0.readerPanelFollowsTheme = on } }
@@ -1523,16 +1516,153 @@ struct AppearanceEffectPage: View {
                     get: { model.settings.progressBarFollowsTheme },
                     set: { on in model.custom { $0.progressBarFollowsTheme = on } }
                 ))
-            }
-            AppearanceGroup {
-                AppearanceSliderRow(title: "光晕强度", value: Binding(
-                    get: { model.settings.glowIntensity },
-                    set: { value in model.custom { $0.glowIntensity = value } }
-                ), range: 0...1, format: AppearanceSliderRow.percent)
-                Text("透明模式下，卡片和背景图后面的柔光。")
-                    .font(.themed(.footnote)).foregroundStyle(.secondary).padding(.horizontal, 6)
+                Text(Self.coverageNote)
+                    .font(.themed(.footnote)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 6)
             }
         }
+    }
+
+    private static let coverageNote = "跟随：书架、笔记、统计、我的里的卡片和设置卡片，顶栏圆按钮，长按卡片和选项卡片，批量操作栏，底部继续阅读栏。\n不跟随：系统绘制的部分——标签栏和底部搜索按钮、从底部弹出的页面、右上角「…」「+」等系统菜单；编辑预览区和拖动滑杆时的小浮窗（要保证看得清）。阅读页里的浮层由上面的开关决定，正文永远不受影响。"
+
+    private var styleCard: some View {
+        AppearanceCard {
+            VStack(alignment: .leading, spacing: 10) {
+                GlassSegmented(options: [(value: ThemeInterfaceEffect.system, title: "系统"),
+                                         (value: ThemeInterfaceEffect.frosted, title: "毛玻璃"),
+                                         (value: ThemeInterfaceEffect.transparent, title: "透明")],
+                               selection: Binding(get: { effect }, set: { select($0) }))
+                Text(Self.description(effect))
+                    .font(.themed(.footnote)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 3)
+        }
+    }
+
+    @ViewBuilder
+    private var opacityRow: some View {
+        switch effect {
+        case .frosted:
+            AppearanceCard {
+                ValueSlider(title: "卡片色浓度", value: Binding(
+                    get: { model.settings.effectiveFrostedOpacity },
+                    set: { value in model.custom { $0.frostedOpacity = value } }
+                ), range: ThemeCustomization.frostedOpacityRange, step: 0.01, format: ValueSlider.percent, unit: "%",
+                note: "0% 是纯毛玻璃，越高主题卡片色越浓。", inputScale: 100, defaultValue: 0.1)
+            }
+        case .transparent:
+            AppearanceCard {
+                ValueSlider(title: "不透明度", value: Binding(
+                    get: { model.settings.effectiveTransparentOpacity },
+                    set: { value in model.custom { $0.transparentOpacity = value } }
+                ), range: ThemeCustomization.transparentOpacityRange, step: 0.01, format: ValueSlider.percent, unit: "%",
+                note: "最低 10%，卡片边界和文字始终看得清；弹出菜单最低按 45% 绘制。", inputScale: 100, defaultValue: 0.3)
+            }
+        case .system:
+            EmptyView()
+        }
+    }
+
+    private var glowGroup: some View {
+        AppearanceGroup {
+            AppearanceSliderRow(title: "光晕强度", value: Binding(
+                get: { model.settings.glowIntensity },
+                set: { value in model.custom { $0.glowIntensity = value } }
+            ), range: 0...1, format: AppearanceSliderRow.percent)
+            Text("透明模式下，卡片边缘和背景图后面的柔光（只在卡片底下，不会让文字发虚）。")
+                .font(.themed(.footnote)).foregroundStyle(.secondary).padding(.horizontal, 6)
+        }
+    }
+
+    private func select(_ value: ThemeInterfaceEffect) {
+        model.custom { custom in
+            custom.effect = value
+            // 以前的默认是 0%（卡片几乎看不见）：第一次选透明时给一个看得清的起点
+            if value == .transparent, custom.transparentOpacity < ThemeCustomization.transparentOpacityRange.lowerBound {
+                custom.transparentOpacity = 0.3
+            }
+        }
+    }
+
+    private static func description(_ effect: ThemeInterfaceEffect) -> String {
+        switch effect {
+        case .system:
+            return "系统玻璃：iOS 26 的液态玻璃（更早的系统是毛玻璃），透出背景、不染色，最省心。"
+        case .frosted:
+            return "毛玻璃：把背景模糊掉，再叠一层主题卡片色。背景图再花文字也清楚，配背景图时推荐。"
+        case .transparent:
+            return "透明：不模糊背景，只铺一层主题卡片色，背景图看得最清楚。文字压在图上看不清时调高不透明度。"
+        }
+    }
+}
+
+/// 界面效果的实时预览：彩色「封面」上压一张卡片和一张弹出菜单，和书架上真实的样子一样绘制
+struct AppearanceEffectPreview: View {
+    private static let covers: [Color] = [
+        .accentColor,
+        Color(red: 0.86, green: 0.56, blue: 0.36),
+        Color(red: 0.33, green: 0.58, blue: 0.64),
+        Color(red: 0.74, green: 0.44, blue: 0.54)
+    ]
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            AppThemeCanvas()
+            HStack(spacing: 10) {
+                ForEach(Self.covers.indices, id: \.self) { index in
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(Self.covers[index])
+                        .frame(width: 54, height: 80)
+                }
+            }
+            .padding(.leading, 14)
+            .padding(.top, 14)
+            sampleCard
+                .padding(.leading, 26)
+                .padding(.top, 64)
+            sampleMenu
+                .padding(.top, 18)
+                .padding(.trailing, 14)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .frame(height: 168)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("界面效果预览")
+    }
+
+    private var sampleCard: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("卡片").font(.themed(.subheadline).weight(.semibold)).foregroundStyle(.primary)
+            Text("压在封面上的文字").font(.themed(.caption)).foregroundStyle(.secondary)
+        }
+        .padding(12)
+        .frame(width: 170, alignment: .leading)
+        .glassPanel(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private var sampleMenu: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            menuRow("置顶", icon: "pin")
+            menuRow("分组", icon: "folder")
+        }
+        .padding(.vertical, 4)
+        .frame(width: 120)
+        .popoverCardChrome()
+    }
+
+    private func menuRow(_ title: String, icon: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon).font(.system(size: 13)).frame(width: 18)
+            Text(title).font(.themed(.subheadline))
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
     }
 }
 
