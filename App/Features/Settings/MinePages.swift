@@ -1077,7 +1077,8 @@ struct StorageView: View {
             }
             if loaded, !books.isEmpty {
                 MinePageSection(title: "按书籍", footer: "删除书籍请到书架长按封面。") {
-                    let sorted = books.sorted { (sizes[$0.id] ?? 0) > (sizes[$1.id] ?? 0) }
+                    // 私密书架锁着时不列出私密书的书名（总占用里照算）
+                    let sorted = PrivateShelf.shared.visible(books).sorted { (sizes[$0.id] ?? 0) > (sizes[$1.id] ?? 0) }
                     ForEach(Array(sorted.enumerated()), id: \.element.id) { index, book in
                         if index > 0 { MinePageDivider() }
                         HStack(spacing: 12) {
@@ -1163,7 +1164,7 @@ struct OtherSettingsView: View {
 
     var body: some View {
         MinePage(title: "其他设置") {
-            MinePageSection(title: "启动", footer: "开启后，打开 App 时直接回到最近在读的那本书（书架顶部继续阅读卡组的第一本）；关闭时停在启动页面，点继续阅读卡片接着读。") {
+            MinePageSection(title: "启动", footer: "开启后，打开 App 时直接回到最近在读的那本「正在读」的书（私密书不会自动打开）；关闭时停在启动页面。") {
                 PopoverPickerRow(title: "启动页面",
                                  options: LaunchPreferences.tabOptions.map { (value: $0.value, title: $0.title) },
                                  selection: $launchTab)

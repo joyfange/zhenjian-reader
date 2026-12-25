@@ -64,7 +64,7 @@ struct MineView: View {
                                 value: ByteCountFormatter.string(fromByteCount: Int64(storage), countStyle: .file)) { CacheManagerView() }
                     }
                     section("其他") {
-                        linkRow("隐私锁", icon: "lock", value: appLockOn ? "已开启" : nil) { AppLockSettingsView() }
+                        linkRow("隐私锁与私密书架", icon: "lock", value: appLockOn ? "已开启" : nil) { AppLockSettingsView() }
                         linkRow("通用设置", icon: "gearshape", value: nil) { OtherSettingsView() }
                         linkRow("关于枕简", icon: "info.circle", value: AboutView.version) { AboutView() }
                     }

@@ -2,7 +2,7 @@ import Foundation
 
 /// 书架排序方式
 enum ShelfSort: String, CaseIterable, Identifiable {
-    case recent, added, title, progress, wordCount, author, fileSize
+    case recent, added, title, progress, wordCount, author, fileSize, rating
     var id: String { rawValue }
     var name: String {
         switch self {
@@ -13,6 +13,7 @@ enum ShelfSort: String, CaseIterable, Identifiable {
         case .wordCount: return "字数"
         case .author: return "作者"
         case .fileSize: return "文件大小"
+        case .rating: return "评分"
         }
     }
 
@@ -25,6 +26,7 @@ enum ShelfSort: String, CaseIterable, Identifiable {
         case .wordCount: return "character.book.closed"
         case .author: return "person"
         case .fileSize: return "doc"
+        case .rating: return "star"
         }
     }
 
@@ -83,11 +85,13 @@ final class ShelfStore: ObservableObject {
         var series: [Series] = []
         var seriesMembership: [String: UUID] = [:]
         var seriesOrder: [String: Int] = [:]
+        /// 私密书（v0.63.0）：只存 id，不进书籍数据库
+        var privateIDs: [String] = []
 
         init() {}
 
         private enum CodingKeys: String, CodingKey {
-            case groups, membership, pinned, tags, tagMembership, series, seriesMembership, seriesOrder
+            case groups, membership, pinned, tags, tagMembership, series, seriesMembership, seriesOrder, privateIDs
         }
 
         /// 每一项单独解码、坏一项不影响其他项（以前任何一项读不出来整个文件就读不出来）
@@ -101,6 +105,7 @@ final class ShelfStore: ObservableObject {
             series = (try? c.decodeIfPresent([Series].self, forKey: .series)) ?? []
             seriesMembership = (try? c.decodeIfPresent([String: UUID].self, forKey: .seriesMembership)) ?? [:]
             seriesOrder = (try? c.decodeIfPresent([String: Int].self, forKey: .seriesOrder)) ?? [:]
+            privateIDs = (try? c.decodeIfPresent([String].self, forKey: .privateIDs)) ?? []
         }
 
         func encode(to encoder: Encoder) throws {
@@ -113,6 +118,7 @@ final class ShelfStore: ObservableObject {
             try c.encode(series, forKey: .series)
             try c.encode(seriesMembership, forKey: .seriesMembership)
             try c.encode(seriesOrder, forKey: .seriesOrder)
+            try c.encode(privateIDs, forKey: .privateIDs)
         }
     }
 
@@ -125,6 +131,8 @@ final class ShelfStore: ObservableObject {
     @Published private(set) var series: [Series] = []
     @Published private(set) var seriesMembership: [UUID: UUID] = [:]
     @Published private(set) var seriesOrder: [UUID: Int] = [:]
+    /// 私密书的 id（v0.63.0，见 PrivateShelf）。书进回收站时保留，彻底删除时去掉
+    @Published private(set) var privateIDs: Set<UUID> = []
 
     private let fileURL = URL.documentsDirectory.appending(path: "shelf.json")
 
@@ -168,6 +176,7 @@ final class ShelfStore: ObservableObject {
         let validSeries = Set(snapshot.series.map(\.id))
         seriesMembership = keyed(snapshot.seriesMembership).filter { validSeries.contains($0.value) }
         seriesOrder = keyed(snapshot.seriesOrder).filter { seriesMembership[$0.key] != nil }
+        privateIDs = Set(snapshot.privateIDs.compactMap(UUID.init(uuidString:)))
     }
 
     private func persist() {
@@ -183,6 +192,7 @@ final class ShelfStore: ObservableObject {
         snapshot.series = series
         snapshot.seriesMembership = Dictionary(seriesMembership.map { ($0.key.uuidString, $0.value) }, uniquingKeysWith: { first, _ in first })
         snapshot.seriesOrder = Dictionary(seriesOrder.map { ($0.key.uuidString, $0.value) }, uniquingKeysWith: { first, _ in first })
+        snapshot.privateIDs = privateIDs.map(\.uuidString).sorted()
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         try? data.write(to: fileURL, options: .atomic)
     }
@@ -454,6 +464,20 @@ final class ShelfStore: ObservableObject {
         persist()
     }
 
+    // MARK: 私密
+
+    func isPrivate(_ book: UUID) -> Bool { privateIDs.contains(book) }
+
+    func setPrivate(_ on: Bool, for books: [UUID]) {
+        var next = privateIDs
+        for book in books {
+            if on { next.insert(book) } else { next.remove(book) }
+        }
+        guard next != privateIDs else { return }
+        privateIDs = next
+        persist()
+    }
+
     // MARK: 彻底删除
 
     /// 书被彻底删除（回收站清除）：去掉它的分组、置顶、标签、系列关系；系列剩不到两本时解散
@@ -469,6 +493,7 @@ final class ShelfStore: ObservableObject {
             tagMembership.removeValue(forKey: book)
             if let seriesID = seriesMembership.removeValue(forKey: book) { affected.insert(seriesID) }
             seriesOrder.removeValue(forKey: book)
+            privateIDs.remove(book)
         }
         for seriesID in affected { dissolveIfTooSmall(seriesID, save: false) }
         persist()

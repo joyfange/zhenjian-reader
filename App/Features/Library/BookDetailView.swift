@@ -27,6 +27,8 @@ struct BookDetailView: View {
     @Query private var allBooks: [Book]
     @State private var tagTargets: ShelfTagTargets?
     @State private var confirmReset = false
+    /// 在这里标为已读完、还没评分时弹评分卡（v0.63.0）
+    @State private var askRating = false
 
     init(book: Book) {
         self.book = book
@@ -57,6 +59,7 @@ struct BookDetailView: View {
                 header
                 actionRow
                 infoCard
+                BookRatingCard(book: book)
                 if !chapters.isEmpty { chapterCard }
                 if !annotations.isEmpty { notesCard }
                 Button(role: .destructive) {
@@ -105,6 +108,9 @@ struct BookDetailView: View {
                         ForEach(BookStatus.manualCases) { status in
                             Button {
                                 BookActions.setStatus(book, status)
+                                if status == .finished, book.stars == 0 {
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { askRating = true }
+                                }
                             } label: {
                                 if book.manualStatus == status {
                                     Label(status.name, systemImage: "checkmark")
@@ -138,6 +144,12 @@ struct BookDetailView: View {
                     Image(systemName: "ellipsis.circle")
                 }
             }
+        }
+        .sheet(isPresented: $askRating) {
+            BookRatingSheet(book: book, afterFinishing: true)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .glassSheetBackground()
         }
         .sheet(item: $exported) { file in
             ActivitySheet(items: [file.url]).presentationDetents([.medium, .large])

@@ -137,10 +137,22 @@ private struct AppLockScreen: View {
     }
 }
 
-/// 我的 › 隐私锁
+/// 我的 › 隐私锁（v0.63.0 起也管私密书架的开关）
 struct AppLockSettingsView: View {
     @AppStorage(AppLock.key) private var enabled = false
+    @ObservedObject private var privacy = PrivateShelf.shared
     @State private var message: String?
+    @State private var confirmDisablePrivate = false
+
+    private var privateFooter: String {
+        var text = "开启时，设为私密的书不出现在书架、书架搜索、全文搜索、笔记、统计的书目和回收站里，也不会在启动时被自动打开。"
+            + "长按书架左上角的「书架」（或「…」菜单里的「私密书架」），用\(AppLock.biometryName)验证后在「私密」页签查看；"
+            + "退到后台或解锁 5 分钟后自动重新隐藏。在书架长按一本书选「设为私密」，或批量选择后在「更多」里设置。"
+        if !PrivateShelf.deviceHasPasscode {
+            text += "\n这台设备没有设置锁屏密码，查看私密书时无法要求验证。"
+        }
+        return text
+    }
 
     var body: some View {
         MinePage(title: "隐私锁") {
@@ -154,8 +166,28 @@ struct AppLockSettingsView: View {
                 }))
                 .frame(minHeight: 50)
             }
+            MinePageSection(title: "私密书架", footer: privateFooter) {
+                Toggle("私密书架", isOn: Binding(get: { privacy.enabled }, set: { newValue in
+                    if newValue {
+                        privacy.setEnabled(true) { _, _ in }
+                    } else {
+                        // 关闭要先确认，再验证一次
+                        confirmDisablePrivate = true
+                    }
+                }))
+                .frame(minHeight: 50)
+            }
         }
-        .alert("无法开启", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+        .confirmationDialog("关闭私密书架？", isPresented: $confirmDisablePrivate, titleVisibility: .visible) {
+            Button("关闭私密书架", role: .destructive) {
+                privacy.setEnabled(false) { ok, error in
+                    if !ok, let error { message = error }
+                }
+            }
+        } message: {
+            Text("私密书会在书架、搜索、笔记和统计里照常显示。私密标记保留，重新打开后这些书再次隐藏。")
+        }
+        .alert("没有完成", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("好", role: .cancel) {}
         } message: {
             Text(message ?? "")

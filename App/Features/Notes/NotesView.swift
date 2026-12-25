@@ -9,7 +9,10 @@ struct NotesView: View {
     @Environment(\.modelContext) private var context
     @Environment(\.colorScheme) private var colorScheme
     @Query(sort: [SortDescriptor(\Annotation.createdAt, order: .reverse)]) private var annotations: [Annotation]
-    @Query private var books: [Book]
+    @Query private var allBooks: [Book]
+    @ObservedObject private var privacy = PrivateShelf.shared
+    /// 私密书架锁着时，私密书的笔记不显示（v0.63.0）
+    private var books: [Book] { privacy.visible(allBooks) }
 
     private enum Kind: String, CaseIterable, Identifiable {
         case all = "全部", highlights = "划线", thoughts = "想法", bookmarks = "书签"

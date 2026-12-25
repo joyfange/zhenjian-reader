@@ -6,7 +6,10 @@ struct LibrarySearchView: View {
     /// 只在点按时读（开书取纸色等），不订阅变化（见 ReaderSettings.shared）
     private var settings: ReaderSettings { .shared }
     @Environment(\.colorScheme) private var colorScheme
-    @Query private var books: [Book]
+    @Query private var allBooks: [Book]
+    @ObservedObject private var privacy = PrivateShelf.shared
+    /// 私密书架锁着时，私密书不参与书名和正文搜索（v0.63.0）
+    private var books: [Book] { privacy.visible(allBooks) }
     @AppStorage("search.recent") private var recentRaw = ""
 
     @State private var query = ""
@@ -20,6 +23,9 @@ struct LibrarySearchView: View {
         let title: String
         let hits: [SearchHit]
     }
+
+    /// 搜完以后私密书又藏起来了：它的结果也不再显示
+    private var shownResults: [BookResult] { results.filter { !privacy.isHidden($0.id) } }
 
     private var recent: [String] { recentRaw.split(separator: "\n").map(String.init) }
 
@@ -72,7 +78,7 @@ struct LibrarySearchView: View {
                     if !searching && searchedQuery == query.trimmingCharacters(in: .whitespaces) && results.isEmpty {
                         Text("正文里没有找到").foregroundStyle(.secondary)
                     }
-                    ForEach(results) { result in
+                    ForEach(shownResults) { result in
                         Section {
                             ForEach(result.hits) { hit in
                                 Button {

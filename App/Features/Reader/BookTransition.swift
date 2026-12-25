@@ -8,7 +8,7 @@ import UIKit
 final class BookTransitionCenter: ObservableObject {
     static let shared = BookTransitionCenter()
 
-    /// 动画进行中藏起的那一个封面（书架格子、继续阅读卡片、详情页各是一个来源，只藏动画里那一个）
+    /// 动画进行中藏起的那一个封面（书架格子、系列页格子、详情页各是一个来源，只藏动画里那一个）
     @Published var hiddenSource: String?
 
     /// v0.61.2 之前唯一的位置来源：SwiftUI GeometryReader 记下的全局坐标。只在它变化时更新，
@@ -86,7 +86,7 @@ final class BookTransitionCenter: ObservableObject {
 
     /// 开书：在窗口里、当前看得见一大半的封面。先找点的那个来源（slot），再找这本书的其他来源
     func openSource(for id: UUID, slot: String?, in window: UIWindow) -> (frame: CGRect, anchor: BookTransitionAnchorView?)? {
-        let slots = ([slot].compactMap { $0 } + ["cell", "detail", "continue"]).reduce(into: [String]()) {
+        let slots = ([slot].compactMap { $0 } + ["cell", "detail", "series"]).reduce(into: [String]()) {
             if !$0.contains($1) { $0.append($1) }
         }
         for slot in slots {
@@ -187,7 +187,7 @@ struct BookTransitionSource: ViewModifier {
 }
 
 extension View {
-    /// slot：同一本书在屏幕上可能有几个封面（书架格子 cell、继续阅读卡片 continue、详情页 detail），各登记各的
+    /// slot：同一本书在屏幕上可能有几个封面（书架格子 cell、系列页格子 series、详情页 detail），各登记各的
     func bookTransitionSource(_ id: UUID, slot: String = "cell") -> some View {
         modifier(BookTransitionSource(id: id, slot: slot))
     }
@@ -382,7 +382,7 @@ enum BookOpener {
 
     /// 播放开书动画。
     /// - fromCover：false 时（统计、笔记、搜索、启动时继续阅读）屏幕上没有这本书的封面，直接呈现
-    /// - slot：点的是哪一个封面（书架格子、继续阅读卡片、详情页）
+    /// - slot：点的是哪一个封面（书架格子、系列页格子、详情页）
     /// - brightness：阅读亮度（跟随系统时为 nil）：在翻书后半段调好，书翻开铺满时已经是阅读亮度
     /// - preparePage：排好阅读页第一页并返回它（铺满屏幕大小的视图）；翻书途中贴到纸面上，书翻开时落在排好的正文上
     static func open(bookID: UUID, slot: String?, fromCover: Bool, coverImage: UIImage?, paperColor: UIColor,

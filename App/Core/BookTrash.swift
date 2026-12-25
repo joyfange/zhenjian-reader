@@ -126,10 +126,6 @@ final class BookTrash: ObservableObject {
         removeRecord(id)
     }
 
-    func purgeAll() {
-        for entry in entries { purge(entry) }
-    }
-
     /// 启动时：超过 30 天的彻底删除
     func purgeExpired() {
         reload()

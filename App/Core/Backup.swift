@@ -124,6 +124,9 @@ struct BackupManifest: Codable {
         /// v0.62.0 起：手动阅读状态、正文字数（旧备份没有这两项，读出来是 nil）
         var statusRaw: String? = nil
         var wordCount: Int? = nil
+        /// v0.63.0 起：评分、短评（旧备份没有，读出来是 nil）
+        var rating: Int? = nil
+        var review: String? = nil
     }
 
     struct AnnotationRecord: Codable {
@@ -156,7 +159,8 @@ extension BackupManifest.BookRecord {
         self.init(id: book.id, title: book.title, author: book.author, format: book.format, addedAt: book.addedAt,
                   lastReadAt: book.lastReadAt, chapterIndex: book.chapterIndex, chapterOffset: book.chapterOffset,
                   progress: book.progress, chapterCount: book.chapterCount, currentChapterTitle: book.currentChapterTitle,
-                  fileSize: book.fileSize, coverPath: book.coverPath, statusRaw: book.statusRaw, wordCount: book.wordCount)
+                  fileSize: book.fileSize, coverPath: book.coverPath, statusRaw: book.statusRaw, wordCount: book.wordCount,
+                  rating: book.rating, review: book.review)
     }
 
     @MainActor
@@ -182,6 +186,9 @@ extension BackupManifest.BookRecord {
         book.statusRaw = statusRaw
         // 旧备份没有字数：保留本机已有的（没有就是 0，之后后台补算）
         if let wordCount { book.wordCount = wordCount }
+        // 旧备份没有评分、短评：保留本机已有的
+        if let rating { book.rating = min(max(rating, 0), 5) }
+        if let review { book.review = review }
     }
 }
 
@@ -375,6 +382,7 @@ enum BackupManager {
         ReplaceRuleStore.shared.reload()
         HighlightColors.invalidate()
         ShelfStore.shared.reload()
+        PrivateShelf.shared.reloadSettings()
         ReadingStatsStore.shared.reload()
         // 回收站（v0.62.0）：备份里的 Documents/Trash 已经解出来了，重新读一遍；
         // 备份里这本书还在书架上、本机却已经进了回收站的，以书架上的为准，回收站里那条去掉（文件不删，书在用）

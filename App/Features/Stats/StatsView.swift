@@ -13,8 +13,10 @@ struct StatsView: View {
     @State private var paletteIndex = Int.random(in: 0..<StatsPalette.heroes.count)
     @State private var showRecords = false
     private var heroColors: [Color] { StatsPalette.heroes[paletteIndex % StatsPalette.heroes.count] }
+    /// 成就按全部的书算（锁上私密书架不会让成就消失）；列书名的地方用 visibleBooks
     @Query private var books: [Book]
     @Query private var annotations: [Annotation]
+    @ObservedObject private var privacy = PrivateShelf.shared
     @AppStorage("stats.dailyGoal") private var dailyGoal = 30
     @State private var period: Period = .week
     @State private var selectedBar: Date?
@@ -31,8 +33,10 @@ struct StatsView: View {
         return calendar
     }
 
+    /// 书名、封面出现的地方（读了哪些书、某天读了什么）：私密书架锁着时不含私密书（v0.63.0）。
+    /// 时长总数照算（只是数字，不露书名）
     private var bookMap: [UUID: Book] {
-        Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        Dictionary(privacy.visible(books).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     /// 时间范围的起止日
@@ -685,7 +689,9 @@ struct ReadRecordsView: View {
     /// 只在点按时读（开书取纸色等），不订阅变化（见 ReaderSettings.shared）
     private var settings: ReaderSettings { .shared }
     @Environment(\.colorScheme) private var colorScheme
-    @Query private var books: [Book]
+    @Query private var allBooks: [Book]
+    @ObservedObject private var privacy = PrivateShelf.shared
+    private var books: [Book] { privacy.visible(allBooks) }
     @State private var query = ""
     @State private var sort: Sort = .time
     @State private var isSelecting = false

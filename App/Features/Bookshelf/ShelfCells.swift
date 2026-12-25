@@ -17,6 +17,46 @@ enum BookFormatName {
     }
 }
 
+/// 书架网格的列（v0.63.0 抽出来：系列页的各卷网格用同一套列数、间距）
+enum ShelfGridLayout {
+    static let spacing: CGFloat = 16
+
+    /// 经典主题按屏幕自适应；外观主题 › 书架 设置了固定列数
+    static func columns(_ theme: AppTheme) -> [GridItem] {
+        if theme.isStandard {
+            return [GridItem(.adaptive(minimum: 96, maximum: 140), spacing: spacing, alignment: .top)]
+        }
+        let count = min(max(theme.customization.shelfColumns, 2), 6)
+        return Array(repeating: GridItem(.flexible(), spacing: spacing, alignment: .top), count: count)
+    }
+
+    /// 外观主题设置的封面宽度上限（经典主题不限）
+    static func coverMaxWidth(_ theme: AppTheme) -> CGFloat? {
+        theme.isStandard ? nil : CGFloat(theme.customization.coverWidth)
+    }
+}
+
+/// 小星级（v0.63.0）：评过分的书在格子、列表里显示，没评分时什么都不画
+struct StarRow: View {
+    let rating: Int
+    var size: CGFloat = 8
+
+    var body: some View {
+        let value = min(max(rating, 0), 5)
+        if value > 0 {
+            HStack(spacing: 1) {
+                ForEach(0..<5, id: \.self) { index in
+                    Image(systemName: index < value ? "star.fill" : "star")
+                        .font(.system(size: size, weight: .semibold))
+                }
+            }
+            .foregroundStyle(Color.orange)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(value) 星")
+        }
+    }
+}
+
 /// 网格里的一本书：封面，下面紧贴书名（一行）、作者（没有作者时显示格式）、进度
 struct BookGridCell: View {
     let book: Book
@@ -36,10 +76,14 @@ struct BookGridCell: View {
                 .font(.themed(.caption2))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-            Text(book.progressLabel)
-                .font(.themed(.caption2))
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
+            HStack(spacing: 4) {
+                Text(book.progressLabel)
+                    .font(.themed(.caption2))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                StarRow(rating: book.stars, size: 7)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
@@ -150,6 +194,8 @@ struct BookListCard: View {
                             .font(.themed(.caption2))
                             .foregroundStyle(.secondary)
                     }
+                    StarRow(rating: book.stars, size: 9)
+                        .fixedSize()
                 }
                 Text("\(book.author.isEmpty ? "作者未知" : book.author) · \(unreadCount) 章未读")
                     .font(.themed(.subheadline))
@@ -217,73 +263,6 @@ struct SeriesListCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .glassPanel(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-    }
-}
-
-/// 书架顶部的「继续阅读」卡片：小封面 + 书名 / 章节 / 细进度条 / 预计剩余 + 圆形继续按钮
-struct ContinueReadingCard: View {
-    let book: Book
-    /// 「还需约 3.5 小时」（没有字数时为 nil，显示读到第几章）
-    var remaining: String? = nil
-    let action: () -> Void
-    @Environment(\.appTheme) private var appTheme
-
-    private var progress: Double { min(max(book.progress, 0), 1) }
-    private var tint: Color { ThemeTint.fill(appTheme) }
-
-    private var footnote: String {
-        if let remaining { return remaining }
-        let total = max(book.chapterCount, 1)
-        return book.format == "pdf" ? "第 \(book.chapterIndex + 1) / \(total) 页" : "第 \(book.chapterIndex + 1) / \(total) 章"
-    }
-
-    var body: some View {
-        HStack(spacing: 12) {
-            BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
-                .frame(width: 44, height: 62)
-                // 点继续阅读卡片时从这张小封面翻开
-                .bookTransitionSource(book.id, slot: "continue")
-            VStack(alignment: .leading, spacing: 3) {
-                Text(book.title).font(.themed(.subheadline).weight(.semibold)).lineLimit(1)
-                Text(book.currentChapterTitle.isEmpty ? "第 \(book.chapterIndex + 1) 章" : book.currentChapterTitle)
-                    .font(.themed(.caption))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                HStack(spacing: 8) {
-                    GeometryReader { proxy in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.primary.opacity(0.1))
-                            Capsule().fill(tint).frame(width: max(proxy.size.width * progress, progress > 0 ? 3 : 0))
-                        }
-                    }
-                    .frame(height: 3)
-                    Text(String(format: "%.0f%%", progress * 100))
-                        .font(.themed(.caption2).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.top, 2)
-                Text(footnote)
-                    .font(.themed(.caption2))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Button(action: action) {
-                Image(systemName: "play.fill")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(appTheme.isStandard ? Color(uiColor: .systemBackground) : .white)
-                    .frame(width: 38, height: 38)
-                    .background(Circle().fill(tint))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("继续阅读")
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .onTapGesture(perform: action)
-        .glassPanel(in: RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true)
     }
 }
 

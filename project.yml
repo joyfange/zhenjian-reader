@@ -7,7 +7,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.62.0"
+    MARKETING_VERSION: "0.63.0"
     CURRENT_PROJECT_VERSION: "1"
 targets:
   ZhenjianReader:
@@ -32,7 +32,7 @@ targets:
           UIApplicationSupportsMultipleScenes: false
         UIFileSharingEnabled: true
         NSPhotoLibraryAddUsageDescription: 保存书中的插图和摘抄卡片到相册
-        NSFaceIDUsageDescription: 用面容 ID 解锁枕简
+        NSFaceIDUsageDescription: 用面容 ID 解锁枕简和私密书架
         NSLocalNetworkUsageDescription: 局域网传书需要让同一 Wi-Fi 下的电脑访问手机
         UIBackgroundModes:
           - audio

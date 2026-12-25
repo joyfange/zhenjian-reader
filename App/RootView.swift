@@ -18,9 +18,9 @@ final class AppRouter: ObservableObject {
     private init() {}
 
     /// fromCover：从屏幕上这本书的封面翻开（书架、详情页）；其他页面直接打开
-    /// slot：点的是哪一个封面（书架格子 cell、继续阅读卡片 continue、详情页 detail）
+    /// slot：点的是哪一个封面（书架格子 cell、系列页格子 series、详情页 detail）
     func open(_ book: Book, paperColor: UIColor, jump: Jump? = nil, fromCover: Bool = true, slot: String? = nil) {
-        // 开书动画还在播（连点两本书、点了书又马上点继续阅读）：不再开第二本
+        // 开书动画还在播（连点两本书、点了书又马上点另一本）：不再开第二本
         guard openBook == nil, !BookOpener.isAnimating else { return }
         pendingJump = jump.map { (book.id, $0) }
         let cover = BookStorage.coverURL(relativePath: book.coverPath).flatMap { ReaderImageCache.image(at: $0.path) }
@@ -270,9 +270,9 @@ struct RootView: View {
         }
         // 回收站：超过 30 天的书启动时彻底删除（v0.62.0）
         BookTrash.shared.purgeExpired()
-        // 启动时继续阅读：打开最近读的那本「正在读」的书（v0.62.0 起读完、弃置、想读的书不会被自动打开，和书架的继续阅读卡组一致）
+        // 启动时继续阅读：打开最近读的那本「正在读」的书（读完、弃置、想读的书不会被自动打开；v0.63.0 起私密书架隐藏着的书也不会）
         guard resumeLastBook, onboarded, router.openBook == nil,
-              let book = books.filter({ $0.lastReadAt != nil && $0.effectiveStatus == .reading })
+              let book = PrivateShelf.shared.visible(books).filter({ $0.lastReadAt != nil && $0.effectiveStatus == .reading })
                 .max(by: { ($0.lastReadAt ?? .distantPast) < ($1.lastReadAt ?? .distantPast) }) else { return }
         // 等界面先出来再开书
         try? await Task.sleep(nanoseconds: 450_000_000)

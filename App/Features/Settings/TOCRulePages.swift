@@ -21,7 +21,7 @@ struct TOCRulesView: View {
     @State private var importAddress = ""
     @State private var importing = false
 
-    private var txtBooks: [Book] { books.filter { $0.format == "txt" } }
+    private var txtBooks: [Book] { PrivateShelf.shared.visible(books).filter { $0.format == "txt" } }
 
     private var filtered: [TXTTocRule] {
         let keyword = search.trimmingCharacters(in: .whitespaces)

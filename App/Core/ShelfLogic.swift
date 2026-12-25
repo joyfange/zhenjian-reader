@@ -124,12 +124,20 @@ enum ReadingPace {
         return value.isFinite ? min(max(value, 100), 3000) : defaultCharsPerMinute
     }
 
-    /// 「还需约 3.5 小时」；没有字数或已读完时为 nil
-    static func remaining(for book: Book, charsPerMinute: Double) -> String? {
+    /// 这本书还要读多少分钟；没有字数或已读完时为 nil
+    static func remainingMinutes(for book: Book, charsPerMinute: Double) -> Double? {
         guard book.wordCount > 0, book.effectiveStatus != .finished, charsPerMinute > 0 else { return nil }
         let left = Double(book.wordCount) * (1 - min(max(book.progress, 0), 1))
         guard left > 0 else { return nil }
-        let minutes = left / charsPerMinute
+        return left / charsPerMinute
+    }
+
+    /// 「还需约 3.5 小时」；没有字数或已读完时为 nil
+    static func remaining(for book: Book, charsPerMinute: Double) -> String? {
+        remainingMinutes(for: book, charsPerMinute: charsPerMinute).map { label(minutes: $0) }
+    }
+
+    static func label(minutes: Double) -> String {
         if minutes < 1 { return "还需不到 1 分钟" }
         if minutes < 60 { return "还需约 \(Int(minutes.rounded())) 分钟" }
         let hours = minutes / 60

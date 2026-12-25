@@ -23,6 +23,10 @@ final class Book {
     var statusRaw: String? = nil
     /// 正文字数（v0.62.0 新增，带默认值）：0 = 还没统计；-1 = 统计过但没有文字（PDF、漫画、读不出文字）
     var wordCount: Int = 0
+    /// 评分（v0.63.0 新增，带默认值）：0 = 未评，1–5 星
+    var rating: Int = 0
+    /// 短评（v0.63.0 新增，带默认值）：空 = 没写
+    var review: String = ""
 
     init(id: UUID = UUID(), title: String, author: String, format: String, chapterCount: Int, fileSize: Int) {
         self.id = id
@@ -65,6 +69,9 @@ final class Book {
 
     /// 书架上显示、筛选用的状态：手动设置优先，否则按进度推算
     var effectiveStatus: BookStatus { manualStatus ?? autoStatus }
+
+    /// 评分限定在 0…5（手改备份、旧数据都按这个读）
+    var stars: Int { min(max(rating, 0), 5) }
 }
 
 /// 阅读状态（v0.62.0）。unread 只由推算得出（没打开过），不能手动设置

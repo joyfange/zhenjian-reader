@@ -4,9 +4,13 @@ import SwiftData
 import PhotosUI
 import UniformTypeIdentifiers
 
-/// 书架分类页签（v0.62.0：全部 / 正在读 / 想读 / 未读 / 已读完 / 弃置，按书的阅读状态分）
+/// 书架分类页签（v0.62.0：全部 / 正在读 / 想读 / 未读 / 已读完 / 弃置，按书的阅读状态分；
+/// v0.63.0 加「私密」：私密书架解锁后才出现，只放私密书）
 enum ShelfFilter: String, CaseIterable, Identifiable {
-    case all, reading, want, unread, finished, abandoned
+    case all, reading, want, unread, finished, abandoned, secret
+
+    /// 平时显示的页签（不含「私密」）
+    static let standard: [ShelfFilter] = [.all, .reading, .want, .unread, .finished, .abandoned]
 
     var id: String { rawValue }
     var name: String {
@@ -17,12 +21,13 @@ enum ShelfFilter: String, CaseIterable, Identifiable {
         case .unread: return "未读"
         case .finished: return "已读完"
         case .abandoned: return "弃置"
+        case .secret: return "私密"
         }
     }
 
     var status: BookStatus? {
         switch self {
-        case .all: return nil
+        case .all, .secret: return nil
         case .reading: return .reading
         case .want: return .want
         case .unread: return .unread
@@ -121,6 +126,9 @@ struct BookshelfView: View {
     @AppStorage("shelf.sortReversed") private var sortReversed = false
     @ObservedObject private var router = AppRouter.shared
     @ObservedObject private var shelfStore = ShelfStore.shared
+    @ObservedObject private var privacy = PrivateShelf.shared
+    /// 第一次把书设为私密时提示一次怎么找回来
+    @AppStorage("shelf.privateHintShown") private var privateHintShown = false
     @State private var detailBook: Book?
     @State private var seriesPage: UUID?
     @State private var searchText = ""
@@ -154,10 +162,20 @@ struct BookshelfView: View {
     @State private var coverTarget: Book?
     @State private var showCoverPicker = false
     @State private var coverItem: PhotosPickerItem?
+    /// 随便翻一本（v0.63.0）
+    @State private var randomPick: RandomPickRequest?
+    /// 标为已读完后弹评分卡的那本书（v0.63.0，只在单本操作时弹）
+    @State private var ratingBook: Book?
     @State private var promptQueue: [ShelfPrompt] = []
     @State private var activePrompt: ShelfPrompt?
 
-    private var filter: ShelfFilter { ShelfFilter(rawValue: filterRaw) ?? .all }
+    /// 「私密」页签现在可用：私密书架开着、已解锁、页签行显示着
+    private var showsSecretTab: Bool { privacy.enabled && privacy.unlocked && showsShelfGroups }
+
+    private var filter: ShelfFilter {
+        let value = ShelfFilter(rawValue: filterRaw) ?? .all
+        return value == .secret && !showsSecretTab ? .all : value
+    }
     private var sort: ShelfSort { ShelfSort(rawValue: sortRaw) ?? .recent }
     private var sortAscending: Bool { sort.defaultAscending != sortReversed }
 
@@ -214,9 +232,21 @@ struct BookshelfView: View {
         return shelfStore.tagList(of: book.id).contains { $0.name.localizedCaseInsensitiveContains(query) }
     }
 
+    /// 这个页签用到的书（v0.63.0）：「私密」页签只有私密书；其他页签不含私密书（解锁了也不混进来，私密书只在「私密」页签里）。
+    /// 私密书架关掉时全部照常显示；页签行不显示（没有「私密」页签可去）时，解锁后私密书混在书架里
+    private func pool(for tab: ShelfFilter) -> [Book] {
+        guard privacy.enabled else { return tab == .secret ? [] : books }
+        let ids = shelfStore.privateIDs
+        if tab == .secret { return ids.isEmpty ? [] : books.filter { ids.contains($0.id) } }
+        guard !ids.isEmpty else { return books }
+        if privacy.unlocked && !showsShelfGroups { return books }
+        return books.filter { !ids.contains($0.id) }
+    }
+
     /// 书架上要显示的格子（已排好序）
     private func makeEntries() -> [ShelfEntry] {
         let tab = showsShelfGroups ? filter : .all
+        let books = pool(for: tab)
         let base = books.filter { passesPanel($0) && tab.contains($0) }
         let query = activeSearch
         var entries: [ShelfEntry] = []
@@ -302,7 +332,19 @@ struct BookshelfView: View {
             return order(ma.reduce(0) { $0 + max($1.wordCount, 0) }, mb.reduce(0) { $0 + max($1.wordCount, 0) })
         case .fileSize:
             return order(ma.reduce(0) { $0 + max($1.fileSize, 0) }, mb.reduce(0) { $0 + max($1.fileSize, 0) })
+        case .rating:
+            let x = Self.rating(of: ma), y = Self.rating(of: mb)
+            // 没评分的排在最后（不管升降）
+            if (x == 0) != (y == 0) { return (x == 0) == sortAscending ? .orderedDescending : .orderedAscending }
+            return order(x, y)
         }
+    }
+
+    /// 评分排序用：单本是它的星数；系列是评过分的卷的平均分（一卷都没评为 0）
+    private static func rating(of members: [Book]) -> Double {
+        let rated = members.map(\.stars).filter { $0 > 0 }
+        guard !rated.isEmpty else { return 0 }
+        return Double(rated.reduce(0, +)) / Double(rated.count)
     }
 
     private func progress(of entry: ShelfEntry) -> Double {
@@ -324,16 +366,11 @@ struct BookshelfView: View {
         return ids
     }
 
-    /// 继续阅读卡组：正在读的书，最近读的在前，最多 5 本
-    private var continueBooks: [Book] {
-        let reading = books.filter { $0.effectiveStatus == .reading && $0.lastReadAt != nil }
-        return Array(reading.sorted { ($0.lastReadAt ?? .distantPast) > ($1.lastReadAt ?? .distantPast) }.prefix(5))
-    }
-
-    /// 页签上的计数：在分组、标签条件之内数
+    /// 页签上的计数：在分组、标签条件之内数（私密书只算在「私密」页签里）
     private func counts() -> [ShelfFilter: Int] {
         var result: [ShelfFilter: Int] = [:]
-        for book in books where passesPanel(book) {
+        if showsSecretTab { result[.secret] = pool(for: .secret).filter { passesPanel($0) }.count }
+        for book in pool(for: .all) where passesPanel(book) {
             result[.all, default: 0] += 1
             switch book.effectiveStatus {
             case .reading: result[.reading, default: 0] += 1
@@ -358,6 +395,13 @@ struct BookshelfView: View {
         .onChange(of: groupRaw) { _, _ in pruneSelection() }
         .onChange(of: tagsRaw) { _, _ in pruneSelection() }
         .onChange(of: searchText) { _, _ in pruneSelection() }
+        // 私密书架重新隐藏（退后台、满 5 分钟、手动）或关掉：离开「私密」页签，收起这些书的详情页和菜单
+        .onChange(of: showsSecretTab) { _, shows in
+            if !shows, filterRaw == ShelfFilter.secret.rawValue { filterRaw = ShelfFilter.all.rawValue }
+        }
+        .onChange(of: privacy.hiding) { _, hiding in
+            if hiding { privateDidHide() }
+        }
         .onAppear(perform: migrateLegacyFilter)
         // 存量书的字数后台补算（v0.62.0）
         .task(id: books.count) { WordCountBackfill.run(context: context) }
@@ -372,7 +416,28 @@ struct BookshelfView: View {
                                   showTags: $showTags, showTrash: $showTrash, showFilterPanel: $showFilterPanel,
                                   tagTargets: $tagTargets, groupRaw: $groupRaw, tagsRaw: $tagsRaw,
                                   presentImporter: presentImporter, importFiles: importFiles, showError: showError))
-        return promptLayer(confirmLayer(alertLayer(sheeted), entries: entries))
+        return extrasLayer(promptLayer(confirmLayer(alertLayer(sheeted), entries: entries)))
+    }
+
+    /// v0.63.0：随便翻一本、评分卡
+    private func extrasLayer<V: View>(_ content: V) -> some View {
+        content
+            .sheet(item: $randomPick) { request in
+                RandomBookSheet(candidates: request.candidates) { book in
+                    randomPick = nil
+                    // 等抽书卡收起后再翻书（从书架上这本书的格子翻开；格子不在屏幕上时从屏幕中间翻开）
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { open(book) }
+                }
+                .presentationDetents([.height(470), .large])
+                .presentationDragIndicator(.visible)
+                .glassSheetBackground()
+            }
+            .sheet(item: $ratingBook) { book in
+                BookRatingSheet(book: book, afterFinishing: true)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .glassSheetBackground()
+            }
     }
 
     private func mainContent(_ entries: [ShelfEntry]) -> some View {
@@ -506,7 +571,8 @@ struct BookshelfView: View {
         if filterRaw.hasPrefix("group:") {
             groupRaw = String(filterRaw.dropFirst(6))
             filterRaw = ShelfFilter.all.rawValue
-        } else if ShelfFilter(rawValue: filterRaw) == nil {
+        } else if ShelfFilter(rawValue: filterRaw) == nil || filterRaw == ShelfFilter.secret.rawValue {
+            // 「私密」页签不跨启动保留（启动时私密书架总是锁着的）
             filterRaw = ShelfFilter.all.rawValue
         }
         // 失效的标签从保存的选择里去掉
@@ -580,12 +646,26 @@ struct BookshelfView: View {
         #endif
     }
 
+    /// 长按「书架」：验证后显示私密书（已解锁时长按 = 重新隐藏）。解锁期间标题旁有一把打开的锁
     private var shelfTitle: some View {
-        Text("书架")
-            .font(.themed(.title2).weight(.bold))
-            .foregroundStyle(.primary)
-            .fixedSize()
-            .accessibilityAddTraits(.isHeader)
+        HStack(spacing: 6) {
+            Text("书架")
+                .font(.themed(.title2).weight(.bold))
+            if privacy.enabled && privacy.unlocked {
+                Image(systemName: "lock.open.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("私密书已显示")
+            }
+        }
+        .foregroundStyle(.primary)
+        .fixedSize()
+        .contentShape(Rectangle())
+        .onLongPressGesture(minimumDuration: 0.5) {
+            guard privacy.enabled else { return }
+            togglePrivateShelf()
+        }
+        .accessibilityAddTraits(.isHeader)
     }
 
     private var moreMenu: some View {
@@ -596,6 +676,16 @@ struct BookshelfView: View {
             Button { showGroups = true } label: { Label("管理分组", systemImage: "folder") }
             Button { showTags = true } label: { Label("管理标签", systemImage: "tag") }
             Button { showTrash = true } label: { Label("回收站", systemImage: "trash") }
+            Button { startRandomPick() } label: { Label("随便翻一本", systemImage: "dice") }
+            if privacy.enabled {
+                Button { togglePrivateShelf() } label: {
+                    if privacy.unlocked {
+                        Label("隐藏私密书", systemImage: "lock")
+                    } else {
+                        Label("私密书架", systemImage: "lock.open")
+                    }
+                }
+            }
             Divider()
             Picker("布局", selection: Binding(get: { gridMode }, set: { value in
                 withAnimation(.easeInOut(duration: 0.2)) { gridMode = value }
@@ -629,22 +719,19 @@ struct BookshelfView: View {
         .accessibilityLabel("更多")
     }
 
+    /// 书架主体：标题（导航栏）→ 搜索框 → 分类页签 → 书格（v0.63.0 去掉了继续阅读卡组，最近读的书就是「最近阅读」排序的第一本）
     private func shelf(_ entries: [ShelfEntry]) -> some View {
-        let continuing = (activeSearch.isEmpty && !selecting) ? continueBooks : []
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
                 if showsShelfSearch {
                     shelfSearchField
                         .padding(.horizontal, 16)
-                }
-                if !continuing.isEmpty {
-                    continueSection(continuing)
                 }
                 if showsShelfGroups {
                     tabsRow
                 }
                 if entries.isEmpty {
-                    Text(activeSearch.isEmpty ? "这个分类里还没有书" : "没有找到相关的书")
+                    Text(emptyText)
                         .font(.themed(.subheadline))
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
@@ -660,6 +747,12 @@ struct BookshelfView: View {
             .padding(.top, 4)
             .padding(.bottom, 24)
         }
+    }
+
+    private var emptyText: String {
+        if !activeSearch.isEmpty { return "没有找到相关的书" }
+        if showsShelfGroups && filter == .secret { return "还没有私密书。长按一本书，选「设为私密」" }
+        return "这个分类里还没有书"
     }
 
     private var shelfSearchField: some View {
@@ -683,42 +776,15 @@ struct BookshelfView: View {
         .glassPanel(in: Capsule())
     }
 
-    /// 继续阅读：一本时铺满一行；多本时横滑卡组（每张占屏宽 85%，露出下一张的边）
-    @ViewBuilder
-    private func continueSection(_ items: [Book]) -> some View {
-        let pace = ReadingPace.charsPerMinute(books: books)
-        if items.count == 1, let book = items.first {
-            ContinueReadingCard(book: book, remaining: ReadingPace.remaining(for: book, charsPerMinute: pace)) {
-                open(book, slot: "continue")
-            }
-            .padding(.horizontal, 16)
-        } else {
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 10) {
-                    ForEach(items) { book in
-                        ContinueReadingCard(book: book, remaining: ReadingPace.remaining(for: book, charsPerMinute: pace)) {
-                            open(book, slot: "continue")
-                        }
-                        .containerRelativeFrame(.horizontal) { width, _ in width * 0.85 }
-                    }
-                }
-                .scrollTargetLayout()
-                .padding(.vertical, 2)
-            }
-            .scrollTargetBehavior(.viewAligned)
-            .contentMargins(.horizontal, 16, for: .scrollContent)
-            .scrollClipDisabled()
-        }
-    }
-
     /// 分类页签行：文字页签横滑，右侧固定一个筛选按钮（分组、标签）
     private var tabsRow: some View {
         let counts = counts()
         let tint = ThemeTint.fill(appTheme)
+        let tabs: [ShelfFilter] = showsSecretTab ? ShelfFilter.standard + [ShelfFilter.secret] : ShelfFilter.standard
         return HStack(spacing: 4) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 18) {
-                    ForEach(ShelfFilter.allCases) { item in
+                    ForEach(tabs) { item in
                         let selected = item == filter
                         let count = counts[item] ?? 0
                         Button {
@@ -789,17 +855,8 @@ struct BookshelfView: View {
         .accessibilityLabel(count > 0 ? "筛选，已选 \(count) 项" : "筛选")
     }
 
-    /// 经典主题按屏幕自适应；外观主题 › 书架 设置了固定列数
-    private var gridColumns: [GridItem] {
-        if appTheme.isStandard {
-            return [GridItem(.adaptive(minimum: 96, maximum: 140), spacing: 16, alignment: .top)]
-        }
-        let count = min(max(appTheme.customization.shelfColumns, 2), 6)
-        return Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: count)
-    }
-
     private func gridView(_ entries: [ShelfEntry]) -> some View {
-        LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 16) {
+        LazyVGrid(columns: ShelfGridLayout.columns(appTheme), alignment: .leading, spacing: ShelfGridLayout.spacing) {
             ForEach(entries) { entry in
                 shelfItem(entry) {
                     Group {
@@ -808,7 +865,7 @@ struct BookshelfView: View {
                         case .series(let item): SeriesGridCell(item: item)
                         }
                     }
-                    .frame(maxWidth: appTheme.isStandard ? nil : CGFloat(appTheme.customization.coverWidth))
+                    .frame(maxWidth: ShelfGridLayout.coverMaxWidth(appTheme))
                     .frame(maxWidth: .infinity)
                     .overlay(alignment: .topTrailing) { selectionMark(entry).padding(6) }
                     .overlay(alignment: .topLeading) { pinMark(entry).padding(4) }
@@ -909,7 +966,7 @@ struct BookshelfView: View {
             popoverRow(pinned ? "取消置顶" : "置顶", icon: pinned ? "pin.slash" : "pin") { shelfStore.togglePin(book.id) }
             Divider()
             Menu {
-                statusMenu(for: [book])
+                statusMenu(for: [book], asksRating: true)
             } label: {
                 popoverLabel("阅读状态", icon: book.effectiveStatus.icon, trailing: "chevron.right", value: book.effectiveStatus.name)
             }
@@ -936,6 +993,13 @@ struct BookshelfView: View {
                 showCoverPicker = true
             }
             Divider()
+            if privacy.enabled {
+                let isPrivate = shelfStore.isPrivate(book.id)
+                popoverRow(isPrivate ? "取消私密" : "设为私密", icon: isPrivate ? "lock.open" : "lock") {
+                    setPrivate(!isPrivate, [book.id])
+                }
+                Divider()
+            }
             popoverRow("删除", icon: "trash", role: .destructive) {
                 // 弹出层收起后再弹确认（popoverRow 已经等了 0.3 秒，再多等一点，免得和弹出层的收起动画撞上）
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { pendingDeleteBook = book }
@@ -995,14 +1059,19 @@ struct BookshelfView: View {
         .contentShape(Rectangle())
     }
 
+    /// asksRating：单本操作（长按菜单）标为已读完、这本书还没评分时，弹评分卡（批量改状态不弹）
     @ViewBuilder
-    private func statusMenu(for targets: [Book]) -> some View {
+    private func statusMenu(for targets: [Book], asksRating: Bool = false) -> some View {
         let single = targets.count == 1 ? targets.first : nil
         ForEach(BookStatus.manualCases) { status in
             Button {
                 for book in targets { BookActions.setStatus(book, status) }
                 menuEntryID = nil
                 if selecting { endSelecting() }
+                if asksRating, status == .finished, let book = single, book.stars == 0 {
+                    // 等长按菜单收起后再弹
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { ratingBook = book }
+                }
             } label: {
                 if single?.manualStatus == status {
                     Label(status.name, systemImage: "checkmark")
@@ -1156,6 +1225,19 @@ struct BookshelfView: View {
                     shelfStore.setPinned(false, for: ids)
                     endSelecting()
                 } label: { Label("取消置顶", systemImage: "pin.slash") }
+                if privacy.enabled {
+                    Divider()
+                    Button {
+                        setPrivate(true, ids)
+                        endSelecting()
+                    } label: { Label("设为私密", systemImage: "lock") }
+                    if ids.contains(where: { shelfStore.isPrivate($0) }) {
+                        Button {
+                            setPrivate(false, ids)
+                            endSelecting()
+                        } label: { Label("取消私密", systemImage: "lock.open") }
+                    }
+                }
                 Divider()
                 Button(role: .destructive) {
                     confirmBatchReset = true
@@ -1196,6 +1278,54 @@ struct BookshelfView: View {
 
     private func open(_ book: Book, slot: String = "cell") {
         router.open(book, paperColor: settings.paperColor(for: colorScheme), slot: slot)
+    }
+
+    // MARK: 私密书架、随便翻一本（v0.63.0）
+
+    private func togglePrivateShelf() {
+        guard privacy.enabled else { return }
+        if privacy.unlocked {
+            privacy.lock()
+            return
+        }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        privacy.unlock { ok, message in
+            if ok {
+                menuEntryID = nil
+                if showsShelfGroups { withAnimation(.easeInOut(duration: 0.18)) { filterRaw = ShelfFilter.secret.rawValue } }
+            } else if let message {
+                showAlert(message, title: "没有解锁")
+            }
+        }
+    }
+
+    private func setPrivate(_ on: Bool, _ ids: [UUID]) {
+        guard !ids.isEmpty else { return }
+        withAnimation { shelfStore.setPrivate(on, for: ids) }
+        if on, privacy.hiding, !privateHintShown {
+            privateHintShown = true
+            showAlert("设为私密的书不再出现在书架、搜索、笔记和统计里。长按左上角「书架」（或「…」菜单里的「私密书架」）验证后，在「私密」页签里能找到它。",
+                      title: "已设为私密")
+        }
+    }
+
+    /// 私密书重新藏起来了：收起它们的详情页、菜单，选择里去掉它们
+    private func privateDidHide() {
+        let ids = shelfStore.privateIDs
+        if let book = detailBook, ids.contains(book.id) { detailBook = nil }
+        if let id = menuEntryID, ids.contains(id) { menuEntryID = nil }
+        if let book = ratingBook, ids.contains(book.id) { ratingBook = nil }
+        pruneSelection()
+    }
+
+    /// 从未读、想读的书里抽一本（只抽看得见的书；抽书不改阅读状态）
+    private func startRandomPick() {
+        let candidates = privacy.visible(books).filter { $0.effectiveStatus == .unread || $0.effectiveStatus == .want }
+        guard !candidates.isEmpty else {
+            showAlert("书架上没有未读或想读的书。", title: "没有可抽的书")
+            return
+        }
+        randomPick = RandomPickRequest(candidates: candidates)
     }
 
     private func deleteBooks(_ targets: [Book]) {
@@ -1250,7 +1380,9 @@ struct BookshelfView: View {
     private func afterImport(_ imported: [UUID]) {
         guard !imported.isEmpty else { return }
         WordCountBackfill.run(context: context)
-        let all = (try? context.fetch(FetchDescriptor<Book>())) ?? books
+        // 私密书不参与系列提示（提示里会出现书名）
+        let hidden = shelfStore.privateIDs
+        let all = ((try? context.fetch(FetchDescriptor<Book>())) ?? books).filter { !hidden.contains($0.id) }
         for suggestion in SeriesDetector.suggestions(newIDs: Set(imported), books: all) {
             enqueue(.series(suggestion))
         }
@@ -1424,6 +1556,12 @@ private struct ShelfSheets: ViewModifier {
                     .glassSheetBackground()
             }
     }
+}
+
+/// 随便翻一本：抽书的范围（打开抽书卡时定下来）
+struct RandomPickRequest: Identifiable {
+    let id = UUID()
+    let candidates: [Book]
 }
 
 /// 要打标签的书（弹出标签多选用）

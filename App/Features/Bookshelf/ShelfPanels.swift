@@ -8,7 +8,10 @@ struct ShelfFilterPanel: View {
     @Binding var groupRaw: String
     @Binding var tagsRaw: String
     @ObservedObject private var store = ShelfStore.shared
-    @Query private var books: [Book]
+    @Query private var allBooks: [Book]
+    @ObservedObject private var privacy = PrivateShelf.shared
+    /// 计数不算藏起来的私密书（v0.63.0）
+    private var books: [Book] { privacy.visible(allBooks) }
     @Environment(\.dismiss) private var dismiss
     @State private var addingGroup = false
     @State private var addingTag = false
@@ -257,7 +260,10 @@ struct ShelfGroupsList: View {
     var closable = false
     @ObservedObject private var store = ShelfStore.shared
     /// 只数书架上的书（回收站里的书还留着分组关系，恢复时用，不算在内）
-    @Query private var books: [Book]
+    @Query private var allBooks: [Book]
+    @ObservedObject private var privacy = PrivateShelf.shared
+    /// 计数不算藏起来的私密书（v0.63.0）
+    private var books: [Book] { privacy.visible(allBooks) }
     @Environment(\.dismiss) private var dismiss
     @State private var renaming: ShelfStore.Group?
     @State private var name = ""
@@ -353,7 +359,10 @@ struct ShelfGroupsList: View {
 struct ShelfTagsList: View {
     var closable = false
     @ObservedObject private var store = ShelfStore.shared
-    @Query private var books: [Book]
+    @Query private var allBooks: [Book]
+    @ObservedObject private var privacy = PrivateShelf.shared
+    /// 计数不算藏起来的私密书（v0.63.0）
+    private var books: [Book] { privacy.visible(allBooks) }
     @Environment(\.dismiss) private var dismiss
     @State private var renaming: ShelfStore.Tag?
     @State private var name = ""
