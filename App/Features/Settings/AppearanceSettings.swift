@@ -1550,7 +1550,7 @@ struct AppearanceEffectPage: View {
                     get: { model.settings.effectiveFrostedOpacity },
                     set: { value in model.custom { $0.frostedOpacity = value } }
                 ), range: ThemeCustomization.frostedOpacityRange, step: 0.01, format: ValueSlider.percent, unit: "%",
-                note: "0% 是纯毛玻璃，越高主题卡片色越浓。", inputScale: 100, defaultValue: 0.1)
+                note: "0% 只有磨砂模糊，越高主题卡片色越浓。", inputScale: 100, defaultValue: 0.1)
             }
         case .transparent:
             AppearanceCard {
@@ -1589,9 +1589,9 @@ struct AppearanceEffectPage: View {
     private static func description(_ effect: ThemeInterfaceEffect) -> String {
         switch effect {
         case .system:
-            return "系统玻璃：iOS 26 的液态玻璃（更早的系统是毛玻璃），透出背景、不染色，最省心。"
+            return "系统：iOS 26 的液态玻璃，清透、边缘有折射高光，背后的字和图基本看得清，不染色（更早的系统是轻薄的模糊）。"
         case .frosted:
-            return "毛玻璃：把背景模糊掉，再叠一层主题卡片色。背景图再花文字也清楚，配背景图时推荐。"
+            return "毛玻璃：磨砂玻璃的质感——背景糊成一片柔和的颜色，叠一层主题卡片色，带细微颗粒和亮边。背景图再花文字也清楚，配背景图时推荐。"
         case .transparent:
             return "透明：不模糊背景，只铺一层主题卡片色，背景图看得最清楚。文字压在图上看不清时调高不透明度。"
         }
@@ -1619,6 +1619,12 @@ struct AppearanceEffectPreview: View {
             }
             .padding(.leading, 14)
             .padding(.top, 14)
+            // 卡片背后压一段字（v0.64.3）：系统玻璃下看得清、毛玻璃下糊成一片，三种效果的区别一眼能看出来
+            Text("枕上诗书闲处好，门前风景雨来佳。")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color.primary.opacity(0.75))
+                .padding(.leading, 18)
+                .padding(.top, 104)
             sampleCard
                 .padding(.leading, 26)
                 .padding(.top, 64)

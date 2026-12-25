@@ -21,8 +21,6 @@ struct ReaderView: View {
     @State private var restAnchor = Date()
     @State private var lastTurnAt = Date()
     @ObservedObject private var reminders = ReadingReminderStore.shared
-    /// 阅读设置弹窗的档位：每次打开从半屏开始，可以拉到小档（看着正文调）或全屏
-    @State private var settingsDetent: PresentationDetent = .medium
     private let onClose: () -> Void
 
     init(book: Book, settings: ReaderSettings, onClose: @escaping () -> Void) {
@@ -95,7 +93,8 @@ struct ReaderView: View {
                         ReadAloudPanel(vm: vm, speech: vm.speech) { vm.showReadAloud = false }
                             .readerOverlayFrame(vm, ReaderViewModel.OverlayKey.readAloud)
                     }
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    // 只滑入、不叠透明度渐变（v0.64.3）：整块玻璃面板边滑边淡入时和后面的正文叠成重影；面板本来就从底边出来
+                    .transition(.move(edge: .bottom))
                     .readerChrome(dark: palette.isDark)
                 }
                 if let toast = vm.bookmarkToast {
@@ -308,10 +307,7 @@ struct ReaderView: View {
                                 focus: vm.settingsFocus, sampleTitle: vm.currentChapterTitle, bookID: vm.book.id.uuidString,
                                 sampleBody: vm.currentChapterSample, bookChapters: vm.chapterTitles,
                                 chapterSource: vm.titleChapterSource)
-                .readerSettingsSheet(detent: $settingsDetent)
-        }
-        .onChange(of: vm.showSettings) { _, shown in
-            if shown { settingsDetent = .medium }
+                .readerSettingsSheet(detent: $vm.settingsDetent)
         }
     }
 
@@ -448,13 +444,16 @@ struct ReaderMenu: View {
     @State private var showsStylePanel = false
     @State private var showsSpacing = false
     @State private var fonts: [ImportedFont] = []
-    /// 正在拖的滑杆（字号、亮度、章节进度、间距）：拖动时面板只留这一行，其余淡出，整页效果实时可见
+    /// 正在拖的滑杆（字号、亮度、章节进度、间距）：只用来让「菜单自动隐藏」在拖动时不计时。
+    /// v0.64.3 起拖动时面板不再淡出（见 DragFocusModifier）
     @State private var draggingRow: String?
     /// 菜单自动隐藏：每次在菜单上操作都会重新计时
     @State private var menuActivity = 0
     @AppStorage(ReaderMenuAutoHide.key) private var menuAutoHide = false
     /// 正在从底栏换到样式面板（底栏用快速淡出，不和样式面板叠成重影）
     @State private var swappingPanel = false
+    /// 正在从菜单交给别的浮层（朗读设置、排版浮窗）：菜单很快淡掉，不和新浮层一个滑下一个滑上叠成重影（v0.64.3）
+    @State private var handingOff = false
 
     private var isDark: Bool { settings.effectivePalette(systemDark: systemDark).isDark }
 
@@ -471,8 +470,6 @@ struct ReaderMenu: View {
             if vm.showMenu {
                 VStack(spacing: 0) {
                     topBar
-                        .opacity(draggingRow == nil ? 1 : 0)
-                        .allowsHitTesting(draggingRow == nil)
                     if showsBookCard {
                         bookCard
                             .compositingGroup()
@@ -495,7 +492,7 @@ struct ReaderMenu: View {
                 Group {
                     if showsStylePanel {
                         stylePanel
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                            .transition(stylePanelTransition)
                     } else {
                         // 换成样式面板时底栏很快淡掉、不往下滑（v0.60.9）：以前两块半透明的玻璃面板同时一个滑下一个滑上，
                         // 叠在一起像重影；收起菜单时照旧滑下去
@@ -517,6 +514,7 @@ struct ReaderMenu: View {
                 showsSpacing = false
             }
             swappingPanel = false
+            handingOff = false
             draggingRow = nil
         }
         .onChange(of: showsStylePanel) { _, _ in draggingRow = nil }
@@ -653,8 +651,15 @@ struct ReaderMenu: View {
                 .accessibilityLabel("搜索正文")
                 chatButton(vm.speech.isActive ? nil : .tts, symbol: vm.speech.isActive ? "waveform" : "speaker.wave.2",
                            label: "听书") {
-                    vm.showMenu = false
-                    if vm.speech.isActive { vm.showReadAloud = true } else { vm.speech.start(with: vm) }
+                    if vm.speech.isActive {
+                        handOff {
+                            vm.showMenu = false
+                            vm.showReadAloud = true
+                        }
+                    } else {
+                        vm.showMenu = false
+                        vm.speech.start(with: vm)
+                    }
                 }
                 }
                 chatButton(.style, symbol: "textformat.size", label: "设置") {
@@ -717,7 +722,8 @@ struct ReaderMenu: View {
                     }
                     ReadAloudMenuButton(vm: vm, speech: vm.speech, iconSize: toolbarIconSize,
                                         customIcon: appTheme.isStandard ? nil
-                                            : ThemeAssetStore.shared.image(for: appTheme.customization.readerToolbarIcon(.tts, dark: isDark)))
+                                            : ThemeAssetStore.shared.image(for: appTheme.customization.readerToolbarIcon(.tts, dark: isDark)),
+                                        handOff: { open in handOff(open) })
                 }
                 menuButton(vm.autoPaging ? "停止" : "自动", item: nil, icon: vm.autoPaging ? "stop.circle" : "play.circle") {
                     if vm.autoPaging { vm.stopAutoPage() } else { vm.startAutoPage() }
@@ -844,8 +850,17 @@ struct ReaderMenu: View {
     }
 
     private func openLayoutPanel(_ section: ReaderLayoutSection) {
-        vm.showMenu = false
-        vm.layoutPanel = section
+        handOff {
+            vm.showMenu = false
+            vm.layoutPanel = section
+        }
+    }
+
+    /// 从菜单打开另一块浮层（朗读设置、排版浮窗）：先把菜单的退场换成快速淡出，下一轮再收菜单、开浮层。
+    /// 以前两块大玻璃面板同时一个滑下、一个滑上（或淡入），中间叠在一起，看起来一卡一卡、有重影（v0.64.3）
+    private func handOff(_ open: @escaping () -> Void) {
+        handingOff = true
+        DispatchQueue.main.async { open() }
     }
 
     private func openSettings(_ focus: ReaderSettingsSheet.Focus) {
@@ -892,8 +907,10 @@ struct ReaderMenu: View {
                     styleTile("间距设置", icon: "text.alignleft") { openLayoutPanel(.body) }
                     styleTile("标题样式", icon: "textformat") { openSettings(.titleStyle) }
                     styleTile("朗读设置", icon: "speaker.wave.2") {
-                        vm.showMenu = false
-                        vm.showReadAloud = true
+                        handOff {
+                            vm.showMenu = false
+                            vm.showReadAloud = true
+                        }
                     }
                     PopoverMenu(items: ChineseConversion.allCases.map { mode in
                         PopoverMenuItem(title: mode.title, checked: settings.chineseConversion == mode) {
@@ -1181,9 +1198,17 @@ struct ReaderMenu: View {
 
     private var bottomPanelTransition: AnyTransition {
         let slide = AnyTransition.move(edge: .bottom).combined(with: .opacity)
-        guard swappingPanel else { return slide }
+        guard swappingPanel || handingOff else { return slide }
         return AnyTransition.asymmetric(insertion: slide,
                                         removal: AnyTransition.opacity.animation(.easeOut(duration: 0.08)))
+    }
+
+    /// 样式面板：平时滑上滑下；交给朗读设置 / 排版浮窗时快速淡出（v0.64.3）
+    private var stylePanelTransition: AnyTransition {
+        let slide = AnyTransition.move(edge: .bottom).combined(with: .opacity)
+        guard handingOff else { return slide }
+        return AnyTransition.asymmetric(insertion: slide,
+                                        removal: AnyTransition.opacity.animation(.easeOut(duration: 0.1)))
     }
 
     /// 底栏「设置」→ 样式面板：先让底栏换成「快速淡出」的退场，下一轮再切换（退场用的是它上一次画出来时的设置）
@@ -2505,32 +2530,21 @@ struct AutoHideKey: Hashable {
     let enabled: Bool
 }
 
-/// 拖动滑杆时：正在拖的那一行留下（垫一块不透明的小底），其余淡出、不接点按。
-/// v0.60.9：只改透明度，不再在拖动开始 / 结束时插入、移除玻璃视图——以前每次开始拖都要新建一块液态玻璃、
-/// 拆掉面板的玻璃，再叠上每一格都重新分页，拖起来一顿一顿的。现在底一直在，只是看不见
+/// 拖动滑杆时的面板（v0.64.3）：什么都不变。
+/// v0.60.8–v0.64.2：一按住滑杆，顶栏、面板的玻璃底和其余各行在 0.18 秒里淡出，只留正在拖的那一行（垫一块白底）。
+/// 用户录屏（2026-12-25 22:32）：每点一下亮度 / 章节滑杆，整块菜单就淡成半透明，正文从按钮和图标中间透出来，
+/// 松手又淡回来，像视频的叠化转场；白底也和阅读主题的纸色不一样。用户认为是 bug——面板改为拖动时保持原样，
+/// 滑杆上方的正文本来就露在外面，字号、亮度、间距的效果照样实时看得到。
 private struct DragFocusModifier: ViewModifier {
     let id: String
     let dragging: String?
 
     func body(content: Content) -> some View {
-        let others = dragging != nil && dragging != id
         content
-            .opacity(others ? 0 : 1)
-            .allowsHitTesting(!others)
-            .background {
-                if id != "-" {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(Color(uiColor: .systemBackground).opacity(0.94))
-                        .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
-                        .padding(-10)
-                        .opacity(dragging == id ? 1 : 0)
-                        .allowsHitTesting(false)
-                }
-            }
     }
 }
 
-/// 面板的玻璃底：拖滑杆时淡出（只留正在拖的那一行），玻璃视图本身一直在，不重建
+/// 面板的玻璃底：一直显示（v0.64.3 起拖滑杆时不再淡出，见 DragFocusModifier）
 private struct CollapsibleGlassModifier<S: Shape>: ViewModifier {
     let collapsed: Bool
     let shape: S
@@ -2538,7 +2552,6 @@ private struct CollapsibleGlassModifier<S: Shape>: ViewModifier {
     func body(content: Content) -> some View {
         content.background {
             Color.clear.glassPanel(in: shape)
-                .opacity(collapsed ? 0 : 1)
         }
     }
 }

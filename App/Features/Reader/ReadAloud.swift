@@ -303,7 +303,53 @@ final class ReadAloudController: NSObject, ObservableObject {
         let group: String
     }
 
+    /// 系统语音列表（v0.64.3 起缓存）：以前每画一次朗读面板就要调用 4 次 AVSpeechSynthesisVoice.speechVoices()
+    /// （两行「默认语音」「本书语音」的弹出菜单各算一遍全部语音，每遍又取两次列表），朗读时面板每读一段刷新一次，
+    /// 点「朗读设置」弹出面板时主线程被它卡住，面板滑上来一顿一顿的。现在只取一次：呼出菜单时在后台预先取好，
+    /// 系统语音增删（下载新语音、个人语音授权）时清掉重取
+    private static var cachedVoiceOptions: [VoiceOption]?
+    private static var voiceLoadStarted = false
+    private static var voiceObserver: NSObjectProtocol?
+    /// 系统语音 id → 名称（voiceTitle 用，免得每次 AVSpeechSynthesisVoice(identifier:)）
+    private static var systemVoiceNames: [String: String] = [:]
+
     static var voiceOptions: [VoiceOption] {
+        observeVoiceChanges()
+        if let cached = cachedVoiceOptions { return cached }
+        let list = buildVoiceOptions()
+        cachedVoiceOptions = list
+        return list
+    }
+
+    /// 在后台把系统语音列表取好（呼出阅读菜单时调用；已经有缓存就什么都不做）
+    static func preloadVoiceOptions() {
+        observeVoiceChanges()
+        guard cachedVoiceOptions == nil, !voiceLoadStarted else { return }
+        voiceLoadStarted = true
+        Task.detached(priority: .utility) {
+            let list = ReadAloudController.buildVoiceOptions()
+            await MainActor.run {
+                if ReadAloudController.cachedVoiceOptions == nil { ReadAloudController.cachedVoiceOptions = list }
+                ReadAloudController.voiceLoadStarted = false
+            }
+        }
+    }
+
+    /// 系统语音有变化：清掉缓存，下次用到时重取
+    static func invalidateVoiceCache() {
+        cachedVoiceOptions = nil
+        systemVoiceNames.removeAll()
+    }
+
+    private static func observeVoiceChanges() {
+        guard voiceObserver == nil else { return }
+        voiceObserver = NotificationCenter.default.addObserver(
+            forName: AVSpeechSynthesizer.availableVoicesDidChangeNotification, object: nil, queue: .main) { _ in
+            Task { @MainActor in ReadAloudController.invalidateVoiceCache() }
+        }
+    }
+
+    nonisolated private static func buildVoiceOptions() -> [VoiceOption] {
         AVSpeechSynthesisVoice.speechVoices()
             .filter { $0.language.hasPrefix("zh") || isPersonalVoice($0) }
             .sorted { ($0.language, -$0.quality.rawValue, $0.name) < ($1.language, -$1.quality.rawValue, $1.name) }
@@ -314,12 +360,12 @@ final class ReadAloudController: NSObject, ObservableObject {
             }
     }
 
-    static func isNoveltyVoice(_ voice: AVSpeechSynthesisVoice) -> Bool {
+    nonisolated static func isNoveltyVoice(_ voice: AVSpeechSynthesisVoice) -> Bool {
         if #available(iOS 17.0, *) { return voice.voiceTraits.contains(.isNoveltyVoice) }
         return false
     }
 
-    static func isPersonalVoice(_ voice: AVSpeechSynthesisVoice) -> Bool {
+    nonisolated static func isPersonalVoice(_ voice: AVSpeechSynthesisVoice) -> Bool {
         if #available(iOS 17.0, *) { return voice.voiceTraits.contains(.isPersonalVoice) }
         return false
     }
@@ -340,14 +386,18 @@ final class ReadAloudController: NSObject, ObservableObject {
     static func requestPersonalVoice(_ completion: @escaping @MainActor (String) -> Void) {
         if #available(iOS 17.0, *) {
             AVSpeechSynthesizer.requestPersonalVoiceAuthorization { _ in
-                Task { @MainActor in completion(personalVoiceStatus) }
+                Task { @MainActor in
+                    // 授权后个人语音才出现在系统语音列表里：清掉缓存重取（v0.64.3）
+                    invalidateVoiceCache()
+                    completion(personalVoiceStatus)
+                }
             }
         } else {
             Task { @MainActor in completion(personalVoiceStatus) }
         }
     }
 
-    static func regionName(_ language: String) -> String {
+    nonisolated static func regionName(_ language: String) -> String {
         switch language {
         case "zh-CN": return "普通话"
         case "zh-TW": return "台湾国语"
@@ -363,7 +413,11 @@ final class ReadAloudController: NSObject, ObservableObject {
         case .azure(let name): return "Azure · " + (CloudTTSStore.shared.azureVoice(name)?.title ?? name)
         case .openai(let name): return "语音接口 · " + name
         case .system:
-            guard !id.isEmpty, let voice = AVSpeechSynthesisVoice(identifier: id) else { return fallback }
+            guard !id.isEmpty else { return fallback }
+            if let name = systemVoiceNames[id] { return name }
+            guard let voice = AVSpeechSynthesisVoice(identifier: id) else { return fallback }
+            observeVoiceChanges()
+            systemVoiceNames[id] = voice.name
             return voice.name
         }
     }
@@ -772,6 +826,8 @@ final class ReadAloudController: NSObject, ObservableObject {
     /// 不启用音频会话、不打断别的 App 的声音），语音引擎和语音数据提前载入，点「听书」时第一句马上能读。
     /// 每种语音每次启动只预热一次；在线语音、正在朗读时不预热
     func prewarm(with vm: ReaderViewModel) {
+        // 朗读面板的语音菜单要用的系统语音列表也在后台先取好（v0.64.3）
+        Self.preloadVoiceOptions()
         guard state == .idle else { return }
         let id = bookVoices[vm.book.id.uuidString] ?? voiceID
         guard !VoiceRef(id).isOnline, !warmedVoices.contains(id) else { return }
@@ -1902,13 +1958,19 @@ struct ReadAloudMenuButton: View {
     /// 外观主题 › 阅读界面 › 工具栏图标大小与自定义图标
     var iconSize: CGFloat = 19
     var customIcon: UIImage? = nil
+    /// 打开朗读面板时先让菜单快速淡出、下一轮再开面板（v0.64.3，见 ReaderMenu.handOff）
+    var handOff: ((@escaping () -> Void) -> Void)? = nil
 
     var body: some View {
         Button {
-            vm.showMenu = false
             if speech.isActive {
-                vm.showReadAloud = true
+                let open = {
+                    vm.showMenu = false
+                    vm.showReadAloud = true
+                }
+                if let handOff { handOff(open) } else { open() }
             } else {
+                vm.showMenu = false
                 speech.start(with: vm)
             }
         } label: {

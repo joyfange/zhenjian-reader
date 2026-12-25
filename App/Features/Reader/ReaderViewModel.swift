@@ -282,7 +282,13 @@ final class ReaderViewModel: ObservableObject {
         showMenu || selection != nil || showTOC || showSettings || showSearch || showReadAloud || layoutPanel != nil
     }
     @Published var showTOC = false
-    @Published var showSettings = false
+    @Published var showSettings = false {
+        // 每次打开都从半屏开始，并且和打开放在同一次更新里（v0.64.3）：以前在 onChange 里打开之后才改档位，
+        // 上次停在小档 / 全屏时，弹窗先按旧档位弹出来、紧接着又跳到半屏，看起来卡一下
+        didSet { if showSettings && !oldValue { settingsDetent = .medium } }
+    }
+    /// 阅读设置弹窗当前的档位（小档 / 半屏 / 全屏）
+    @Published var settingsDetent: PresentationDetent = .medium
     /// 阅读设置打开哪一类（样式面板的入口）
     @Published var settingsFocus: ReaderSettingsSheet.Focus = .all
     /// 目录打开时停在哪一页：0 目录，1 书签，2 笔记
