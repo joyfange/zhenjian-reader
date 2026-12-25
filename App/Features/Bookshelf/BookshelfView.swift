@@ -211,7 +211,7 @@ struct BookshelfView: View {
     private func matchesSearch(_ book: Book, _ query: String) -> Bool {
         if book.title.localizedCaseInsensitiveContains(query) || book.author.localizedCaseInsensitiveContains(query) { return true }
         // v0.62.0：搜索也找标签名
-        return shelfStore.tags(of: book.id).contains { $0.name.localizedCaseInsensitiveContains(query) }
+        return shelfStore.tagList(of: book.id).contains { $0.name.localizedCaseInsensitiveContains(query) }
     }
 
     /// 书架上要显示的格子（已排好序）
@@ -225,20 +225,20 @@ struct BookshelfView: View {
             // 搜索时直达卷：命中的卷单独显示（一点就开）；系列名命中时整个系列显示成一格
             var shownSeries = Set<UUID>()
             for series in shelfStore.series where series.name.localizedCaseInsensitiveContains(query) {
-                let matching = base.filter { shelfStore.series(of: $0.id) == series.id }
+                let matching = base.filter { shelfStore.seriesID(of: $0.id) == series.id }
                 let volumes = shelfStore.volumes(of: series.id, in: books)
                 guard !matching.isEmpty, volumes.count >= 2 else { continue }
                 shownSeries.insert(series.id)
                 entries.append(.series(ShelfSeriesItem(series: series, volumes: volumes, matching: shelfStore.volumes(of: series.id, in: matching))))
             }
             for book in base where matchesSearch(book, query) {
-                if let id = shelfStore.series(of: book.id), shownSeries.contains(id) { continue }
+                if let id = shelfStore.seriesID(of: book.id), shownSeries.contains(id) { continue }
                 singles.append(book)
             }
         } else {
             var bySeries: [UUID: [Book]] = [:]
             for book in base {
-                if let id = shelfStore.series(of: book.id) { bySeries[id, default: []].append(book) } else { singles.append(book) }
+                if let id = shelfStore.seriesID(of: book.id) { bySeries[id, default: []].append(book) } else { singles.append(book) }
             }
             for (id, matching) in bySeries {
                 let volumes = shelfStore.volumes(of: id, in: books)
@@ -349,47 +349,72 @@ struct BookshelfView: View {
     // MARK: 页面
 
     var body: some View {
-        let entries = books.isEmpty ? [] : makeEntries()
-        return NavigationStack { ThemePageContainer(scope: .shelf) {
-            Group {
-                if books.isEmpty {
-                    ContentUnavailableView {
-                        Label("书架空空", systemImage: "books.vertical")
-                    } description: {
-                        Text("从「文件」导入 TXT、EPUB、MOBI/AZW3、PDF、Markdown 或漫画 CBZ")
-                    } actions: {
-                        Button("导入书籍") { presentImporter() }
-                            .glassProminentButtonStyle()
-                    }
-                } else {
-                    shelf(entries)
-                }
-            }
-            // 「书架」两个字和右上角按钮在同一行（v0.62.0）：不用大标题，标题放在导航栏左侧
-            .navigationTitle("书架")
-            .navigationBarTitleDisplayMode(.inline)
-            .navigationDestination(item: $detailBook) { book in
-                BookDetailView(book: book).hidesRootTabBar()
-            }
-            .navigationDestination(item: $seriesPage) { id in
-                SeriesDetailView(seriesID: id).hidesRootTabBar()
-            }
-            .overlay {
-                if isImporting {
-                    ProgressView("正在导入…")
-                        .padding(.horizontal, 28)
-                        .padding(.vertical, 20)
-                        .glassPanel(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                }
-            }
-            .toolbar { toolbarContent(entries) }
-            .safeAreaInset(edge: .bottom) {
-                if selecting { batchBar(entries) }
-            }
+        NavigationStack { ThemePageContainer(scope: .shelf) {
+            shelfRoot
+        } }
+        .onOpenURL { url in importFiles([url]) }
+        // 批量选择时换了分类、筛选或搜索：看不见的书从选择里去掉，免得「删除」把屏幕上看不到的书也一起删了（v0.61.2）
+        .onChange(of: filterRaw) { _, _ in pruneSelection() }
+        .onChange(of: groupRaw) { _, _ in pruneSelection() }
+        .onChange(of: tagsRaw) { _, _ in pruneSelection() }
+        .onChange(of: searchText) { _, _ in pruneSelection() }
+        .onAppear(perform: migrateLegacyFilter)
+        // 存量书的字数后台补算（v0.62.0）
+        .task(id: books.count) { WordCountBackfill.run(context: context) }
+    }
+
+    /// 书架主体（拆成几段，免得一整串修饰符让编译器类型检查超时）
+    private var shelfRoot: some View {
+        let entries: [ShelfEntry] = books.isEmpty ? [] : makeEntries()
+        let main = mainContent(entries)
+        let sheeted = main
             .modifier(ShelfSheets(showAddBook: $showAddBook, showWiFiTransfer: $showWiFiTransfer, showGroups: $showGroups,
                                   showTags: $showTags, showTrash: $showTrash, showFilterPanel: $showFilterPanel,
                                   tagTargets: $tagTargets, groupRaw: $groupRaw, tagsRaw: $tagsRaw,
                                   presentImporter: presentImporter, importFiles: importFiles, showError: showError))
+        return promptLayer(confirmLayer(alertLayer(sheeted), entries: entries))
+    }
+
+    private func mainContent(_ entries: [ShelfEntry]) -> some View {
+        Group {
+            if books.isEmpty {
+                ContentUnavailableView {
+                    Label("书架空空", systemImage: "books.vertical")
+                } description: {
+                    Text("从「文件」导入 TXT、EPUB、MOBI/AZW3、PDF、Markdown 或漫画 CBZ")
+                } actions: {
+                    Button("导入书籍") { presentImporter() }
+                        .glassProminentButtonStyle()
+                }
+            } else {
+                shelf(entries)
+            }
+        }
+        // 「书架」两个字和右上角按钮在同一行（v0.62.0）：不用大标题，标题放在导航栏左侧
+        .navigationTitle("书架")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(item: $detailBook) { book in
+            BookDetailView(book: book).hidesRootTabBar()
+        }
+        .navigationDestination(item: $seriesPage) { id in
+            SeriesDetailView(seriesID: id).hidesRootTabBar()
+        }
+        .overlay {
+            if isImporting {
+                ProgressView("正在导入…")
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 20)
+                    .glassPanel(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            }
+        }
+        .toolbar { toolbarContent(entries) }
+        .safeAreaInset(edge: .bottom) {
+            if selecting { batchBar(entries) }
+        }
+    }
+
+    private func alertLayer<V: View>(_ content: V) -> some View {
+        content
             .alert("新建分组", isPresented: $showNewGroup) {
                 TextField("分组名称", text: $newGroupName)
                 Button("取消", role: .cancel) { newGroupName = "" }
@@ -419,6 +444,10 @@ struct BookshelfView: View {
                 Button("取消", role: .cancel) {}
                 Button("保存") { if let id = renamingSeries { shelfStore.renameSeries(id, to: seriesNameDraft) } }
             }
+    }
+
+    private func confirmLayer<V: View>(_ content: V, entries: [ShelfEntry]) -> some View {
+        content
             .confirmationDialog("删除选中的 \(selectedIDs.count) 本书？", isPresented: $confirmBatchDelete, titleVisibility: .visible) {
                 Button("移到回收站", role: .destructive) {
                     let ids = selectedIDs.intersection(visibleBookIDs(entries))
@@ -449,6 +478,10 @@ struct BookshelfView: View {
             } message: {
                 Text("书会先放进回收站，书籍文件、书签和笔记保留 30 天，可以在「我的 › 回收站」恢复。")
             }
+    }
+
+    private func promptLayer<V: View>(_ content: V) -> some View {
+        content
             .alert(activePromptTitle, isPresented: Binding(get: { activePrompt != nil }, set: { if !$0 { finishPrompt() } }),
                    presenting: activePrompt) { prompt in
                 promptButtons(prompt)
@@ -466,16 +499,6 @@ struct BookshelfView: View {
                     coverTarget = nil
                 }
             }
-        } }
-        .onOpenURL { url in importFiles([url]) }
-        // 批量选择时换了分类、筛选或搜索：看不见的书从选择里去掉，免得「删除」把屏幕上看不到的书也一起删了（v0.61.2）
-        .onChange(of: filterRaw) { _, _ in pruneSelection() }
-        .onChange(of: groupRaw) { _, _ in pruneSelection() }
-        .onChange(of: tagsRaw) { _, _ in pruneSelection() }
-        .onChange(of: searchText) { _, _ in pruneSelection() }
-        .onAppear(perform: migrateLegacyFilter)
-        // 存量书的字数后台补算（v0.62.0）
-        .task(id: books.count) { WordCountBackfill.run(context: context) }
     }
 
     /// v0.61 以前把选中的分组存在 shelf.filter（"group:<id>"）：挪到筛选面板的分组里，页签回到「全部」
@@ -879,7 +902,7 @@ struct BookshelfView: View {
     /// 长按菜单（弹出层）：先收起菜单再执行，避免弹出层还在时删书或跳转
     private func bookPopover(_ book: Book) -> some View {
         let pinned = shelfStore.pinned.contains(book.id)
-        let inSeries = shelfStore.series(of: book.id)
+        let inSeries = shelfStore.seriesID(of: book.id)
         return VStack(spacing: 0) {
             popoverRow("书籍详情", icon: "info.circle") { detailBook = book }
             Divider()
@@ -1118,7 +1141,7 @@ struct BookshelfView: View {
                     showNewSeries = true
                 } label: { Label("合并为系列…", systemImage: "square.stack") }
                 .disabled(ids.count < 2)
-                if ids.contains(where: { shelfStore.series(of: $0) != nil }) {
+                if ids.contains(where: { shelfStore.seriesID(of: $0) != nil }) {
                     Button {
                         shelfStore.removeFromSeries(ids)
                         endSelecting()
@@ -1300,7 +1323,7 @@ struct BookshelfView: View {
         case .series(let suggestion):
             Button("忽略", role: .cancel) {}
             Button("合并") {
-                withAnimation { shelfStore.createSeries(named: suggestion.name, books: suggestion.bookIDs) }
+                withAnimation { _ = shelfStore.createSeries(named: suggestion.name, books: suggestion.bookIDs) }
             }
         }
     }

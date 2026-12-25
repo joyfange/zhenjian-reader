@@ -281,9 +281,9 @@ struct BookDetailView: View {
                 if let remaining = ReadingPace.remaining(for: book, charsPerMinute: ReadingPace.charsPerMinute(books: allBooks, stats: stats)) {
                     infoRow("预计", remaining)
                 }
-                let tags = shelfStore.tags(of: book.id)
+                let tags = shelfStore.tagList(of: book.id)
                 if !tags.isEmpty { infoRow("标签", tags.map(\.name).joined(separator: "、")) }
-                if let seriesID = shelfStore.series(of: book.id), let series = shelfStore.seriesInfo(seriesID) {
+                if let seriesID = shelfStore.seriesID(of: book.id), let series = shelfStore.seriesInfo(seriesID) {
                     infoRow("系列", series.name)
                 }
                 infoRow("格式", formatName)

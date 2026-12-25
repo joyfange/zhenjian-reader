@@ -302,7 +302,7 @@ final class ShelfStore: ObservableObject {
     }
 
     /// 这本书的标签，按标签列表的顺序
-    func tags(of book: UUID) -> [Tag] {
+    func tagList(of book: UUID) -> [Tag] {
         let ids = tagMembership[book] ?? []
         guard !ids.isEmpty else { return [] }
         return tags.filter { ids.contains($0.id) }
@@ -339,7 +339,7 @@ final class ShelfStore: ObservableObject {
     func seriesInfo(_ id: UUID) -> Series? { series.first { $0.id == id } }
 
     /// 这本书所在的系列（系列已删除时为 nil）
-    func series(of book: UUID) -> UUID? {
+    func seriesID(of book: UUID) -> UUID? {
         guard let id = seriesMembership[book], series.contains(where: { $0.id == id }) else { return nil }
         return id
     }

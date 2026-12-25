@@ -221,7 +221,7 @@ enum SeriesDetector {
         guard !newIDs.isEmpty else { return [] }
         var groups: [String: [(book: Book, parsed: Parsed)]] = [:]
         var order: [String] = []
-        for book in books where store.series(of: book.id) == nil {
+        for book in books where store.seriesID(of: book.id) == nil {
             let parsed = parse(book.title)
             let key = parsed.base.lowercased() + "|" + book.author.trimmingCharacters(in: .whitespacesAndNewlines)
             if groups[key] == nil { order.append(key) }

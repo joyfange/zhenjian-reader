@@ -79,6 +79,10 @@ struct SeriesDetailView: View {
                 }
             }
         }
+        // 移出卷后系列只剩一本、自动解散了：回到书架
+        .onChange(of: series == nil) { _, gone in
+            if gone { dismiss() }
+        }
         .alert("重命名系列", isPresented: $renaming) {
             TextField("系列名称", text: $nameDraft)
             Button("取消", role: .cancel) {}
@@ -86,8 +90,8 @@ struct SeriesDetailView: View {
         }
         .confirmationDialog("解散这个系列？", isPresented: $confirmDissolve, titleVisibility: .visible) {
             Button("解散", role: .destructive) {
+                // 解散后 series 变成 nil，下面的 onChange 会回到书架
                 store.dissolveSeries(seriesID)
-                dismiss()
             }
         } message: {
             Text("只拆开系列，每本书都还在书架上。")
