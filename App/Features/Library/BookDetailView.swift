@@ -23,6 +23,10 @@ struct BookDetailView: View {
     @State private var confirmDelete = false
     @State private var exported: ExportedFile?
     @State private var exporting = false
+    @ObservedObject private var shelfStore = ShelfStore.shared
+    @Query private var allBooks: [Book]
+    @State private var tagTargets: ShelfTagTargets?
+    @State private var confirmReset = false
 
     init(book: Book) {
         self.book = book
@@ -97,12 +101,38 @@ struct BookDetailView: View {
                         } label: { Label(exporting ? "正在导出…" : "导出为 TXT", systemImage: "square.and.arrow.up") }
                         .disabled(exporting)
                     }
-                    Button {
-                        BookActions.setFinished(book, !ShelfFilter.finished.contains(book))
+                    Menu {
+                        ForEach(BookStatus.manualCases) { status in
+                            Button {
+                                BookActions.setStatus(book, status)
+                            } label: {
+                                if book.manualStatus == status {
+                                    Label(status.name, systemImage: "checkmark")
+                                } else {
+                                    Label(status.name, systemImage: status.icon)
+                                }
+                            }
+                        }
+                        Divider()
+                        Button {
+                            BookActions.setStatus(book, nil)
+                        } label: {
+                            if book.manualStatus == nil {
+                                Label("自动（按进度：\(book.autoStatus.name)）", systemImage: "checkmark")
+                            } else {
+                                Label("自动（按阅读进度）", systemImage: "wand.and.stars")
+                            }
+                        }
                     } label: {
-                        ShelfFilter.finished.contains(book)
-                            ? Label("标为在读", systemImage: "book")
-                            : Label("标为已读完", systemImage: "checkmark.circle")
+                        Label("阅读状态：\(book.effectiveStatus.name)", systemImage: book.effectiveStatus.icon)
+                    }
+                    Button {
+                        tagTargets = ShelfTagTargets(ids: [book.id])
+                    } label: { Label("标签…", systemImage: "tag") }
+                    if book.lastReadAt != nil || book.progress > 0 {
+                        Button(role: .destructive) {
+                            confirmReset = true
+                        } label: { Label("重置进度…", systemImage: "arrow.counterclockwise") }
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -123,21 +153,30 @@ struct BookDetailView: View {
             }
         }
         .confirmationDialog("删除《\(book.title)》？", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("删除", role: .destructive) {
+            Button("移到回收站", role: .destructive) {
                 dismiss()
                 let target = book
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { BookActions.delete(target, context: context) }
             }
         } message: {
-            Text("书籍文件、书签和笔记都会删除。")
+            Text("书会先放进回收站，书籍文件、书签和笔记保留 30 天，可以在「我的 › 回收站」恢复。")
+        }
+        .confirmationDialog("重置《\(book.title)》的进度？", isPresented: $confirmReset, titleVisibility: .visible) {
+            Button("重置进度", role: .destructive) { BookActions.resetProgress(book) }
+        } message: {
+            Text("回到第一页、变成未读，阅读状态回到自动。书签、笔记和阅读时长都保留。")
+        }
+        .sheet(item: $tagTargets) { targets in
+            ShelfTagPicker(targets: targets.ids)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .glassSheetBackground()
         }
         .onChange(of: photoItem) { _, item in
             guard let item else { return }
             Task { @MainActor in
-                if let data = try? await item.loadTransferable(type: Data.self),
-                   let name = BookStorage.saveCustomCover(data, for: book.id) {
-                    if originalCoverKey == nil { UserDefaults.standard.set(book.coverPath ?? "", forKey: coverKey) }
-                    book.coverPath = name
+                if let data = try? await item.loadTransferable(type: Data.self) {
+                    BookActions.setCustomCover(book, data: data)
                 }
                 photoItem = nil
             }
@@ -237,6 +276,16 @@ struct BookDetailView: View {
             .padding(.vertical, 14)
             Divider()
             VStack(spacing: 10) {
+                infoRow("状态", book.manualStatus == nil ? "\(book.effectiveStatus.name)（自动）" : book.effectiveStatus.name)
+                if let words = BookWordCounter.label(book.wordCount) { infoRow("字数", words) }
+                if let remaining = ReadingPace.remaining(for: book, charsPerMinute: ReadingPace.charsPerMinute(books: allBooks, stats: stats)) {
+                    infoRow("预计", remaining)
+                }
+                let tags = shelfStore.tags(of: book.id)
+                if !tags.isEmpty { infoRow("标签", tags.map(\.name).joined(separator: "、")) }
+                if let seriesID = shelfStore.series(of: book.id), let series = shelfStore.seriesInfo(seriesID) {
+                    infoRow("系列", series.name)
+                }
                 infoRow("格式", formatName)
                 infoRow("大小", ByteCountFormatter.string(fromByteCount: Int64(max(size, book.fileSize)), countStyle: .file))
                 if !book.currentChapterTitle.isEmpty { infoRow("读到", book.currentChapterTitle) }

@@ -1163,7 +1163,7 @@ struct OtherSettingsView: View {
 
     var body: some View {
         MinePage(title: "其他设置") {
-            MinePageSection(title: "启动", footer: "开启后，打开 App 时直接回到上次读的那本书。") {
+            MinePageSection(title: "启动", footer: "开启后，打开 App 时直接回到最近在读的那本书（书架顶部继续阅读卡组的第一本）；关闭时停在启动页面，点继续阅读卡片接着读。") {
                 PopoverPickerRow(title: "启动页面",
                                  options: LaunchPreferences.tabOptions.map { (value: $0.value, title: $0.title) },
                                  selection: $launchTab)
@@ -1198,7 +1198,7 @@ struct PrivacyView: View {
                     item("书籍与笔记只在本机", "导入的书、阅读进度、划线笔记、统计数据都保存在这台设备上，不会上传到我们的服务器（我们没有服务器）。")
                     item("联网只用于你主动开启的功能", "局域网传书只在同一 Wi-Fi 内传输；WebDAV 备份只连接你自己填写的地址。")
                     item("朗读", "听书使用系统自带的语音合成，在设备上完成。")
-                    item("删除数据", "在书架删除书籍会同时删除它的文件与笔记；卸载 App 会清除全部数据。")
+                    item("删除数据", "在书架删除的书先进回收站，30 天后连同文件与笔记一起彻底删除（也可以在回收站里马上删除）；卸载 App 会清除全部数据。")
                 }
                 .padding(.vertical, 16)
             }

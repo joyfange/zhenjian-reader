@@ -268,8 +268,12 @@ struct RootView: View {
         case 2: tab = .stats
         default: tab = .bookshelf
         }
+        // 回收站：超过 30 天的书启动时彻底删除（v0.62.0）
+        BookTrash.shared.purgeExpired()
+        // 启动时继续阅读：打开最近读的那本「正在读」的书（v0.62.0 起读完、弃置、想读的书不会被自动打开，和书架的继续阅读卡组一致）
         guard resumeLastBook, onboarded, router.openBook == nil,
-              let book = books.filter({ $0.lastReadAt != nil }).max(by: { $0.lastReadAt! < $1.lastReadAt! }) else { return }
+              let book = books.filter({ $0.lastReadAt != nil && $0.effectiveStatus == .reading })
+                .max(by: { ($0.lastReadAt ?? .distantPast) < ($1.lastReadAt ?? .distantPast) }) else { return }
         // 等界面先出来再开书
         try? await Task.sleep(nanoseconds: 450_000_000)
         guard router.openBook == nil else { return }

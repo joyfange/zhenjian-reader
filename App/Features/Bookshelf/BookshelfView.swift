@@ -1,28 +1,105 @@
 import SwiftUI
 import UIKit
 import SwiftData
+import PhotosUI
 import UniformTypeIdentifiers
 
-/// 书架分类
+/// 书架分类页签（v0.62.0：全部 / 正在读 / 想读 / 未读 / 已读完 / 弃置，按书的阅读状态分）
 enum ShelfFilter: String, CaseIterable, Identifiable {
-    case reading, unread, finished, all
+    case all, reading, want, unread, finished, abandoned
 
     var id: String { rawValue }
     var name: String {
         switch self {
+        case .all: return "全部"
         case .reading: return "正在读"
+        case .want: return "想读"
         case .unread: return "未读"
         case .finished: return "已读完"
-        case .all: return "全部"
+        case .abandoned: return "弃置"
+        }
+    }
+
+    var status: BookStatus? {
+        switch self {
+        case .all: return nil
+        case .reading: return .reading
+        case .want: return .want
+        case .unread: return .unread
+        case .finished: return .finished
+        case .abandoned: return .abandoned
         }
     }
 
     func contains(_ book: Book) -> Bool {
+        guard let status else { return true }
+        return book.effectiveStatus == status
+    }
+}
+
+/// 书架上的一格：一本书，或叠成一格的一个系列
+enum ShelfEntry: Identifiable {
+    case book(Book)
+    case series(ShelfSeriesItem)
+
+    var id: UUID {
         switch self {
-        case .reading: return book.lastReadAt != nil && book.progress < 0.995
-        case .unread: return book.lastReadAt == nil
-        case .finished: return book.lastReadAt != nil && book.progress >= 0.995
-        case .all: return true
+        case .book(let book): return book.id
+        case .series(let item): return item.series.id
+        }
+    }
+}
+
+/// 书架上的一个系列格
+struct ShelfSeriesItem {
+    let series: ShelfStore.Series
+    /// 这个系列在书架上的全部卷（按卷序）
+    let volumes: [Book]
+    /// 符合当前分类 / 筛选的卷（批量选择时点系列格选中的就是这些）
+    let matching: [Book]
+
+    /// 当前卷：正在读的里面最近读的；没有就是第一本没读完的；都读完了是第一卷
+    var current: Book {
+        let reading = volumes.filter { $0.effectiveStatus == .reading }
+        if let recent = reading.max(by: { ($0.lastReadAt ?? .distantPast) < ($1.lastReadAt ?? .distantPast) }) { return recent }
+        if let next = volumes.first(where: { $0.effectiveStatus != .finished && $0.effectiveStatus != .abandoned }) { return next }
+        return volumes[0]
+    }
+
+    /// 封面用的那一卷：系列设了封面卷就用它，否则用当前卷
+    var coverBook: Book {
+        if let id = series.coverBookID, let book = volumes.first(where: { $0.id == id }) { return book }
+        return current
+    }
+
+    /// 总进度：各卷进度按章数加权；读完（含手动标为已读完）的卷算 100%，没打开过的算 0
+    var progress: Double { Self.progress(of: volumes) }
+
+    static func progress(of volumes: [Book]) -> Double {
+        var done = 0.0
+        var total = 0.0
+        for book in volumes {
+            let weight = Double(max(book.chapterCount, 1))
+            let value: Double
+            if book.effectiveStatus == .finished { value = 1 } else if book.lastReadAt == nil { value = 0 } else { value = min(max(book.progress, 0), 1) }
+            done += value * weight
+            total += weight
+        }
+        return total > 0 ? done / total : 0
+    }
+}
+
+/// 导入、合并之类操作之后依次弹出的提示（一次只弹一个，关掉一个再弹下一个）
+enum ShelfPrompt: Identifiable {
+    case message(title: String, text: String)
+    case duplicates([PreparedBook], imported: [UUID])
+    case series(SeriesDetector.Suggestion)
+
+    var id: String {
+        switch self {
+        case .message(let title, let text): return "m|" + title + text
+        case .duplicates(let items, _): return "d|" + items.map(\.id.uuidString).joined()
+        case .series(let suggestion): return "s|" + suggestion.id.uuidString
         }
     }
 }
@@ -36,78 +113,80 @@ struct BookshelfView: View {
     @Query private var books: [Book]
     @AppStorage("shelf.gridMode") private var gridMode = false
     @AppStorage("shelf.filter") private var filterRaw = ShelfFilter.all.rawValue
+    /// 筛选面板：分组（单选，空 = 全部分组）与标签（多选，逗号分隔的 id，同时满足）
+    @AppStorage("shelf.filterGroup") private var groupRaw = ""
+    @AppStorage("shelf.selectedTags") private var tagsRaw = ""
+    @AppStorage("shelf.sort") private var sortRaw = ShelfSort.recent.rawValue
+    /// 排序方向是否和默认方向相反（v0.62.0：再点一次同一个排序项切换）
+    @AppStorage("shelf.sortReversed") private var sortReversed = false
     @ObservedObject private var router = AppRouter.shared
+    @ObservedObject private var shelfStore = ShelfStore.shared
     @State private var detailBook: Book?
-    @State private var errorMessage: String?
+    @State private var seriesPage: UUID?
     @State private var searchText = ""
     @State private var isImporting = false
-    @ObservedObject private var shelfStore = ShelfStore.shared
-    @AppStorage("shelf.sort") private var sortRaw = ShelfSort.recent.rawValue
     @State private var selecting = false
     @State private var selectedIDs: Set<UUID> = []
     @State private var showGroups = false
+    @State private var showTags = false
+    @State private var showTrash = false
+    @State private var showFilterPanel = false
     @State private var groupTargets: [UUID] = []
     @State private var showNewGroup = false
     @State private var newGroupName = ""
+    @State private var tagTargets: ShelfTagTargets?
+    @State private var seriesTargets: [UUID] = []
+    @State private var showNewSeries = false
+    @State private var newSeriesName = ""
+    @State private var renamingSeries: UUID?
+    @State private var seriesNameDraft = ""
     @State private var confirmBatchDelete = false
-    /// 长按菜单里点了删除的那本书（先确认，v0.61.1：以前点了直接删掉书籍文件和笔记）
+    @State private var confirmBatchReset = false
+    /// 长按菜单里点了删除的那本书（先确认）
     @State private var pendingDeleteBook: Book?
-    /// 长按弹出菜单的那本书
-    @State private var menuBookID: UUID?
+    /// 长按弹出菜单的那一格（书或系列的 id）
+    @State private var menuEntryID: UUID?
     /// 书的按下时间与长按是否已触发（引用类型：记录按压不引起书架重画）
     @State private var press = ShelfPressTracker()
     @State private var showAddBook = false
     @State private var showWiFiTransfer = false
+    /// 长按「换封面」：选相册图片
+    @State private var coverTarget: Book?
+    @State private var showCoverPicker = false
+    @State private var coverItem: PhotosPickerItem?
+    @State private var promptQueue: [ShelfPrompt] = []
+    @State private var activePrompt: ShelfPrompt?
 
     private var filter: ShelfFilter { ShelfFilter(rawValue: filterRaw) ?? .all }
     private var sort: ShelfSort { ShelfSort(rawValue: sortRaw) ?? .recent }
+    private var sortAscending: Bool { sort.defaultAscending != sortReversed }
 
-    /// 选中的分组（filterRaw 为 "group:<id>"）
+    /// 筛选面板选中的分组（分组被删掉时当作没选）
     private var selectedGroup: UUID? {
-        guard filterRaw.hasPrefix("group:") else { return nil }
-        let id = UUID(uuidString: String(filterRaw.dropFirst(6)))
-        return shelfStore.groups.contains(where: { $0.id == id }) ? id : nil
+        guard let id = UUID(uuidString: groupRaw), shelfStore.groups.contains(where: { $0.id == id }) else { return nil }
+        return id
     }
 
-    private var sortedBooks: [Book] {
-        let pinned = shelfStore.pinned
-        return books.sorted { a, b in
-            let pa = pinned.contains(a.id), pb = pinned.contains(b.id)
-            if pa != pb { return pa }
-            switch sort {
-            case .recent: return (a.lastReadAt ?? a.addedAt) > (b.lastReadAt ?? b.addedAt)
-            case .added: return a.addedAt > b.addedAt
-            case .title: return a.title.localizedStandardCompare(b.title) == .orderedAscending
-            case .progress: return a.progress > b.progress
-            }
-        }
+    /// 筛选面板选中的标签（已删除的标签自动剔除）
+    private var selectedTags: Set<UUID> {
+        let ids = Set(tagsRaw.split(separator: ",").compactMap { UUID(uuidString: String($0)) })
+        guard !ids.isEmpty else { return [] }
+        return ids.filter { id in shelfStore.tags.contains { $0.id == id } }
     }
+
+    /// 外观主题 › 书架 › 顶部样式（经典主题：分类页签，无搜索框）
+    private var showsShelfGroups: Bool { appTheme.isStandard || appTheme.customization.shelfTopStyle.showsGroups }
+    private var showsShelfSearch: Bool { !appTheme.isStandard && appTheme.customization.shelfTopStyle.showsSearch }
 
     /// 正在生效的搜索词：外观主题把书架搜索框关掉后，之前输入的词不再悄悄筛掉书（v0.61.2）
     private var activeSearch: String {
         showsShelfSearch ? searchText.trimmingCharacters(in: .whitespacesAndNewlines) : ""
     }
 
-    private var shownBooks: [Book] {
-        let filtered: [Book]
-        if !showsShelfGroups {
-            // 外观主题把分组胶囊关掉时，之前选的「未读」「已读完」或某个分组还存着：以前书架照样按它筛，
-            // 又没有胶囊可以改回来，看起来像书不见了。胶囊不显示时一律显示全部（v0.61.2）
-            filtered = sortedBooks
-        } else if let group = selectedGroup {
-            filtered = sortedBooks.filter { shelfStore.group(of: $0.id) == group }
-        } else {
-            filtered = sortedBooks.filter { filter.contains($0) }
-        }
-        let query = activeSearch
-        guard !query.isEmpty else { return filtered }
-        return filtered.filter {
-            $0.title.localizedCaseInsensitiveContains(query) || $0.author.localizedCaseInsensitiveContains(query)
-        }
-    }
-
-    private var recentBook: Book? {
-        books.filter { $0.lastReadAt != nil }.max { ($0.lastReadAt ?? .distantPast) < ($1.lastReadAt ?? .distantPast) }
+    /// 生效中的分组、标签条件个数（筛选按钮的角标）。页签行不显示时不筛（v0.61.2 的规则：看不见的条件不悄悄生效）
+    private var activePanelFilterCount: Int {
+        guard showsShelfGroups else { return 0 }
+        return (selectedGroup == nil ? 0 : 1) + selectedTags.count
     }
 
     static var importTypes: [UTType] {
@@ -118,8 +197,160 @@ struct BookshelfView: View {
         return types
     }
 
+    // MARK: 筛选与排序
+
+    /// 分组、标签条件（页签行不显示时不筛）
+    private func passesPanel(_ book: Book) -> Bool {
+        guard showsShelfGroups else { return true }
+        if let group = selectedGroup, shelfStore.group(of: book.id) != group { return false }
+        let tags = selectedTags
+        if !tags.isEmpty, !tags.isSubset(of: shelfStore.tagIDs(of: book.id)) { return false }
+        return true
+    }
+
+    private func matchesSearch(_ book: Book, _ query: String) -> Bool {
+        if book.title.localizedCaseInsensitiveContains(query) || book.author.localizedCaseInsensitiveContains(query) { return true }
+        // v0.62.0：搜索也找标签名
+        return shelfStore.tags(of: book.id).contains { $0.name.localizedCaseInsensitiveContains(query) }
+    }
+
+    /// 书架上要显示的格子（已排好序）
+    private func makeEntries() -> [ShelfEntry] {
+        let tab = showsShelfGroups ? filter : .all
+        let base = books.filter { passesPanel($0) && tab.contains($0) }
+        let query = activeSearch
+        var entries: [ShelfEntry] = []
+        var singles: [Book] = []
+        if !query.isEmpty {
+            // 搜索时直达卷：命中的卷单独显示（一点就开）；系列名命中时整个系列显示成一格
+            var shownSeries = Set<UUID>()
+            for series in shelfStore.series where series.name.localizedCaseInsensitiveContains(query) {
+                let matching = base.filter { shelfStore.series(of: $0.id) == series.id }
+                let volumes = shelfStore.volumes(of: series.id, in: books)
+                guard !matching.isEmpty, volumes.count >= 2 else { continue }
+                shownSeries.insert(series.id)
+                entries.append(.series(ShelfSeriesItem(series: series, volumes: volumes, matching: shelfStore.volumes(of: series.id, in: matching))))
+            }
+            for book in base where matchesSearch(book, query) {
+                if let id = shelfStore.series(of: book.id), shownSeries.contains(id) { continue }
+                singles.append(book)
+            }
+        } else {
+            var bySeries: [UUID: [Book]] = [:]
+            for book in base {
+                if let id = shelfStore.series(of: book.id) { bySeries[id, default: []].append(book) } else { singles.append(book) }
+            }
+            for (id, matching) in bySeries {
+                let volumes = shelfStore.volumes(of: id, in: books)
+                if volumes.count >= 2, let series = shelfStore.seriesInfo(id) {
+                    entries.append(.series(ShelfSeriesItem(series: series, volumes: volumes, matching: shelfStore.volumes(of: id, in: matching))))
+                } else {
+                    // 系列在书架上只剩一本（其余在回收站）：按单本显示
+                    singles.append(contentsOf: matching)
+                }
+            }
+        }
+        entries.append(contentsOf: singles.map { ShelfEntry.book($0) })
+        let pinned = shelfStore.pinned
+        let ascending = sortAscending
+        return entries.sorted { a, b in
+            let pa = pinned.contains(a.id), pb = pinned.contains(b.id)
+            if pa != pb { return pa }
+            let result = compare(a, b)
+            if result == .orderedSame {
+                return title(of: a).localizedStandardCompare(title(of: b)) == .orderedAscending
+            }
+            return ascending ? result == .orderedAscending : result == .orderedDescending
+        }
+    }
+
+    private func title(of entry: ShelfEntry) -> String {
+        switch entry {
+        case .book(let book): return book.title
+        case .series(let item): return item.series.name
+        }
+    }
+
+    private func members(of entry: ShelfEntry) -> [Book] {
+        switch entry {
+        case .book(let book): return [book]
+        case .series(let item): return item.volumes
+        }
+    }
+
+    private func compare(_ a: ShelfEntry, _ b: ShelfEntry) -> ComparisonResult {
+        func order<T: Comparable>(_ x: T, _ y: T) -> ComparisonResult {
+            x < y ? .orderedAscending : (x > y ? .orderedDescending : .orderedSame)
+        }
+        let ma = members(of: a), mb = members(of: b)
+        switch sort {
+        case .recent:
+            return order(ma.map { $0.lastReadAt ?? $0.addedAt }.max() ?? .distantPast,
+                         mb.map { $0.lastReadAt ?? $0.addedAt }.max() ?? .distantPast)
+        case .added:
+            return order(ma.map(\.addedAt).max() ?? .distantPast, mb.map(\.addedAt).max() ?? .distantPast)
+        case .title:
+            return title(of: a).localizedStandardCompare(title(of: b))
+        case .author:
+            let x = ma.first?.author ?? "", y = mb.first?.author ?? ""
+            // 没有作者的排在最后（不管升降）
+            if x.isEmpty != y.isEmpty { return x.isEmpty == sortAscending ? .orderedDescending : .orderedAscending }
+            return x.localizedStandardCompare(y)
+        case .progress:
+            return order(progress(of: a), progress(of: b))
+        case .wordCount:
+            return order(ma.reduce(0) { $0 + max($1.wordCount, 0) }, mb.reduce(0) { $0 + max($1.wordCount, 0) })
+        case .fileSize:
+            return order(ma.reduce(0) { $0 + max($1.fileSize, 0) }, mb.reduce(0) { $0 + max($1.fileSize, 0) })
+        }
+    }
+
+    private func progress(of entry: ShelfEntry) -> Double {
+        switch entry {
+        case .book(let book): return book.progress
+        case .series(let item): return item.progress
+        }
+    }
+
+    /// 格子里看得见的书（批量选择只在这些里选）
+    private func visibleBookIDs(_ entries: [ShelfEntry]) -> Set<UUID> {
+        var ids = Set<UUID>()
+        for entry in entries {
+            switch entry {
+            case .book(let book): ids.insert(book.id)
+            case .series(let item): ids.formUnion(item.matching.map(\.id))
+            }
+        }
+        return ids
+    }
+
+    /// 继续阅读卡组：正在读的书，最近读的在前，最多 5 本
+    private var continueBooks: [Book] {
+        let reading = books.filter { $0.effectiveStatus == .reading && $0.lastReadAt != nil }
+        return Array(reading.sorted { ($0.lastReadAt ?? .distantPast) > ($1.lastReadAt ?? .distantPast) }.prefix(5))
+    }
+
+    /// 页签上的计数：在分组、标签条件之内数
+    private func counts() -> [ShelfFilter: Int] {
+        var result: [ShelfFilter: Int] = [:]
+        for book in books where passesPanel(book) {
+            result[.all, default: 0] += 1
+            switch book.effectiveStatus {
+            case .reading: result[.reading, default: 0] += 1
+            case .want: result[.want, default: 0] += 1
+            case .unread: result[.unread, default: 0] += 1
+            case .finished: result[.finished, default: 0] += 1
+            case .abandoned: result[.abandoned, default: 0] += 1
+            }
+        }
+        return result
+    }
+
+    // MARK: 页面
+
     var body: some View {
-        NavigationStack { ThemePageContainer(scope: .shelf) {
+        let entries = books.isEmpty ? [] : makeEntries()
+        return NavigationStack { ThemePageContainer(scope: .shelf) {
             Group {
                 if books.isEmpty {
                     ContentUnavailableView {
@@ -131,12 +362,17 @@ struct BookshelfView: View {
                             .glassProminentButtonStyle()
                     }
                 } else {
-                    shelf
+                    shelf(entries)
                 }
             }
+            // 「书架」两个字和右上角按钮在同一行（v0.62.0）：不用大标题，标题放在导航栏左侧
             .navigationTitle("书架")
+            .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(item: $detailBook) { book in
                 BookDetailView(book: book).hidesRootTabBar()
+            }
+            .navigationDestination(item: $seriesPage) { id in
+                SeriesDetailView(seriesID: id).hidesRootTabBar()
             }
             .overlay {
                 if isImporting {
@@ -146,67 +382,947 @@ struct BookshelfView: View {
                         .glassPanel(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 }
             }
-            .toolbar {
-                if selecting {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button(selectedIDs.count == shownBooks.count && !shownBooks.isEmpty ? "全不选" : "全选") {
-                            if selectedIDs.count == shownBooks.count { selectedIDs = [] } else { selectedIDs = Set(shownBooks.map(\.id)) }
+            .toolbar { toolbarContent(entries) }
+            .safeAreaInset(edge: .bottom) {
+                if selecting { batchBar(entries) }
+            }
+            .modifier(ShelfSheets(showAddBook: $showAddBook, showWiFiTransfer: $showWiFiTransfer, showGroups: $showGroups,
+                                  showTags: $showTags, showTrash: $showTrash, showFilterPanel: $showFilterPanel,
+                                  tagTargets: $tagTargets, groupRaw: $groupRaw, tagsRaw: $tagsRaw,
+                                  presentImporter: presentImporter, importFiles: importFiles, showError: showError))
+            .alert("新建分组", isPresented: $showNewGroup) {
+                TextField("分组名称", text: $newGroupName)
+                Button("取消", role: .cancel) { newGroupName = "" }
+                Button("创建") {
+                    let targets = groupTargets
+                    if let group = shelfStore.addGroup(newGroupName), !targets.isEmpty {
+                        shelfStore.setGroup(group.id, for: targets)
+                        if selecting { endSelecting() }
+                    }
+                    newGroupName = ""
+                }
+            }
+            .alert("合并为系列", isPresented: $showNewSeries) {
+                TextField("系列名称", text: $newSeriesName)
+                Button("取消", role: .cancel) { newSeriesName = "" }
+                Button("合并") {
+                    let ordered = SeriesDetector.ordered(books.filter { seriesTargets.contains($0.id) })
+                    shelfStore.createSeries(named: newSeriesName, books: ordered.map(\.id))
+                    newSeriesName = ""
+                    if selecting { endSelecting() }
+                }
+            } message: {
+                Text("同名的系列已经有了就并进那个系列。系列在书架上叠成一格，解散系列不会删书。")
+            }
+            .alert("重命名系列", isPresented: Binding(get: { renamingSeries != nil }, set: { if !$0 { renamingSeries = nil } })) {
+                TextField("系列名称", text: $seriesNameDraft)
+                Button("取消", role: .cancel) {}
+                Button("保存") { if let id = renamingSeries { shelfStore.renameSeries(id, to: seriesNameDraft) } }
+            }
+            .confirmationDialog("删除选中的 \(selectedIDs.count) 本书？", isPresented: $confirmBatchDelete, titleVisibility: .visible) {
+                Button("移到回收站", role: .destructive) {
+                    let ids = selectedIDs.intersection(visibleBookIDs(entries))
+                    deleteBooks(books.filter { ids.contains($0.id) })
+                    endSelecting()
+                }
+            } message: {
+                Text("书会先放进回收站，书籍文件、书签和笔记保留 30 天，可以在「我的 › 回收站」恢复。")
+            }
+            .confirmationDialog("重置选中的 \(selectedIDs.count) 本书的进度？", isPresented: $confirmBatchReset, titleVisibility: .visible) {
+                Button("重置进度", role: .destructive) {
+                    let ids = selectedIDs.intersection(visibleBookIDs(entries))
+                    for book in books where ids.contains(book.id) { BookActions.resetProgress(book) }
+                    try? context.save()
+                    endSelecting()
+                }
+            } message: {
+                Text("回到第一页、变成未读，阅读状态回到自动。书签、笔记和阅读时长都保留。")
+            }
+            .confirmationDialog("删除《\(pendingDeleteBook?.title ?? "")》？",
+                                isPresented: Binding(get: { pendingDeleteBook != nil }, set: { if !$0 { pendingDeleteBook = nil } }),
+                                titleVisibility: .visible) {
+                Button("移到回收站", role: .destructive) {
+                    if let book = pendingDeleteBook { deleteBooks([book]) }
+                    pendingDeleteBook = nil
+                }
+                Button("取消", role: .cancel) { pendingDeleteBook = nil }
+            } message: {
+                Text("书会先放进回收站，书籍文件、书签和笔记保留 30 天，可以在「我的 › 回收站」恢复。")
+            }
+            .alert(activePromptTitle, isPresented: Binding(get: { activePrompt != nil }, set: { if !$0 { finishPrompt() } }),
+                   presenting: activePrompt) { prompt in
+                promptButtons(prompt)
+            } message: { prompt in
+                Text(promptMessage(prompt))
+            }
+            .photosPicker(isPresented: $showCoverPicker, selection: $coverItem, matching: .images)
+            .onChange(of: coverItem) { _, item in
+                guard let item, let book = coverTarget else { return }
+                Task { @MainActor in
+                    if let data = try? await item.loadTransferable(type: Data.self) {
+                        if !BookActions.setCustomCover(book, data: data) { showAlert("这张图片读不出来，换一张试试。", title: "换封面失败") }
+                    }
+                    coverItem = nil
+                    coverTarget = nil
+                }
+            }
+        } }
+        .onOpenURL { url in importFiles([url]) }
+        // 批量选择时换了分类、筛选或搜索：看不见的书从选择里去掉，免得「删除」把屏幕上看不到的书也一起删了（v0.61.2）
+        .onChange(of: filterRaw) { _, _ in pruneSelection() }
+        .onChange(of: groupRaw) { _, _ in pruneSelection() }
+        .onChange(of: tagsRaw) { _, _ in pruneSelection() }
+        .onChange(of: searchText) { _, _ in pruneSelection() }
+        .onAppear(perform: migrateLegacyFilter)
+        // 存量书的字数后台补算（v0.62.0）
+        .task(id: books.count) { WordCountBackfill.run(context: context) }
+    }
+
+    /// v0.61 以前把选中的分组存在 shelf.filter（"group:<id>"）：挪到筛选面板的分组里，页签回到「全部」
+    private func migrateLegacyFilter() {
+        if filterRaw.hasPrefix("group:") {
+            groupRaw = String(filterRaw.dropFirst(6))
+            filterRaw = ShelfFilter.all.rawValue
+        } else if ShelfFilter(rawValue: filterRaw) == nil {
+            filterRaw = ShelfFilter.all.rawValue
+        }
+        // 失效的标签从保存的选择里去掉
+        let valid = selectedTags
+        let stored = Set(tagsRaw.split(separator: ",").compactMap { UUID(uuidString: String($0)) })
+        if stored != valid { tagsRaw = valid.map(\.uuidString).sorted().joined(separator: ",") }
+        if !groupRaw.isEmpty, selectedGroup == nil { groupRaw = "" }
+    }
+
+    // MARK: 顶部
+
+    @ToolbarContentBuilder
+    private func toolbarContent(_ entries: [ShelfEntry]) -> some ToolbarContent {
+        if selecting {
+            ToolbarItem(placement: .topBarLeading) {
+                let visible = visibleBookIDs(entries)
+                Button(!visible.isEmpty && visible.isSubset(of: selectedIDs) ? "全不选" : "全选") {
+                    if !visible.isEmpty && visible.isSubset(of: selectedIDs) { selectedIDs = [] } else { selectedIDs = visible }
+                }
+            }
+            ToolbarItem(placement: .principal) {
+                Text(selectedIDs.isEmpty ? "选择书籍" : "已选 \(selectedIDs.count) 本")
+                    .font(.themed(.headline))
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("完成") { endSelecting() }.fontWeight(.semibold)
+            }
+        } else {
+            titleItem
+            // 导航栏中间不再显示居中的小标题（标题在左侧）
+            ToolbarItem(placement: .principal) {
+                Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
+            }
+            // 「…」在前、「+」在后，各自一颗玻璃（iOS 26 用 ToolbarSpacer 拆开自动合并）
+            ToolbarItem(placement: .topBarTrailing) {
+                moreMenu
+            }
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+            }
+            #endif
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        showAddBook = true
+                    } label: { Label("从本地导入", systemImage: "folder") }
+                    Button {
+                        showWiFiTransfer = true
+                    } label: { Label("电脑传书", systemImage: "desktopcomputer") }
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .accessibilityLabel("添加书籍")
+            }
+        }
+    }
+
+    /// 左侧「书架」标题：和右侧按钮同一行、垂直居中；iOS 26 不给它套玻璃底
+    @ToolbarContentBuilder
+    private var titleItem: some ToolbarContent {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            ToolbarItem(placement: .topBarLeading) { shelfTitle }
+                .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .topBarLeading) { shelfTitle }
+        }
+        #else
+        ToolbarItem(placement: .topBarLeading) { shelfTitle }
+        #endif
+    }
+
+    private var shelfTitle: some View {
+        Text("书架")
+            .font(.themed(.title2).weight(.bold))
+            .foregroundStyle(.primary)
+            .fixedSize()
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            Button {
+                withAnimation { selecting = true }
+            } label: { Label("选择", systemImage: "checkmark.circle") }
+            Button { showGroups = true } label: { Label("管理分组", systemImage: "folder") }
+            Button { showTags = true } label: { Label("管理标签", systemImage: "tag") }
+            Button { showTrash = true } label: { Label("回收站", systemImage: "trash") }
+            Divider()
+            Picker("布局", selection: Binding(get: { gridMode }, set: { value in
+                withAnimation(.easeInOut(duration: 0.2)) { gridMode = value }
+            })) {
+                Label("列表", systemImage: "list.bullet").tag(false)
+                Label("网格", systemImage: "square.grid.2x2").tag(true)
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+            Section("排序（再点一次切换方向）") {
+                ForEach(ShelfSort.allCases) { item in
+                    Button {
+                        if item == sort {
+                            sortReversed.toggle()
+                        } else {
+                            sortRaw = item.rawValue
+                            sortReversed = false
                         }
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("完成") { endSelecting() }.fontWeight(.semibold)
-                    }
-                } else {
-                    // 和 主流阅读软件 一样：「…」在前、「+」在后，各自一颗玻璃（iOS 26 用 ToolbarSpacer 拆开自动合并）
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Menu {
-                            Button {
-                                withAnimation { selecting = true }
-                            } label: { Label("选择", systemImage: "checkmark.circle") }
-                            Button { showGroups = true } label: { Label("管理分组", systemImage: "folder") }
-                            Divider()
-                            Picker("布局", selection: Binding(get: { gridMode }, set: { value in
-                                withAnimation(.easeInOut(duration: 0.2)) { gridMode = value }
-                            })) {
-                                Label("列表", systemImage: "list.bullet").tag(false)
-                                Label("网格", systemImage: "square.grid.2x2").tag(true)
-                            }
-                            .pickerStyle(.inline)
-                            .labelsHidden()
-                            Divider()
-                            Picker("排序", selection: $sortRaw) {
-                                ForEach(ShelfSort.allCases) { Text($0.name).tag($0.rawValue) }
-                            }
-                            .pickerStyle(.inline)
-                            .labelsHidden()
-                        } label: {
-                            Image(systemName: "ellipsis")
+                    } label: {
+                        if item == sort {
+                            Label(item.name, systemImage: sortAscending ? "arrow.up" : "arrow.down")
+                        } else {
+                            Text(item.name)
                         }
-                        .accessibilityLabel("更多")
-                    }
-                    #if compiler(>=6.2)
-                    if #available(iOS 26.0, *) {
-                        ToolbarSpacer(.fixed, placement: .topBarTrailing)
-                    }
-                    #endif
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Menu {
-                            Button {
-                                showAddBook = true
-                            } label: { Label("从本地导入", systemImage: "folder") }
-                            Button {
-                                showWiFiTransfer = true
-                            } label: { Label("电脑传书", systemImage: "desktopcomputer") }
-                        } label: {
-                            Image(systemName: "plus")
-                        }
-                        .accessibilityLabel("添加书籍")
                     }
                 }
             }
-            .safeAreaInset(edge: .bottom) {
-                if selecting { batchBar }
+        } label: {
+            Image(systemName: "ellipsis")
+        }
+        .accessibilityLabel("更多")
+    }
+
+    private func shelf(_ entries: [ShelfEntry]) -> some View {
+        let continuing = (activeSearch.isEmpty && !selecting) ? continueBooks : []
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if showsShelfSearch {
+                    shelfSearchField
+                        .padding(.horizontal, 16)
+                }
+                if !continuing.isEmpty {
+                    continueSection(continuing)
+                }
+                if showsShelfGroups {
+                    tabsRow
+                }
+                if entries.isEmpty {
+                    Text(activeSearch.isEmpty ? "这个分类里还没有书" : "没有找到相关的书")
+                        .font(.themed(.subheadline))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 40)
+                } else if gridMode {
+                    gridView(entries)
+                        .padding(.horizontal, 16)
+                } else {
+                    listView(entries)
+                        .padding(.horizontal, 16)
+                }
             }
+            .padding(.top, 4)
+            .padding(.bottom, 24)
+        }
+    }
+
+    private var shelfSearchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("搜索书名、作者或标签", text: $searchText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 40)
+        .glassPanel(in: Capsule())
+    }
+
+    /// 继续阅读：一本时铺满一行；多本时横滑卡组（每张占屏宽 85%，露出下一张的边）
+    @ViewBuilder
+    private func continueSection(_ items: [Book]) -> some View {
+        let pace = ReadingPace.charsPerMinute(books: books)
+        if items.count == 1, let book = items.first {
+            ContinueReadingCard(book: book, remaining: ReadingPace.remaining(for: book, charsPerMinute: pace)) {
+                open(book, slot: "continue")
+            }
+            .padding(.horizontal, 16)
+        } else {
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 10) {
+                    ForEach(items) { book in
+                        ContinueReadingCard(book: book, remaining: ReadingPace.remaining(for: book, charsPerMinute: pace)) {
+                            open(book, slot: "continue")
+                        }
+                        .containerRelativeFrame(.horizontal) { width, _ in width * 0.85 }
+                    }
+                }
+                .scrollTargetLayout()
+                .padding(.vertical, 2)
+            }
+            .scrollTargetBehavior(.viewAligned)
+            .contentMargins(.horizontal, 16, for: .scrollContent)
+            .scrollClipDisabled()
+        }
+    }
+
+    /// 分类页签行：文字页签横滑，右侧固定一个筛选按钮（分组、标签）
+    private var tabsRow: some View {
+        let counts = counts()
+        let tint = ThemeTint.fill(appTheme)
+        return HStack(spacing: 4) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 18) {
+                    ForEach(ShelfFilter.allCases) { item in
+                        let selected = item == filter
+                        let count = counts[item] ?? 0
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) { filterRaw = item.rawValue }
+                        } label: {
+                            VStack(spacing: 3) {
+                                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                                    // 先放一份加粗的占位，选中加粗时宽度不变、旁边的页签不跳
+                                    ZStack {
+                                        Text(item.name).font(.themed(.subheadline).weight(.semibold)).hidden()
+                                        Text(item.name).font(.themed(.subheadline).weight(selected ? .semibold : .regular))
+                                    }
+                                    if count > 0 {
+                                        Text("\(count)")
+                                            .font(.themed(.caption2).monospacedDigit())
+                                            .opacity(selected ? 0.85 : 0.7)
+                                    }
+                                }
+                                .foregroundStyle(selected ? tint : Color.secondary)
+                                Circle()
+                                    .fill(tint)
+                                    .frame(width: 3, height: 3)
+                                    .opacity(selected ? 1 : 0)
+                            }
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+            }
+            .contentMargins(.horizontal, 16, for: .scrollContent)
+            filterButton(tint: tint)
+                .padding(.trailing, 10)
+        }
+    }
+
+    private func filterButton(tint: Color) -> some View {
+        let count = activePanelFilterCount
+        return Button {
+            showFilterPanel = true
+        } label: {
+            Image(systemName: "line.3.horizontal.decrease")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(count > 0 ? ThemeTint.onFill(appTheme) : Color.primary)
+                .frame(width: 34, height: 34)
+                .background {
+                    Circle().fill(tint).opacity(count > 0 ? 1 : 0)
+                }
+                .glassPanel(in: Circle())
+                .overlay(alignment: .topTrailing) {
+                    if count > 0 {
+                        Text("\(count)")
+                            .font(.system(size: 10, weight: .bold).monospacedDigit())
+                            .foregroundStyle(ThemeTint.onFill(appTheme))
+                            .padding(.horizontal, 4)
+                            .frame(minWidth: 16, minHeight: 16)
+                            .background(Capsule().fill(tint))
+                            .overlay(Capsule().strokeBorder(Color(uiColor: .systemBackground), lineWidth: 1.5))
+                            .offset(x: 5, y: -4)
+                    }
+                }
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(count > 0 ? "筛选，已选 \(count) 项" : "筛选")
+    }
+
+    /// 经典主题按屏幕自适应；外观主题 › 书架 设置了固定列数
+    private var gridColumns: [GridItem] {
+        if appTheme.isStandard {
+            return [GridItem(.adaptive(minimum: 96, maximum: 140), spacing: 16, alignment: .top)]
+        }
+        let count = min(max(appTheme.customization.shelfColumns, 2), 6)
+        return Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: count)
+    }
+
+    private func gridView(_ entries: [ShelfEntry]) -> some View {
+        LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 16) {
+            ForEach(entries) { entry in
+                shelfItem(entry) {
+                    Group {
+                        switch entry {
+                        case .book(let book): BookGridCell(book: book)
+                        case .series(let item): SeriesGridCell(item: item)
+                        }
+                    }
+                    .frame(maxWidth: appTheme.isStandard ? nil : CGFloat(appTheme.customization.coverWidth))
+                    .frame(maxWidth: .infinity)
+                    .overlay(alignment: .topTrailing) { selectionMark(entry).padding(6) }
+                    .overlay(alignment: .topLeading) { pinMark(entry).padding(4) }
+                }
+            }
+        }
+        .padding(.top, 2)
+    }
+
+    private func listView(_ entries: [ShelfEntry]) -> some View {
+        LazyVStack(spacing: 12) {
+            ForEach(entries) { entry in
+                shelfItem(entry) {
+                    Group {
+                        switch entry {
+                        case .book(let book): BookListCard(book: book)
+                        case .series(let item): SeriesListCard(item: item)
+                        }
+                    }
+                    .overlay(alignment: .trailing) { selectionMark(entry).padding(.trailing, 14) }
+                    .overlay(alignment: .topLeading) { pinMark(entry).padding(6) }
+                }
+            }
+        }
+    }
+
+    // MARK: 轻点、长按
+
+    /// 一格：轻点打开（批量管理时轻点选中）；长按在下方弹出菜单（不放大、不遮住封面）。
+    /// 不用 Menu / contextMenu 包住封面：它们会把封面放进系统的预览层，开书动画就找不到封面在屏幕上的位置。
+    private func shelfItem<Label: View>(_ entry: ShelfEntry, @ViewBuilder label: () -> Label) -> some View {
+        let id = entry.id
+        return label()
+            .contentShape(Rectangle())
+            .onTapGesture { tap(entry) }
+            .onLongPressGesture(minimumDuration: 0.4, perform: {
+                guard !selecting else { return }
+                press.longPressFired = id
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                menuEntryID = id
+            }, onPressingChanged: { pressing in
+                if pressing {
+                    press.began = CACurrentMediaTime()
+                    press.longPressFired = nil
+                } else {
+                    press.ended = CACurrentMediaTime()
+                }
+            })
+            .popover(isPresented: Binding(get: { menuEntryID == id },
+                                          set: { if !$0, menuEntryID == id { menuEntryID = nil } }),
+                     attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+                Group {
+                    switch entry {
+                    case .book(let book): bookPopover(book)
+                    case .series(let item): seriesPopover(item)
+                    }
+                }
+                .presentationCompactAdaptation(.popover)
+            }
+    }
+
+    private func tap(_ entry: ShelfEntry) {
+        // v0.61.2：长按只弹菜单，永远不开书。菜单开着时轻点只收起菜单；这次按下触发过长按、或按住超过 0.35 秒都不算轻点
+        if menuEntryID != nil {
+            menuEntryID = nil
+            return
+        }
+        if press.longPressFired != nil { return }
+        if press.began > 0 {
+            let end = press.ended >= press.began ? press.ended : CACurrentMediaTime()
+            if end - press.began > 0.35 { return }
+        }
+        switch entry {
+        case .book(let book):
+            guard selecting else {
+                open(book)
+                return
+            }
+            if selectedIDs.contains(book.id) { selectedIDs.remove(book.id) } else { selectedIDs.insert(book.id) }
+        case .series(let item):
+            guard selecting else {
+                seriesPage = item.series.id
+                return
+            }
+            // 批量选择时点系列格：选中 / 取消这一格里看得见的全部卷
+            let ids = Set(item.matching.map(\.id))
+            if ids.isSubset(of: selectedIDs) { selectedIDs.subtract(ids) } else { selectedIDs.formUnion(ids) }
+        }
+    }
+
+    /// 长按菜单（弹出层）：先收起菜单再执行，避免弹出层还在时删书或跳转
+    private func bookPopover(_ book: Book) -> some View {
+        let pinned = shelfStore.pinned.contains(book.id)
+        let inSeries = shelfStore.series(of: book.id)
+        return VStack(spacing: 0) {
+            popoverRow("书籍详情", icon: "info.circle") { detailBook = book }
+            Divider()
+            popoverRow(pinned ? "取消置顶" : "置顶", icon: pinned ? "pin.slash" : "pin") { shelfStore.togglePin(book.id) }
+            Divider()
+            Menu {
+                statusMenu(for: [book])
+            } label: {
+                popoverLabel("阅读状态", icon: book.effectiveStatus.icon, trailing: "chevron.right", value: book.effectiveStatus.name)
+            }
+            .buttonStyle(.plain)
+            Divider()
+            popoverRow("标签…", icon: "tag") { tagTargets = ShelfTagTargets(ids: [book.id]) }
+            Divider()
+            Menu {
+                groupMenu(for: [book.id])
+            } label: {
+                popoverLabel("移到分组", icon: "folder", trailing: "chevron.right")
+            }
+            .buttonStyle(.plain)
+            Divider()
+            Menu {
+                seriesMenu(for: [book.id], titles: [book.title], current: inSeries)
+            } label: {
+                popoverLabel(inSeries == nil ? "加入系列" : "系列", icon: "square.stack", trailing: "chevron.right")
+            }
+            .buttonStyle(.plain)
+            Divider()
+            popoverRow("换封面", icon: "photo") {
+                coverTarget = book
+                showCoverPicker = true
+            }
+            Divider()
+            popoverRow("删除", icon: "trash", role: .destructive) {
+                // 弹出层收起后再弹确认（popoverRow 已经等了 0.3 秒，再多等一点，免得和弹出层的收起动画撞上）
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { pendingDeleteBook = book }
+            }
+        }
+        .frame(width: 240)
+    }
+
+    private func seriesPopover(_ item: ShelfSeriesItem) -> some View {
+        let pinned = shelfStore.pinned.contains(item.series.id)
+        let current = item.current
+        return VStack(spacing: 0) {
+            popoverRow("继续阅读", icon: "book", subtitle: current.title) { open(current, slot: "cell") }
+            Divider()
+            popoverRow("打开系列", icon: "square.stack") { seriesPage = item.series.id }
+            Divider()
+            popoverRow("重命名", icon: "pencil") {
+                seriesNameDraft = item.series.name
+                renamingSeries = item.series.id
+            }
+            Divider()
+            popoverRow(pinned ? "取消置顶" : "置顶", icon: pinned ? "pin.slash" : "pin") { shelfStore.togglePin(item.series.id) }
+            Divider()
+            popoverRow("解散系列", icon: "rectangle.stack.badge.minus", role: .destructive) {
+                withAnimation { shelfStore.dissolveSeries(item.series.id) }
+            }
+        }
+        .frame(width: 240)
+    }
+
+    private func popoverRow(_ title: String, icon: String, subtitle: String? = nil, role: ButtonRole? = nil,
+                            action: @escaping () -> Void) -> some View {
+        Button(role: role) {
+            menuEntryID = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { action() }
+        } label: {
+            popoverLabel(title, icon: icon, trailing: nil, value: subtitle)
+                .foregroundStyle(role == .destructive ? Color.red : Color.primary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func popoverLabel(_ title: String, icon: String, trailing: String?, value: String? = nil) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon).font(.system(size: 16)).frame(width: 22)
+            Text(title).font(.themed(.body)).lineLimit(1)
+            Spacer(minLength: 4)
+            if let value {
+                Text(value).font(.themed(.footnote)).foregroundStyle(.secondary).lineLimit(1)
+            }
+            if let trailing {
+                Image(systemName: trailing).font(.themed(.caption).weight(.semibold)).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private func statusMenu(for targets: [Book]) -> some View {
+        let single = targets.count == 1 ? targets.first : nil
+        ForEach(BookStatus.manualCases) { status in
+            Button {
+                for book in targets { BookActions.setStatus(book, status) }
+                menuEntryID = nil
+                if selecting { endSelecting() }
+            } label: {
+                if single?.manualStatus == status {
+                    Label(status.name, systemImage: "checkmark")
+                } else {
+                    Label(status.name, systemImage: status.icon)
+                }
+            }
+        }
+        Divider()
+        Button {
+            for book in targets { BookActions.setStatus(book, nil) }
+            menuEntryID = nil
+            if selecting { endSelecting() }
+        } label: {
+            if let single, single.manualStatus == nil {
+                Label("自动（按进度：\(single.autoStatus.name)）", systemImage: "checkmark")
+            } else {
+                Label("自动（按阅读进度）", systemImage: "wand.and.stars")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func groupMenu(for ids: [UUID]) -> some View {
+        Button { shelfStore.setGroup(nil, for: ids); menuEntryID = nil; if selecting { endSelecting() } } label: { Label("不分组", systemImage: "tray") }
+        ForEach(shelfStore.groups) { group in
+            Button { shelfStore.setGroup(group.id, for: ids); menuEntryID = nil; if selecting { endSelecting() } } label: { Label(group.name, systemImage: "folder") }
+        }
+        Button {
+            groupTargets = ids
+            if menuEntryID != nil {
+                // 先收起长按菜单，再弹出新建分组
+                menuEntryID = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showNewGroup = true }
+            } else {
+                showNewGroup = true
+            }
+        } label: { Label("新建分组…", systemImage: "folder.badge.plus") }
+    }
+
+    @ViewBuilder
+    private func seriesMenu(for ids: [UUID], titles: [String], current: UUID?) -> some View {
+        if current != nil {
+            Button {
+                withAnimation { shelfStore.removeFromSeries(ids) }
+                menuEntryID = nil
+            } label: { Label("移出系列", systemImage: "rectangle.stack.badge.minus") }
+            Divider()
+        }
+        ForEach(shelfStore.series.filter { $0.id != current }) { series in
+            Button {
+                withAnimation { shelfStore.addToSeries(series.id, books: ids) }
+                menuEntryID = nil
+            } label: { Label(series.name, systemImage: "square.stack") }
+        }
+        Button {
+            seriesTargets = ids
+            newSeriesName = SeriesDetector.defaultName(for: titles)
+            if menuEntryID != nil {
+                menuEntryID = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showNewSeries = true }
+            } else {
+                showNewSeries = true
+            }
+        } label: { Label("新建系列…", systemImage: "plus.square.on.square") }
+    }
+
+    // MARK: 批量
+
+    private func pruneSelection() {
+        guard selecting, !selectedIDs.isEmpty else { return }
+        selectedIDs = selectedIDs.intersection(visibleBookIDs(makeEntries()))
+    }
+
+    private func endSelecting() {
+        withAnimation {
+            selecting = false
+            selectedIDs = []
+        }
+    }
+
+    @ViewBuilder
+    private func selectionMark(_ entry: ShelfEntry) -> some View {
+        if selecting {
+            let ids: [UUID] = {
+                switch entry {
+                case .book(let book): return [book.id]
+                case .series(let item): return item.matching.map(\.id)
+                }
+            }()
+            let chosen = ids.filter { selectedIDs.contains($0) }.count
+            let all = !ids.isEmpty && chosen == ids.count
+            let some = chosen > 0 && !all
+            Image(systemName: all ? "checkmark.circle.fill" : (some ? "minus.circle.fill" : "circle"))
+                .font(.system(size: 22, weight: .semibold))
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(all || some ? Color.white : Color.secondary, all || some ? Color.accentColor : Color.clear)
+                .background(Circle().fill(.ultraThinMaterial).padding(2))
+        }
+    }
+
+    @ViewBuilder
+    private func pinMark(_ entry: ShelfEntry) -> some View {
+        if shelfStore.pinned.contains(entry.id) && !selecting {
+            Image(systemName: "pin.fill")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(ThemeTint.onFill(appTheme))
+                .padding(5)
+                .background(Circle().fill(ThemeTint.fill(appTheme)))
+        }
+    }
+
+    private func batchBar(_ entries: [ShelfEntry]) -> some View {
+        let ids = Array(selectedIDs.intersection(visibleBookIDs(entries)))
+        let targets = books.filter { ids.contains($0.id) }
+        return HStack(spacing: 0) {
+            Button {
+                tagTargets = ShelfTagTargets(ids: ids)
+            } label: {
+                batchItem("标签", icon: "tag")
+            }
+            Menu {
+                statusMenu(for: targets)
+            } label: {
+                batchItem("状态", icon: "book")
+            }
+            Menu {
+                groupMenu(for: ids)
+            } label: {
+                batchItem("分组", icon: "folder")
+            }
+            Menu {
+                Button {
+                    seriesTargets = ids
+                    newSeriesName = SeriesDetector.defaultName(for: SeriesDetector.ordered(targets).map(\.title))
+                    showNewSeries = true
+                } label: { Label("合并为系列…", systemImage: "square.stack") }
+                .disabled(ids.count < 2)
+                if ids.contains(where: { shelfStore.series(of: $0) != nil }) {
+                    Button {
+                        shelfStore.removeFromSeries(ids)
+                        endSelecting()
+                    } label: { Label("移出系列", systemImage: "rectangle.stack.badge.minus") }
+                }
+                Divider()
+                Button {
+                    shelfStore.setPinned(true, for: ids)
+                    endSelecting()
+                } label: { Label("置顶", systemImage: "pin") }
+                Button {
+                    shelfStore.setPinned(false, for: ids)
+                    endSelecting()
+                } label: { Label("取消置顶", systemImage: "pin.slash") }
+                Divider()
+                Button(role: .destructive) {
+                    confirmBatchReset = true
+                } label: { Label("重置进度…", systemImage: "arrow.counterclockwise") }
+            } label: {
+                batchItem("更多", icon: "ellipsis.circle")
+            }
+            Button(role: .destructive) {
+                confirmBatchDelete = true
+            } label: {
+                batchItem("删除", icon: "trash").foregroundStyle(.red)
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(ids.isEmpty)
+        .padding(.vertical, 10)
+        .glassPanel(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .padding(.horizontal, 16)
+        .padding(.bottom, 6)
+    }
+
+    private func batchItem(_ title: String, icon: String) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon).font(.system(size: 18))
+            Text(title).font(.themed(.caption))
+        }
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .contentShape(Rectangle())
+    }
+
+    // MARK: 打开、导入、删除
+
+    private func presentImporter() {
+        DocumentPicker.shared.present(types: Self.importTypes, allowsMultiple: true) { urls in
+            importFiles(urls)
+        }
+    }
+
+    private func open(_ book: Book, slot: String = "cell") {
+        router.open(book, paperColor: settings.paperColor(for: colorScheme), slot: slot)
+    }
+
+    private func deleteBooks(_ targets: [Book]) {
+        var failed = 0
+        for book in targets where !BookActions.delete(book, context: context) { failed += 1 }
+        if failed > 0 { showAlert("有 \(failed) 本书没能放进回收站（存储空间不足？），书还在书架上。", title: "删除失败") }
+    }
+
+    private func importFiles(_ urls: [URL]) {
+        guard !urls.isEmpty, !isImporting else { return }
+        isImporting = true
+        Task { @MainActor in
+            // 等文件选择器完全收起，再做导入与弹窗
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            var failures: [String] = []
+            var imported: [UUID] = []
+            var duplicates: [PreparedBook] = []
+            // 查重（v0.62.0）：书名相同、文件大小也相同的当作已在书架（同一批里重复选的也算）
+            let existing = (try? context.fetch(FetchDescriptor<Book>())) ?? []
+            var known = Set(existing.map { Self.duplicateKey(title: $0.title, size: $0.fileSize) })
+            for url in urls {
+                do {
+                    let prepared = try await BookImporter.prepare(url)
+                    let key = Self.duplicateKey(title: prepared.title, size: prepared.fileSize)
+                    if known.contains(key) {
+                        duplicates.append(prepared)
+                    } else {
+                        BookImporter.insert(prepared, into: context)
+                        imported.append(prepared.id)
+                        known.insert(key)
+                    }
+                } catch {
+                    failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+                }
+            }
+            try? context.save()
+            isImporting = false
+            if !failures.isEmpty { enqueue(.message(title: "导入失败", text: failures.joined(separator: "\n"))) }
+            if !duplicates.isEmpty {
+                enqueue(.duplicates(duplicates, imported: imported))
+            } else {
+                afterImport(imported)
+            }
+        }
+    }
+
+    private static func duplicateKey(title: String, size: Int) -> String {
+        title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() + "|" + String(size)
+    }
+
+    /// 导入完成：补算字数，检查有没有能合并的系列（只提示，可以忽略）
+    private func afterImport(_ imported: [UUID]) {
+        guard !imported.isEmpty else { return }
+        WordCountBackfill.run(context: context)
+        let all = (try? context.fetch(FetchDescriptor<Book>())) ?? books
+        for suggestion in SeriesDetector.suggestions(newIDs: Set(imported), books: all) {
+            enqueue(.series(suggestion))
+        }
+    }
+
+    private func showError(_ message: String) {
+        showAlert(message, title: "导入失败")
+    }
+
+    private func showAlert(_ message: String, title: String) {
+        enqueue(.message(title: title, text: message))
+    }
+
+    // MARK: 提示队列
+
+    private func enqueue(_ prompt: ShelfPrompt) {
+        promptQueue.append(prompt)
+        showNextPrompt(after: 0.3)
+    }
+
+    private func finishPrompt() {
+        activePrompt = nil
+        showNextPrompt(after: 0.4)
+    }
+
+    private func showNextPrompt(after delay: Double) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard activePrompt == nil, !promptQueue.isEmpty else { return }
+            activePrompt = promptQueue.removeFirst()
+        }
+    }
+
+    private var activePromptTitle: String {
+        switch activePrompt {
+        case .message(let title, _)?: return title
+        case .duplicates(let items, _)?: return items.count == 1 ? "这本书已在书架上" : "\(items.count) 本书已在书架上"
+        case .series?: return "合并成系列？"
+        case nil: return ""
+        }
+    }
+
+    private func promptMessage(_ prompt: ShelfPrompt) -> String {
+        switch prompt {
+        case .message(_, let text):
+            return text
+        case .duplicates(let items, _):
+            let names = items.prefix(5).map { "《\($0.title)》" }.joined(separator: "、")
+            return names + (items.count > 5 ? " 等" : "") + "\n书名和文件大小都和书架上的一样。"
+        case .series(let suggestion):
+            return "《\(suggestion.name)》等 \(suggestion.bookIDs.count) 本书看起来是同一系列，合并后在书架上叠成一格（可以随时解散，书不会删除）。"
+        }
+    }
+
+    @ViewBuilder
+    private func promptButtons(_ prompt: ShelfPrompt) -> some View {
+        switch prompt {
+        case .message:
+            Button("好", role: .cancel) {}
+        case .duplicates(let items, let imported):
+            Button("跳过", role: .cancel) {
+                // 已经解析出来的文件删掉，不留残留
+                for item in items { BookStorage.delete(id: item.id) }
+                afterImport(imported)
+            }
+            Button("仍然导入") {
+                for item in items { BookImporter.insert(item, into: context) }
+                try? context.save()
+                afterImport(imported + items.map(\.id))
+            }
+        case .series(let suggestion):
+            Button("忽略", role: .cancel) {}
+            Button("合并") {
+                withAnimation { shelfStore.createSeries(named: suggestion.name, books: suggestion.bookIDs) }
+            }
+        }
+    }
+}
+
+/// 书架上的几个弹出页（拆出来，书架主体的修饰符链短一些）
+private struct ShelfSheets: ViewModifier {
+    @Binding var showAddBook: Bool
+    @Binding var showWiFiTransfer: Bool
+    @Binding var showGroups: Bool
+    @Binding var showTags: Bool
+    @Binding var showTrash: Bool
+    @Binding var showFilterPanel: Bool
+    @Binding var tagTargets: ShelfTagTargets?
+    @Binding var groupRaw: String
+    @Binding var tagsRaw: String
+    let presentImporter: () -> Void
+    let importFiles: ([URL]) -> Void
+    let showError: (String) -> Void
+
+    func body(content: Content) -> some View {
+        content
             .sheet(isPresented: $showAddBook) {
                 AddBookSheet(
                     onPickFiles: {
@@ -252,821 +1368,45 @@ struct BookshelfView: View {
                 .glassSheetBackground()
             }
             .sheet(isPresented: $showGroups) {
-                ShelfGroupsView()
+                NavigationStack { ShelfGroupsList(closable: true) }
                     .presentationDetents([.medium, .large])
                     .glassSheetBackground()
             }
-            .alert("新建分组", isPresented: $showNewGroup) {
-                TextField("分组名称", text: $newGroupName)
-                Button("取消", role: .cancel) { newGroupName = "" }
-                Button("创建") {
-                    let targets = groupTargets
-                    if let group = shelfStore.addGroup(newGroupName), !targets.isEmpty {
-                        shelfStore.setGroup(group.id, for: targets)
-                        if selecting { endSelecting() }
-                    }
-                    newGroupName = ""
-                }
+            .sheet(isPresented: $showTags) {
+                NavigationStack { ShelfTagsList(closable: true) }
+                    .presentationDetents([.medium, .large])
+                    .glassSheetBackground()
             }
-            .confirmationDialog("删除选中的 \(selectedIDs.count) 本书？", isPresented: $confirmBatchDelete, titleVisibility: .visible) {
-                Button("删除", role: .destructive) {
-                    for book in books where selectedIDs.contains(book.id) { delete(book) }
-                    endSelecting()
-                }
-            } message: {
-                Text("书籍文件、书签和笔记都会删除。")
-            }
-            .confirmationDialog("删除《\(pendingDeleteBook?.title ?? "")》？",
-                                isPresented: Binding(get: { pendingDeleteBook != nil }, set: { if !$0 { pendingDeleteBook = nil } }),
-                                titleVisibility: .visible) {
-                Button("删除", role: .destructive) {
-                    if let book = pendingDeleteBook { delete(book) }
-                    pendingDeleteBook = nil
-                }
-                Button("取消", role: .cancel) { pendingDeleteBook = nil }
-            } message: {
-                Text("书籍文件、书签和笔记都会删除，无法恢复。")
-            }
-        } }
-        .onOpenURL { url in importFiles([url]) }
-        // 批量选择时换了分类或搜索：看不见的书从选择里去掉，免得「删除」把屏幕上看不到的书也一起删了（v0.61.2）
-        .onChange(of: filterRaw) { _, _ in pruneSelection() }
-        .onChange(of: searchText) { _, _ in pruneSelection() }
-        .alert("导入失败", isPresented: Binding(
-            get: { errorMessage != nil },
-            set: { if !$0 { errorMessage = nil } })) {
-            Button("好", role: .cancel) {}
-        } message: {
-            Text(errorMessage ?? "")
-        }
-    }
-
-    private var shelf: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if showsShelfSearch {
-                    shelfSearchField
-                }
-                if activeSearch.isEmpty, let recent = recentBook {
-                    ContinueReadingCard(book: recent) { open(recent, slot: "continue") }
-                }
-                if showsShelfGroups {
-                    filterBar
-                }
-                if shownBooks.isEmpty {
-                    Text(activeSearch.isEmpty ? "这个分类里还没有书" : "没有找到相关的书")
-                        .font(.themed(.subheadline))
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 40)
-                } else if gridMode {
-                    gridView
-                } else {
-                    listView
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 4)
-            .padding(.bottom, 24)
-        }
-    }
-
-    /// 外观主题 › 书架 › 顶部样式（经典主题保持原样：只有分组）
-    private var showsShelfGroups: Bool { appTheme.isStandard || appTheme.customization.shelfTopStyle.showsGroups }
-    private var showsShelfSearch: Bool { !appTheme.isStandard && appTheme.customization.shelfTopStyle.showsSearch }
-
-    private var shelfSearchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("搜索书名或作者", text: $searchText)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.search)
-            if !searchText.isEmpty {
-                Button {
-                    searchText = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 14)
-        .frame(height: 40)
-        .glassPanel(in: Capsule())
-    }
-
-    /// 筛选胶囊：每个胶囊是独立的一块玻璃。
-    /// 不放进 GlassEffectContainer、也不用 .interactive() 玻璃：iOS 26 的液态玻璃在容器里会把挨得近的胶囊融成一团，
-    /// 按下时交互玻璃还会放大、和旁边的胶囊粘在一起。按下反馈改成轻微缩小 + 变淡，选中态只换填充色。
-    private var filterBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(ShelfFilter.allCases) { item in
-                    chip(item.name, count: books.filter { item.contains($0) }.count,
-                         selected: selectedGroup == nil && item == filter) { filterRaw = item.rawValue }
-                }
-                ForEach(shelfStore.groups) { group in
-                    chip(group.name, count: books.filter { shelfStore.group(of: $0.id) == group.id }.count,
-                         selected: selectedGroup == group.id, icon: "folder") { filterRaw = "group:" + group.id.uuidString }
-                }
-                Button {
-                    groupTargets = []
-                    showNewGroup = true
-                } label: {
-                    Image(systemName: "folder.badge.plus")
-                        .font(.themed(.subheadline))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .contentShape(Capsule())
-                        .glassPanel(in: Capsule())
-                }
-                .buttonStyle(ShelfChipPressStyle())
-            }
-            .padding(.vertical, 2)
-            .padding(.horizontal, 1)
-        }
-    }
-
-    /// 经典主题按屏幕自适应；外观主题 › 书架 设置了固定列数
-    private var gridColumns: [GridItem] {
-        if appTheme.isStandard {
-            return [GridItem(.adaptive(minimum: 96, maximum: 140), spacing: 16, alignment: .top)]
-        }
-        let count = min(max(appTheme.customization.shelfColumns, 2), 6)
-        return Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: count)
-    }
-
-    private var gridView: some View {
-        LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 20) {
-            ForEach(shownBooks) { book in
-                shelfItem(book) {
-                    BookGridCell(book: book)
-                        .frame(maxWidth: appTheme.isStandard ? nil : CGFloat(appTheme.customization.coverWidth))
-                        .frame(maxWidth: .infinity)
-                        .overlay(alignment: .topTrailing) { selectionMark(book).padding(6) }
-                        .overlay(alignment: .topLeading) { pinMark(book).padding(4) }
-                }
-            }
-        }
-        .padding(.top, 4)
-    }
-
-    private var listView: some View {
-        LazyVStack(spacing: 12) {
-            ForEach(shownBooks) { book in
-                shelfItem(book) {
-                    BookListCard(book: book)
-                        .overlay(alignment: .trailing) { selectionMark(book).padding(.trailing, 14) }
-                        .overlay(alignment: .topLeading) { pinMark(book).padding(6) }
-                }
-            }
-        }
-    }
-
-    private func deleteButton(_ book: Book) -> some View {
-        Button(role: .destructive) {
-            // 系统长按菜单收起后再弹确认
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { pendingDeleteBook = book }
-        } label: {
-            Label("删除", systemImage: "trash")
-        }
-    }
-
-    private func presentImporter() {
-        DocumentPicker.shared.present(types: Self.importTypes, allowsMultiple: true) { urls in
-            importFiles(urls)
-        }
-    }
-
-    private func open(_ book: Book, slot: String = "cell") {
-        router.open(book, paperColor: settings.paperColor(for: colorScheme), slot: slot)
-    }
-
-
-    private func importFiles(_ urls: [URL]) {
-        guard !urls.isEmpty, !isImporting else { return }
-        isImporting = true
-        Task { @MainActor in
-            // 等文件选择器完全收起，再做导入与弹窗
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            var failures: [String] = []
-            for url in urls {
-                do {
-                    let prepared = try await BookImporter.prepare(url)
-                    BookImporter.insert(prepared, into: context)
-                } catch {
-                    failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
-                }
-            }
-            try? context.save()
-            isImporting = false
-            if !failures.isEmpty { showError(failures.joined(separator: "\n")) }
-        }
-    }
-
-    private func showError(_ message: String) {
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            errorMessage = message
-        }
-    }
-
-    private func chip(_ title: String, count: Int, selected: Bool, icon: String? = nil, action: @escaping () -> Void) -> some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.2)) { action() }
-        } label: {
-            HStack(spacing: 5) {
-                if let icon { Image(systemName: icon).font(.themed(.caption)) }
-                Text(title).font(.themed(.subheadline).weight(selected ? .semibold : .regular)).lineLimit(1)
-                Text("\(count)").font(.themed(.caption).monospacedDigit()).opacity(0.6)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 9)
-            .foregroundStyle(selected ? ThemeTint.onFill(appTheme) : Color.primary)
-            .background {
-                // 外观主题下选中项用主题强调色（经典主题保持原样）；只在胶囊内部淡入淡出，不跨胶囊移动
-                Capsule()
-                    .fill(ThemeTint.fill(appTheme))
-                    .opacity(selected ? 1 : 0)
-            }
-            .contentShape(Capsule())
-            // 玻璃画在胶囊自己后面（非交互），每个胶囊各自一块，不会和邻居融合
-            .glassPanel(in: Capsule())
-        }
-        .buttonStyle(ShelfChipPressStyle())
-    }
-
-    /// 一本书：轻点打开（批量管理时轻点选中）；长按在书的下方弹出菜单（不放大书、不遮住书）。
-    /// 不用 Menu / contextMenu 包住封面：它们会把封面放进系统的预览层，开书动画就找不到封面在屏幕上的位置。
-    private func shelfItem<Label: View>(_ book: Book, @ViewBuilder label: () -> Label) -> some View {
-        label()
-            .contentShape(Rectangle())
-            .onTapGesture { tap(book) }
-            .onLongPressGesture(minimumDuration: 0.4, perform: {
-                guard !selecting else { return }
-                press.longPressFired = book.id
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                menuBookID = book.id
-            }, onPressingChanged: { pressing in
-                if pressing {
-                    press.began = CACurrentMediaTime()
-                    press.longPressFired = nil
-                } else {
-                    press.ended = CACurrentMediaTime()
-                }
-            })
-            .popover(isPresented: Binding(get: { menuBookID == book.id },
-                                          set: { if !$0, menuBookID == book.id { menuBookID = nil } }),
-                     attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
-                bookPopover(book)
-                    .presentationCompactAdaptation(.popover)
-            }
-    }
-
-    /// 长按菜单（弹出层）：先收起菜单再执行，避免弹出层还在时删书或跳转
-    private func bookPopover(_ book: Book) -> some View {
-        let finished = ShelfFilter.finished.contains(book)
-        let pinned = shelfStore.pinned.contains(book.id)
-        return VStack(spacing: 0) {
-            popoverRow("书籍详情", icon: "info.circle") { detailBook = book }
-            Divider()
-            popoverRow(pinned ? "取消置顶" : "置顶", icon: pinned ? "pin.slash" : "pin") { shelfStore.togglePin(book.id) }
-            Divider()
-            Menu {
-                groupMenu(for: [book.id])
-            } label: {
-                popoverLabel("移到分组", icon: "folder", trailing: "chevron.right")
-            }
-            .buttonStyle(.plain)
-            Divider()
-            popoverRow(finished ? "标为在读" : "标为已读完", icon: finished ? "book" : "checkmark.circle") {
-                BookActions.setFinished(book, !finished)
-            }
-            Divider()
-            popoverRow("删除", icon: "trash", role: .destructive) {
-                // 弹出层收起后再弹确认（popoverRow 已经等了 0.3 秒，再多等一点，免得和弹出层的收起动画撞上）
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { pendingDeleteBook = book }
-            }
-        }
-        .frame(width: 230)
-    }
-
-    private func popoverRow(_ title: String, icon: String, role: ButtonRole? = nil, action: @escaping () -> Void) -> some View {
-        Button(role: role) {
-            menuBookID = nil
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { action() }
-        } label: {
-            popoverLabel(title, icon: icon, trailing: nil)
-                .foregroundStyle(role == .destructive ? Color.red : Color.primary)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func popoverLabel(_ title: String, icon: String, trailing: String?) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon).font(.system(size: 16)).frame(width: 22)
-            Text(title).font(.themed(.body))
-            Spacer(minLength: 0)
-            if let trailing {
-                Image(systemName: trailing).font(.themed(.caption).weight(.semibold)).foregroundStyle(.secondary)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .contentShape(Rectangle())
-    }
-
-    private func tap(_ book: Book) {
-        // v0.61.2：长按只弹菜单，永远不开书。以前按住一会儿（长按弹出层出现、收起，或按的时间介于轻点和长按之间）
-        // 松手时轻点手势也会触发，直接开书。现在：菜单开着时轻点只收起菜单；这次按下触发过长按、或按住超过 0.35 秒都不算轻点
-        if menuBookID != nil {
-            menuBookID = nil
-            return
-        }
-        if press.longPressFired != nil { return }
-        if press.began > 0 {
-            let end = press.ended >= press.began ? press.ended : CACurrentMediaTime()
-            if end - press.began > 0.35 { return }
-        }
-        guard selecting else {
-            open(book)
-            return
-        }
-        if selectedIDs.contains(book.id) { selectedIDs.remove(book.id) } else { selectedIDs.insert(book.id) }
-    }
-
-    private func pruneSelection() {
-        guard selecting, !selectedIDs.isEmpty else { return }
-        let visible = Set(shownBooks.map(\.id))
-        selectedIDs = selectedIDs.intersection(visible)
-    }
-
-    private func endSelecting() {
-        withAnimation {
-            selecting = false
-            selectedIDs = []
-        }
-    }
-
-    @ViewBuilder
-    private func selectionMark(_ book: Book) -> some View {
-        if selecting {
-            let on = selectedIDs.contains(book.id)
-            Image(systemName: on ? "checkmark.circle.fill" : "circle")
-                .font(.system(size: 22, weight: .semibold))
-                .symbolRenderingMode(.palette)
-                .foregroundStyle(on ? Color.white : Color.secondary, on ? Color.accentColor : Color.clear)
-                .background(Circle().fill(.ultraThinMaterial).padding(2))
-        }
-    }
-
-    @ViewBuilder
-    private func pinMark(_ book: Book) -> some View {
-        if shelfStore.pinned.contains(book.id) && !selecting {
-            Image(systemName: "pin.fill")
-                .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(ThemeTint.onFill(appTheme))
-                .padding(5)
-                .background(Circle().fill(ThemeTint.fill(appTheme)))
-        }
-    }
-
-    @ViewBuilder
-    private func groupMenu(for ids: [UUID]) -> some View {
-        Button { shelfStore.setGroup(nil, for: ids); menuBookID = nil; if selecting { endSelecting() } } label: { Label("不分组", systemImage: "tray") }
-        ForEach(shelfStore.groups) { group in
-            Button { shelfStore.setGroup(group.id, for: ids); menuBookID = nil; if selecting { endSelecting() } } label: { Label(group.name, systemImage: "folder") }
-        }
-        Button {
-            groupTargets = ids
-            if menuBookID != nil {
-                // 先收起长按菜单，再弹出新建分组
-                menuBookID = nil
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showNewGroup = true }
-            } else {
-                showNewGroup = true
-            }
-        } label: { Label("新建分组…", systemImage: "folder.badge.plus") }
-    }
-
-    private var batchBar: some View {
-        let ids = Array(selectedIDs)
-        return HStack(spacing: 0) {
-            Menu {
-                groupMenu(for: ids)
-            } label: {
-                batchItem("移到分组", icon: "folder")
-            }
-            Button {
-                for book in books where selectedIDs.contains(book.id) { BookActions.setFinished(book, true) }
-                endSelecting()
-            } label: {
-                batchItem("标为读完", icon: "checkmark.circle")
-            }
-            Button {
-                for id in ids where !shelfStore.pinned.contains(id) { shelfStore.togglePin(id) }
-                endSelecting()
-            } label: {
-                batchItem("置顶", icon: "pin")
-            }
-            Button(role: .destructive) {
-                confirmBatchDelete = true
-            } label: {
-                batchItem("删除", icon: "trash").foregroundStyle(.red)
-            }
-        }
-        .buttonStyle(.plain)
-        .disabled(selectedIDs.isEmpty)
-        .padding(.vertical, 10)
-        .glassPanel(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .padding(.horizontal, 16)
-        .padding(.bottom, 6)
-    }
-
-    private func batchItem(_ title: String, icon: String) -> some View {
-        VStack(spacing: 4) {
-            Image(systemName: icon).font(.system(size: 18))
-            Text(title).font(.themed(.caption))
-        }
-        .frame(maxWidth: .infinity)
-        .contentShape(Rectangle())
-    }
-
-    @ViewBuilder
-    private func bookMenu(_ book: Book) -> some View {
-        Button { detailBook = book } label: { Label("书籍详情", systemImage: "info.circle") }
-        Button { shelfStore.togglePin(book.id) } label: {
-            shelfStore.pinned.contains(book.id) ? Label("取消置顶", systemImage: "pin.slash") : Label("置顶", systemImage: "pin")
-        }
-        Menu {
-            groupMenu(for: [book.id])
-        } label: {
-            Label("移到分组", systemImage: "folder")
-        }
-        Button { BookActions.setFinished(book, !ShelfFilter.finished.contains(book)) } label: {
-            ShelfFilter.finished.contains(book)
-                ? Label("标为在读", systemImage: "book")
-                : Label("标为已读完", systemImage: "checkmark.circle")
-        }
-        deleteButton(book)
-    }
-
-    private func delete(_ book: Book) {
-        BookActions.delete(book, context: context)
-    }
-}
-
-struct BookGridCell: View {
-    let book: Book
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
-                .aspectRatio(0.72, contentMode: .fit)
-                .bookTransitionSource(book.id)
-                .frame(maxWidth: .infinity)
-            Text(book.title)
-                .font(.themed(.subheadline))
-                .lineLimit(2, reservesSpace: true)
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Text(book.progressLabel)
-                .font(.themed(.caption2))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-    }
-}
-
-/// 列表卡片（参照 主流阅读软件）：封面、书名与格式标签、作者与未读章数、读到哪里、最新章节
-struct BookListCard: View {
-    let book: Book
-
-    private var unreadCount: Int {
-        let read = book.lastReadAt == nil ? 0 : book.chapterIndex + 1
-        return max(book.chapterCount - read, 0)
-    }
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
-                .frame(width: 66, height: 92)
-                .bookTransitionSource(book.id)
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 6) {
-                    Text(book.title)
-                        .font(.themed(.headline))
-                        .lineLimit(1)
-                    FormatTag(format: book.format)
-                }
-                Text("\(book.author.isEmpty ? "作者未知" : book.author) · \(unreadCount) 章未读")
-                    .font(.themed(.subheadline))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Text(book.lastReadAt == nil || book.currentChapterTitle.isEmpty ? "尚未开始阅读" : "读至 \(book.currentChapterTitle)")
-                    .font(.themed(.subheadline))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                if let last = ShelfInfoCache.lastChapterTitle(for: book) {
-                    Text(last)
-                        .font(.themed(.subheadline))
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .glassPanel(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-    }
-}
-
-/// 书架顶部的「继续阅读」卡片：小封面 + 书名 / 章节 / 细进度条 + 圆形继续按钮
-struct ContinueReadingCard: View {
-    let book: Book
-    let action: () -> Void
-    @Environment(\.appTheme) private var appTheme
-
-    private var progress: Double { min(max(book.progress, 0), 1) }
-    private var tint: Color { ThemeTint.fill(appTheme) }
-
-    var body: some View {
-        HStack(spacing: 12) {
-            BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
-                .frame(width: 40, height: 56)
-                // 点继续阅读卡片时从这张小封面翻开（以前从下面书架格子里的封面翻开，格子不在屏幕上时直接进书）
-                .bookTransitionSource(book.id, slot: "continue")
-            VStack(alignment: .leading, spacing: 4) {
-                Text(book.title).font(.themed(.subheadline).weight(.semibold)).lineLimit(1)
-                Text(book.currentChapterTitle.isEmpty ? "第 \(book.chapterIndex + 1) 章" : book.currentChapterTitle)
-                    .font(.themed(.caption))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                HStack(spacing: 8) {
-                    GeometryReader { proxy in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.primary.opacity(0.1))
-                            Capsule().fill(tint).frame(width: max(proxy.size.width * progress, progress > 0 ? 3 : 0))
-                        }
-                    }
-                    .frame(height: 3)
-                    Text(String(format: "%.0f%%", progress * 100))
-                        .font(.themed(.caption2).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.top, 2)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Button(action: action) {
-                Image(systemName: "play.fill")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(appTheme.isStandard ? Color(uiColor: .systemBackground) : .white)
-                    .frame(width: 38, height: 38)
-                    .background(Circle().fill(tint))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("继续阅读")
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .onTapGesture(perform: action)
-        .glassPanel(in: RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true)
-    }
-}
-
-private struct FormatTag: View {
-    let format: String
-    @Environment(\.appTheme) private var appTheme
-
-    private var label: (String, Color) {
-        switch format {
-        case "epub": return ("EPUB", .blue)
-        case "pdf": return ("PDF", .red)
-        case "md": return ("MD", .purple)
-        case "cbz": return ("漫画", .orange)
-        case "mobi": return ("MOBI", .teal)
-        default: return ("TXT", .green)
-        }
-    }
-
-    /// 外观主题 › 书架 › 标签文字颜色：彩色 / 文字色 / 自定义
-    private var color: Color {
-        guard !appTheme.isStandard else { return label.1 }
-        switch appTheme.customization.shelfTagColor {
-        case .colorful: return label.1
-        case .text: return .primary
-        case .custom: return AppThemeColor.color(appTheme.customization.shelfTagCustomColor)
-        }
-    }
-
-    var body: some View {
-        if appTheme.isStandard || appTheme.customization.shelfShowTags {
-            Text(label.0)
-                .font(.themed(.caption2).weight(.semibold))
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .foregroundStyle(color)
-                .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-        }
-    }
-}
-
-/// 列表里显示的最新章节名（读目录文件一次后缓存）
-@MainActor
-enum ShelfInfoCache {
-    private static var lastChapter: [UUID: String] = [:]
-
-    static func lastChapterTitle(for book: Book) -> String? {
-        if let cached = lastChapter[book.id] { return cached.isEmpty ? nil : cached }
-        let title = BookStorage.loadChapters(for: book.id).last?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        lastChapter[book.id] = title
-        return title.isEmpty ? nil : title
-    }
-
-    static func forget(_ id: UUID) {
-        lastChapter.removeValue(forKey: id)
-    }
-}
-
-/// 书籍封面：有图用图，没有时按书名生成渐变封面
-struct BookCoverView: View {
-    let title: String
-    let author: String
-    var coverPath: String? = nil
-
-    static let palettes: [[Color]] = [
-        [Color(red: 0.36, green: 0.27, blue: 0.55), Color(red: 0.58, green: 0.42, blue: 0.70)],
-        [Color(red: 0.13, green: 0.36, blue: 0.42), Color(red: 0.24, green: 0.58, blue: 0.58)],
-        [Color(red: 0.55, green: 0.22, blue: 0.20), Color(red: 0.80, green: 0.42, blue: 0.32)],
-        [Color(red: 0.18, green: 0.30, blue: 0.52), Color(red: 0.36, green: 0.52, blue: 0.76)],
-        [Color(red: 0.30, green: 0.40, blue: 0.22), Color(red: 0.52, green: 0.62, blue: 0.36)],
-        [Color(red: 0.42, green: 0.32, blue: 0.22), Color(red: 0.68, green: 0.54, blue: 0.38)],
-    ]
-
-    @Environment(\.appTheme) private var appTheme
-    @Environment(\.colorScheme) private var colorScheme
-
-    private var coverImage: UIImage? {
-        // 外观主题 › 默认封面：没有封面的书（或开启强制使用时所有书）用默认封面
-        let custom = appTheme.customization
-        let fallback = appTheme.isStandard ? nil : ThemeAssetStore.shared.image(for: custom.defaultCover(dark: colorScheme == .dark))
-        if let fallback, custom.forceDefaultCover { return fallback }
-        guard let url = BookStorage.coverURL(relativePath: coverPath), let image = ReaderImageCache.image(at: url.path) else {
-            return fallback
-        }
-        return image
-    }
-
-    private var cornerRadius: CGFloat {
-        appTheme.isStandard ? 6 : CGFloat(appTheme.customization.coverCornerRadius)
-    }
-
-    var body: some View {
-        Group {
-            if let image = coverImage {
-                Color.clear
-                    .overlay(Image(uiImage: image).resizable().scaledToFill())
-                    .clipped()
-            } else {
-                generated
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .shadow(color: .black.opacity(0.18), radius: 4, x: 0, y: 3)
-    }
-
-    private var generated: some View {
-        let seed = title.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xFFFF }
-        let colors = Self.palettes[seed % Self.palettes.count]
-        return ZStack(alignment: .topLeading) {
-            LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
-            Rectangle()
-                .fill(Color.white.opacity(0.18))
-                .frame(width: 5)
-                .frame(maxHeight: .infinity)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(title)
-                    .font(.system(size: 15, weight: .bold, design: .serif))
-                    .foregroundStyle(.white)
-                    .lineLimit(4)
-                    .minimumScaleFactor(0.6)
-                Spacer(minLength: 0)
-                if !author.isEmpty {
-                    Text(author)
-                        .font(.themed(.caption2))
-                        .foregroundStyle(.white.opacity(0.85))
-                        .lineLimit(1)
-                }
-            }
-            .padding(EdgeInsets(top: 12, leading: 13, bottom: 10, trailing: 8))
-        }
-    }
-}
-
-/// 管理书架分组：新建、重命名、排序、删除（删除分组不删书）
-struct ShelfGroupsView: View {
-    @ObservedObject private var store = ShelfStore.shared
-    @Environment(\.dismiss) private var dismiss
-    @State private var renaming: ShelfStore.Group?
-    @State private var name = ""
-    @State private var adding = false
-    @State private var isSelecting = false
-    @State private var selection = Set<UUID>()
-    @State private var confirmDelete = false
-
-    var body: some View {
-        NavigationStack {
-            List { Group {
-                if store.groups.isEmpty {
-                    Text("还没有分组。分组可以把书按类别放在一起，书架顶部会出现对应的标签。")
-                        .font(.themed(.subheadline))
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(store.groups) { group in
-                    SelectableRow(id: group.id, isSelecting: isSelecting, selection: $selection) {
-                        Button {
-                            name = group.name
-                            renaming = group
-                        } label: {
-                            HStack {
-                                Label(group.name, systemImage: "folder")
-                                Spacer()
-                                Text("\(store.membership.values.filter { $0 == group.id }.count) 本").foregroundStyle(.secondary)
+            .sheet(isPresented: $showTrash) {
+                NavigationStack {
+                    TrashView()
+                        .toolbar {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button("完成") { showTrash = false }.fontWeight(.semibold)
                             }
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
-                    }
                 }
-                .onDelete { offsets in
-                    // 先取出要删的分组 id 再逐个删：边删边按下标取会删错（甚至越界）
-                    let ids = offsets.filter { store.groups.indices.contains($0) }.map { store.groups[$0].id }
-                    for id in ids { store.deleteGroup(id) }
-                }
-                .onMove { store.moveGroups(from: $0, to: $1) }
-            }.glassListRow() }
-            .scrollContentBackground(.hidden)
-            .environment(\.editMode, .constant(isSelecting ? .active : .inactive))
-            .navigationTitle("管理分组")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    SelectModeButton(isSelecting: $isSelecting, disabled: store.groups.isEmpty) { selection.removeAll() }
-                }
-                if !isSelecting {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            name = ""
-                            adding = true
-                        } label: { Image(systemName: "plus") }
-                    }
-                }
+                .glassSheetBackground()
             }
-            .safeAreaInset(edge: .bottom) {
-                if isSelecting {
-                    BatchSelectionBar(selection: $selection, all: store.groups.map(\.id), unit: "个", hint: "点分组选择，拖动右侧把手排序", actions: [
-                        BatchAction(title: "删除", icon: "trash", destructive: true) { confirmDelete = true }
-                    ])
-                }
+            .sheet(isPresented: $showFilterPanel) {
+                ShelfFilterPanel(groupRaw: $groupRaw, tagsRaw: $tagsRaw)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .glassSheetBackground()
             }
-            .confirmationDialog("删除选中的 \(selection.count) 个分组？", isPresented: $confirmDelete, titleVisibility: .visible) {
-                Button("删除", role: .destructive) {
-                    for id in selection { store.deleteGroup(id) }
-                    selection.removeAll()
-                    if store.groups.isEmpty { isSelecting = false }
-                }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("只删除分组，书会回到「全部」里，不会被删除。")
+            .sheet(item: $tagTargets) { targets in
+                ShelfTagPicker(targets: targets.ids)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .glassSheetBackground()
             }
-            .alert("重命名分组", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-                TextField("分组名称", text: $name)
-                Button("取消", role: .cancel) {}
-                Button("保存") { if let group = renaming { store.rename(group.id, to: name) } }
-            }
-            .alert("新建分组", isPresented: $adding) {
-                TextField("分组名称", text: $name)
-                Button("取消", role: .cancel) {}
-                Button("创建") { store.addGroup(name) }
-            }
-        }
     }
 }
 
-/// 书架筛选胶囊的按下效果：缩小一点、变淡一点（不放大，不会碰到旁边的胶囊）
-private struct ShelfChipPressStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.95 : 1)
-            .opacity(configuration.isPressed ? 0.75 : 1)
-            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
-    }
+/// 要打标签的书（弹出标签多选用）
+struct ShelfTagTargets: Identifiable {
+    let id = UUID()
+    let ids: [UUID]
 }
 
 /// 书架上一次按压的时间（轻点和长按区分用）

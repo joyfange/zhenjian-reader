@@ -704,7 +704,9 @@ final class ReaderViewModel: ObservableObject {
         position = p
         book.chapterIndex = p.chapter
         book.chapterOffset = offset(of: p)
-        book.progress = progress(of: p)
+        let newProgress = progress(of: p)
+        BookActions.noteProgress(book, from: book.progress, to: newProgress)
+        book.progress = newProgress
         book.lastReadAt = Date()
         book.currentChapterTitle = chapters[p.chapter].title
         if speech.isReaderVisible { ReadingStatsStore.shared.noteReading(book.id) }

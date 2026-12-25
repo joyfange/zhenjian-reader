@@ -1148,8 +1148,8 @@ struct AppearanceTabBarPage: View {
                     }
                 }
             }
-            AppearanceGroup("搜索按钮") {
-                AppearanceToggleRow(title: "显示搜索按钮", isOn: Binding(
+            AppearanceGroup("全文搜索按钮") {
+                AppearanceToggleRow(title: "显示全文搜索按钮", isOn: Binding(
                     get: { model.settings.showsSearchTab },
                     set: { on in model.custom { $0.showsSearchTab = on } }
                 ))
@@ -1162,7 +1162,7 @@ struct AppearanceTabBarPage: View {
                         iconRow(key: "search", symbol: "magnifyingglass", state: state)
                     }
                 }
-                Text("关闭搜索按钮后，可以在书架顶部搜索（书架 › 顶部样式）。设置页面不显示底栏，返回书架等主页面即可看到变化；下滑收起底栏需要 iOS 26，经典底栏不收起。")
+                Text("底部的搜索按钮是全文搜索：在所有书的正文里找一句话，也能搜书名、作者。书架顶部的搜索框（书架 › 顶部样式）只在书架里按书名、作者、标签筛书。设置页面不显示底栏，返回书架等主页面即可看到变化；下滑收起底栏需要 iOS 26，经典底栏不收起。")
                     .font(.themed(.footnote)).foregroundStyle(.secondary).padding(.horizontal, 6)
             }
         }
@@ -1218,7 +1218,7 @@ struct AppearanceShelfPage: View {
                     .font(.themed(.footnote)).foregroundStyle(.secondary).padding(.horizontal, 6)
             }
             AppearanceGroup {
-                AppearanceToggleRow(title: "显示标签", isOn: Binding(
+                AppearanceToggleRow(title: "显示格式标记", isOn: Binding(
                     get: { model.settings.shelfShowTags },
                     set: { on in model.custom { $0.shelfShowTags = on } }
                 ))
@@ -1232,7 +1232,7 @@ struct AppearanceShelfPage: View {
                         model.custom { $0.shelfTagCustomColor = hex }
                     }
                 }
-                Text("标签是列表模式里书名旁的格式标记（TXT、EPUB…）。")
+                Text("格式标记是列表模式里书名旁的 TXT、EPUB… 小标记（和书架筛选里自己建的标签不是一回事）。")
                     .font(.themed(.footnote)).foregroundStyle(.secondary).padding(.horizontal, 6)
             }
         }

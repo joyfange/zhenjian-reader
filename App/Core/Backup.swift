@@ -121,6 +121,9 @@ struct BackupManifest: Codable {
         var currentChapterTitle: String
         var fileSize: Int
         var coverPath: String?
+        /// v0.62.0 起：手动阅读状态、正文字数（旧备份没有这两项，读出来是 nil）
+        var statusRaw: String? = nil
+        var wordCount: Int? = nil
     }
 
     struct AnnotationRecord: Codable {
@@ -145,6 +148,74 @@ struct BackupManifest: Codable {
     var createdAt = Date()
     var books: [BookRecord] = []
     var annotations: [AnnotationRecord] = []
+}
+
+extension BackupManifest.BookRecord {
+    @MainActor
+    init(_ book: Book) {
+        self.init(id: book.id, title: book.title, author: book.author, format: book.format, addedAt: book.addedAt,
+                  lastReadAt: book.lastReadAt, chapterIndex: book.chapterIndex, chapterOffset: book.chapterOffset,
+                  progress: book.progress, chapterCount: book.chapterCount, currentChapterTitle: book.currentChapterTitle,
+                  fileSize: book.fileSize, coverPath: book.coverPath, statusRaw: book.statusRaw, wordCount: book.wordCount)
+    }
+
+    @MainActor
+    func makeBook() -> Book {
+        Book(id: id, title: title, author: author, format: format, chapterCount: chapterCount, fileSize: fileSize)
+    }
+
+    /// 把记录写回书（备份恢复、回收站恢复共用）
+    @MainActor
+    func apply(to book: Book) {
+        book.title = title
+        book.author = author
+        book.format = format
+        book.addedAt = addedAt
+        book.lastReadAt = lastReadAt
+        book.chapterIndex = chapterIndex
+        book.chapterOffset = chapterOffset
+        book.progress = progress
+        book.chapterCount = chapterCount
+        book.currentChapterTitle = currentChapterTitle
+        book.fileSize = fileSize
+        book.coverPath = coverPath
+        book.statusRaw = statusRaw
+        // 旧备份没有字数：保留本机已有的（没有就是 0，之后后台补算）
+        if let wordCount { book.wordCount = wordCount }
+    }
+}
+
+extension BackupManifest.AnnotationRecord {
+    @MainActor
+    init(_ note: Annotation) {
+        self.init(id: note.id, bookID: note.bookID, kind: note.kind, chapterIndex: note.chapterIndex, offset: note.offset,
+                  length: note.length, text: note.text, note: note.note, colorIndex: note.colorIndex,
+                  chapterTitle: note.chapterTitle, createdAt: note.createdAt, styleRaw: note.styleRaw, updatedAt: note.updatedAt)
+    }
+
+    @MainActor
+    func makeAnnotation() -> Annotation {
+        let note = Annotation(bookID: bookID, kind: kind, chapterIndex: chapterIndex, offset: offset, length: length,
+                              text: text, chapterTitle: chapterTitle)
+        note.id = id
+        return note
+    }
+
+    @MainActor
+    func apply(to note: Annotation) {
+        note.bookID = bookID
+        note.kind = kind
+        note.chapterIndex = chapterIndex
+        note.offset = offset
+        note.length = length
+        note.text = text
+        note.note = self.note
+        note.colorIndex = colorIndex
+        note.chapterTitle = chapterTitle
+        note.createdAt = createdAt
+        note.styleRaw = styleRaw
+        note.updatedAt = updatedAt
+    }
 }
 
 enum BackupError: LocalizedError {
@@ -192,18 +263,9 @@ enum BackupManager {
         ReadingStatsStore.shared.save()
         var manifest = BackupManifest()
         let books = (try? context.fetch(FetchDescriptor<Book>())) ?? []
-        manifest.books = books.map {
-            .init(id: $0.id, title: $0.title, author: $0.author, format: $0.format, addedAt: $0.addedAt,
-                  lastReadAt: $0.lastReadAt, chapterIndex: $0.chapterIndex, chapterOffset: $0.chapterOffset,
-                  progress: $0.progress, chapterCount: $0.chapterCount, currentChapterTitle: $0.currentChapterTitle,
-                  fileSize: $0.fileSize, coverPath: $0.coverPath)
-        }
+        manifest.books = books.map { BackupManifest.BookRecord($0) }
         let annotations = (try? context.fetch(FetchDescriptor<Annotation>())) ?? []
-        manifest.annotations = annotations.map {
-            .init(id: $0.id, bookID: $0.bookID, kind: $0.kind, chapterIndex: $0.chapterIndex, offset: $0.offset,
-                  length: $0.length, text: $0.text, note: $0.note, colorIndex: $0.colorIndex,
-                  chapterTitle: $0.chapterTitle, createdAt: $0.createdAt, styleRaw: $0.styleRaw, updatedAt: $0.updatedAt)
-        }
+        manifest.annotations = annotations.map { BackupManifest.AnnotationRecord($0) }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         let manifestData = try encoder.encode(manifest)
@@ -286,45 +348,21 @@ enum BackupManager {
                 context.insert(book)
                 bookMap[record.id] = book
             }
-            book.title = record.title
-            book.author = record.author
-            book.format = record.format
-            book.addedAt = record.addedAt
-            book.lastReadAt = record.lastReadAt
-            book.chapterIndex = record.chapterIndex
-            book.chapterOffset = record.chapterOffset
-            book.progress = record.progress
-            book.chapterCount = record.chapterCount
-            book.currentChapterTitle = record.currentChapterTitle
-            book.fileSize = record.fileSize
-            book.coverPath = record.coverPath
+            record.apply(to: book)
             ShelfInfoCache.forget(record.id)
         }
         let existingNotes = (try? context.fetch(FetchDescriptor<Annotation>())) ?? []
-        let noteMap = Dictionary(existingNotes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var noteMap = Dictionary(existingNotes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for record in manifest.annotations {
             let note: Annotation
             if let found = noteMap[record.id] {
                 note = found
             } else {
-                note = Annotation(bookID: record.bookID, kind: record.kind, chapterIndex: record.chapterIndex,
-                                  offset: record.offset, length: record.length, text: record.text,
-                                  chapterTitle: record.chapterTitle)
-                note.id = record.id
+                note = record.makeAnnotation()
                 context.insert(note)
+                noteMap[record.id] = note
             }
-            note.bookID = record.bookID
-            note.kind = record.kind
-            note.chapterIndex = record.chapterIndex
-            note.offset = record.offset
-            note.length = record.length
-            note.text = record.text
-            note.note = record.note
-            note.colorIndex = record.colorIndex
-            note.chapterTitle = record.chapterTitle
-            note.createdAt = record.createdAt
-            note.styleRaw = record.styleRaw
-            note.updatedAt = record.updatedAt
+            record.apply(to: note)
         }
         try? context.save()
 
@@ -338,6 +376,11 @@ enum BackupManager {
         HighlightColors.invalidate()
         ShelfStore.shared.reload()
         ReadingStatsStore.shared.reload()
+        // 回收站（v0.62.0）：备份里的 Documents/Trash 已经解出来了，重新读一遍；
+        // 备份里这本书还在书架上、本机却已经进了回收站的，以书架上的为准，回收站里那条去掉（文件不删，书在用）
+        BookTrash.shared.reload()
+        let liveIDs = Set(((try? context.fetch(FetchDescriptor<Book>())) ?? []).map(\.id))
+        BookTrash.shared.dropEntries(alreadyOnShelf: liveIDs)
         FontStore.registerAll()
         ReaderImageCache.removeAll()
         return manifest.books.count

@@ -14,6 +14,7 @@ struct MineView: View {
     @AppStorage(WebDAVConfig.autoKey) private var autoBackup = false
     @AppStorage(AppLock.key) private var appLockOn = false
     @ObservedObject private var reminders = ReadingReminderStore.shared
+    @ObservedObject private var trash = BookTrash.shared
 
     @State private var storage = 0
 
@@ -58,6 +59,7 @@ struct MineView: View {
                                 value: ReadingStatsStore.format(stats.totalSeconds)) { ReadRecordsView() }
                         linkRow("Wi-Fi 传书", icon: "wifi", value: nil) { WiFiTransferView() }
                         linkRow("备份与恢复", icon: "externaldrive.badge.icloud", value: autoBackup ? "每天自动" : nil) { BackupView() }
+                        linkRow("回收站", icon: "trash", value: trash.entries.isEmpty ? nil : "\(trash.entries.count) 本") { TrashView() }
                         linkRow("存储与缓存", icon: "internaldrive",
                                 value: ByteCountFormatter.string(fromByteCount: Int64(storage), countStyle: .file)) { CacheManagerView() }
                     }

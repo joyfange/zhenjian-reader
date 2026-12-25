@@ -271,8 +271,8 @@ enum ThemeShelfTopStyle: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .groupsAndSearch: return "分组与搜索"
-        case .groups: return "仅分组"
+        case .groupsAndSearch: return "分类与搜索"
+        case .groups: return "仅分类"
         case .search: return "仅搜索"
         case .plain: return "仅标题"
         }

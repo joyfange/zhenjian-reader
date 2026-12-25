@@ -225,7 +225,9 @@ final class PDFReaderModel: ObservableObject {
         guard pageCount > 0 else { return }
         book.chapterIndex = currentPage
         book.chapterOffset = 0
-        book.progress = Double(currentPage + 1) / Double(pageCount)
+        let newProgress = Double(currentPage + 1) / Double(pageCount)
+        BookActions.noteProgress(book, from: book.progress, to: newProgress)
+        book.progress = newProgress
         book.currentChapterTitle = currentTitle
         book.lastReadAt = Date()
     }

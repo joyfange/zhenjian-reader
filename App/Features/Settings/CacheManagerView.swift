@@ -22,10 +22,11 @@ struct CacheManagerView: View {
         var total: Int { tts + network + temporary + orphanFiles }
     }
 
-    private var bookIDs: Set<String> { Set(books.map(\.id.uuidString)) }
+    /// 书架上的书和回收站里的书（v0.62.0：回收站里的书文件还要留着恢复，不算残留）
+    private var bookIDs: Set<String> { Set(books.map(\.id.uuidString)).union(BookTrash.shared.ids.map(\.uuidString)) }
 
     private var orphanRecords: [UUID] {
-        let ids = Set(books.map(\.id))
+        let ids = Set(books.map(\.id)).union(BookTrash.shared.ids)
         return stats.bookRecords().keys.filter { !ids.contains($0) }
     }
 

@@ -310,27 +310,51 @@ final class ReadingStatsStore: ObservableObject {
 /// 书籍的通用操作（书架、详情页共用）
 @MainActor
 enum BookActions {
-    static func delete(_ book: Book, context: ModelContext) {
-        let speech = ReadAloudController.shared
-        if speech.bookID == book.id { speech.stop() }
-        BookTransitionCenter.shared.forget(book.id)
-        ShelfInfoCache.forget(book.id)
-        BookStorage.delete(id: book.id)
-        ShelfStore.shared.forget(book.id)
-        let id = book.id
-        if let notes = try? context.fetch(FetchDescriptor<Annotation>(predicate: #Predicate<Annotation> { $0.bookID == id })) {
-            for note in notes { context.delete(note) }
-        }
-        context.delete(book)
-        try? context.save()
+    /// 删除 = 放进回收站（v0.62.0）：30 天内可以在 我的 › 回收站 恢复，过期后启动时彻底清除
+    @discardableResult
+    static func delete(_ book: Book, context: ModelContext) -> Bool {
+        BookTrash.shared.moveToTrash(book, context: context)
     }
 
+    /// 标为已读完 / 标为在读（v0.62.0：只改手动状态，不再改进度；以前改过的进度不回滚）
     static func setFinished(_ book: Book, _ finished: Bool) {
-        if finished {
-            book.progress = 1
-            if book.lastReadAt == nil { book.lastReadAt = Date() }
-        } else if book.progress >= 0.995 {
-            book.progress = 0.99
+        setStatus(book, finished ? .finished : .reading)
+    }
+
+    /// 手动设置阅读状态；nil = 回到自动（按进度推算）
+    static func setStatus(_ book: Book, _ status: BookStatus?) {
+        book.manualStatus = status
+    }
+
+    /// 重置进度：回到第一页、没打开过，状态回到自动
+    static func resetProgress(_ book: Book) {
+        book.chapterIndex = 0
+        book.chapterOffset = 0
+        book.progress = 0
+        book.lastReadAt = nil
+        book.currentChapterTitle = ""
+        book.statusRaw = nil
+    }
+
+    /// 阅读页记进度时（v0.62.0）：
+    /// · 想读、弃置的书打开读了，就回到自动状态（读过就是正在读，读到最后就是已读完）。不在开书那一刻改：
+    ///   开书动画进行中书架换分类会让封面格子挪位置；阅读页记进度时书架已经被盖住了
+    /// · 手动标成「正在读」的书这次读到了最后，也交回自动（就会显示已读完）
+    static func noteProgress(_ book: Book, from old: Double, to new: Double) {
+        switch book.manualStatus {
+        case .want?, .abandoned?: book.statusRaw = nil
+        case .reading?: if old < 0.995, new >= 0.995 { book.statusRaw = nil }
+        default: break
         }
+    }
+
+    /// 换封面（相册图片）：保存成自定义封面，第一次换时记下原封面，详情页可以恢复
+    @discardableResult
+    static func setCustomCover(_ book: Book, data: Data) -> Bool {
+        guard let name = BookStorage.saveCustomCover(data, for: book.id) else { return false }
+        let key = "cover.original.\(book.id.uuidString)"
+        if UserDefaults.standard.string(forKey: key) == nil { UserDefaults.standard.set(book.coverPath ?? "", forKey: key) }
+        book.coverPath = name
+        return true
     }
 }
