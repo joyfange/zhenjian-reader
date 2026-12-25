@@ -256,6 +256,8 @@ struct ShelfTagPicker: View {
 struct ShelfGroupsList: View {
     var closable = false
     @ObservedObject private var store = ShelfStore.shared
+    /// 只数书架上的书（回收站里的书还留着分组关系，恢复时用，不算在内）
+    @Query private var books: [Book]
     @Environment(\.dismiss) private var dismiss
     @State private var renaming: ShelfStore.Group?
     @State private var name = ""
@@ -280,7 +282,7 @@ struct ShelfGroupsList: View {
                         HStack {
                             Label(group.name, systemImage: "folder")
                             Spacer()
-                            Text("\(store.membership.values.filter { $0 == group.id }.count) 本").foregroundStyle(.secondary)
+                            Text("\(books.filter { store.group(of: $0.id) == group.id }.count) 本").foregroundStyle(.secondary)
                         }
                         .contentShape(Rectangle())
                     }

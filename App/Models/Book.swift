@@ -45,7 +45,9 @@ final class Book {
         case .want: return "想读"
         case .abandoned: return "已弃置"
         case .finished: return "已读完"
-        default: return lastReadAt == nil ? "未读" : String(format: "已读 %.0f%%", progress * 100)
+        // 没打开过、手动标成正在读的书：显示「正在读」，和所在的页签一致
+        case .reading: return lastReadAt == nil ? "正在读" : String(format: "已读 %.0f%%", progress * 100)
+        case .unread: return "未读"
         }
     }
 
