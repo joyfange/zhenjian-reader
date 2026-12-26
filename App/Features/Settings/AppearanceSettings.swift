@@ -1550,7 +1550,7 @@ struct AppearanceEffectPage: View {
                     get: { model.settings.effectiveFrostedOpacity },
                     set: { value in model.custom { $0.frostedOpacity = value } }
                 ), range: ThemeCustomization.frostedOpacityRange, step: 0.01, format: ValueSlider.percent, unit: "%",
-                note: "0% 只有磨砂模糊，越高主题卡片色越浓。", inputScale: 100, defaultValue: 0.1)
+                note: "0% 是纯磨砂（一层白雾），越高白雾越淡、主题卡片色越浓。", inputScale: 100, defaultValue: 0.1)
             }
         case .transparent:
             AppearanceCard {
@@ -1558,7 +1558,7 @@ struct AppearanceEffectPage: View {
                     get: { model.settings.effectiveTransparentOpacity },
                     set: { value in model.custom { $0.transparentOpacity = value } }
                 ), range: ThemeCustomization.transparentOpacityRange, step: 0.01, format: ValueSlider.percent, unit: "%",
-                note: "0% 时卡片完全贴合背景图；弹出菜单和阅读页面板同样是纯色，只是至少 88% 不透明，压在正文上也看得清。", inputScale: 100, defaultValue: 0.3)
+                note: "0% 时卡片什么都不画，完全贴合背景图；弹出菜单和阅读页面板同样是纯色，至少 88% 不透明。", inputScale: 100, defaultValue: 0.3)
             }
         case .system:
             EmptyView()
@@ -1589,11 +1589,11 @@ struct AppearanceEffectPage: View {
     private static func description(_ effect: ThemeInterfaceEffect) -> String {
         switch effect {
         case .system:
-            return "系统：iOS 26 的液态玻璃，清透、边缘有折射高光，按下不会变透明；弹出菜单和阅读页面板下面垫一层模糊，正文不会透上来（更早的系统是系统模糊材质）。"
+            return "系统：iOS 26 的液态玻璃，染一层主题卡片色，按下不会变透明；弹出菜单、长按卡片、半屏弹窗也是带主题色的玻璃，正文不会透上来（更早的系统是系统模糊材质）。"
         case .frosted:
-            return "毛玻璃：真正的背景模糊 + 一层乳白雾面 + 亮边和柔和投影，背景图在后面是糊的。再叠一层主题卡片色（卡片色浓度）。弹出菜单和面板也是同样的磨砂。"
+            return "毛玻璃：真正的背景模糊 + 一层白雾 + 亮边，背景图在后面是糊的。卡片色浓度越高，白雾越淡、主题色越浓。弹出菜单和面板也是同样的磨砂。"
         case .transparent:
-            return "透明：只铺一层主题卡片色，不模糊、没有玻璃，0% 时卡片完全贴合背景图。弹出菜单和面板同样是纯色，只是更不透明，保证看得清。"
+            return "透明：只铺一层主题卡片色，不模糊、没有玻璃、没有描边，0% 时卡片完全贴合背景图。弹出菜单和面板同样是纯色，只是更不透明，保证看得清。"
         }
     }
 }
