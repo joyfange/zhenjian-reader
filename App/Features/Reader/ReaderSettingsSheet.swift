@@ -44,6 +44,8 @@ struct ReaderSettingsSheet: View {
     var sampleTitle: String? = nil
     /// 当前书（标题样式「本书单独设置」用）
     var bookID: String? = nil
+    /// 当前书名（正则高亮「只对本书生效」用）
+    var bookTitle: String? = nil
     /// 当前章开头的正文（标题样式预览用）
     var sampleBody: String? = nil
     /// 当前书的章节名（标题样式预览里可以换成本书任意一章）
@@ -61,7 +63,10 @@ struct ReaderSettingsSheet: View {
             } else if focus == .headerFooter {
                 NavigationStack { ReaderTipSettingsPage(settings: settings, systemDark: systemDark, showsPreview: false) }
             } else if focus == .highlight {
-                NavigationStack { ReaderHighlightSettingsPage(settings: settings, systemDark: systemDark) }
+                NavigationStack {
+                    ReaderHighlightSettingsPage(settings: settings, systemDark: systemDark,
+                                                book: bookID.map { ReaderHighlightBookRef(id: $0, title: bookTitle ?? "本书") })
+                }
             } else if focus == .titleStyle {
                 NavigationStack { ChapterTitleHomePage(settings: settings, systemDark: systemDark, sampleTitle: sampleTitle, sampleBody: sampleBody, bookID: bookID, isRichBook: isEPUB, bookChapters: bookChapters, chapterSource: chapterSource) }
             } else {

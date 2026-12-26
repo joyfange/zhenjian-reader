@@ -30,6 +30,13 @@ struct ReaderHighlightRule: Codable, Identifiable, Hashable {
     var noCrossParagraph = true
     var quoteCompensation = true
     var ignoreCase = false
+    /// 生效范围（v0.67.0）：空 = 全部书；否则只对这些书生效（记下书名，列表里显示用）
+    var books: [ReaderHighlightBookRef] = []
+
+    /// 这本书用不用这条规则
+    func applies(to bookID: String?) -> Bool {
+        books.isEmpty || books.contains { $0.id == bookID }
+    }
 
     init(id: String, name: String, pattern: String, builtIn: Bool = false, enabled: Bool = true,
          lightColor: String = "F08A00", darkColor: String = "FFB340") {
@@ -45,7 +52,7 @@ struct ReaderHighlightRule: Codable, Identifiable, Hashable {
     private enum CodingKeys: String, CodingKey {
         case id, name, pattern, builtIn, enabled, lightColor, darkColor, lightBackground, darkBackground
         case backgroundOpacity, backgroundRadius, bold, underline, fontScale, letterSpacing
-        case noCrossParagraph, quoteCompensation, ignoreCase
+        case noCrossParagraph, quoteCompensation, ignoreCase, books
         // 主流阅读软件 的字段
         case fontWeight, pageCompensation
     }
@@ -72,6 +79,7 @@ struct ReaderHighlightRule: Codable, Identifiable, Hashable {
         noCrossParagraph = v(.noCrossParagraph, true)
         quoteCompensation = v(.quoteCompensation, v(.pageCompensation, true))
         ignoreCase = v(.ignoreCase, false)
+        books = v(.books, [ReaderHighlightBookRef]())
     }
 
     func encode(to encoder: Encoder) throws {
@@ -85,6 +93,7 @@ struct ReaderHighlightRule: Codable, Identifiable, Hashable {
         try c.encode(fontScale, forKey: .fontScale); try c.encode(letterSpacing, forKey: .letterSpacing)
         try c.encode(noCrossParagraph, forKey: .noCrossParagraph); try c.encode(quoteCompensation, forKey: .quoteCompensation)
         try c.encode(ignoreCase, forKey: .ignoreCase)
+        if !books.isEmpty { try c.encode(books, forKey: .books) }
     }
 
     static func cleanHex(_ value: String) -> String {
@@ -122,7 +131,9 @@ struct ReaderHighlightRule: Codable, Identifiable, Hashable {
         if bold { parts.append("加粗") }
         if underline { parts.append("下划线") }
         if abs(fontScale - 1) > 0.01 { parts.append(String(format: "%.2f×", fontScale)) }
-        return parts.isEmpty ? "无样式" : parts.joined(separator: " · ")
+        var text = parts.isEmpty ? "无样式" : parts.joined(separator: " · ")
+        if books.count == 1 { text += " · 仅《\(books[0].title)》" } else if books.count > 1 { text += " · 仅 \(books.count) 本书" }
+        return text
     }
 
     static func builtInRule(_ id: String, _ name: String, open: String, close: String, enabled: Bool = true,
@@ -138,6 +149,12 @@ struct ReaderHighlightRule: Codable, Identifiable, Hashable {
         builtInRule("builtin.whiteCorner", "『对话』", open: "『", close: "』", light: "A64FD6", dark: "C77DEB"),
         builtInRule("builtin.lenticular", "【提示】", open: "【", close: "】", enabled: false, light: "E5483D", dark: "FF6961"),
     ]
+}
+
+/// 规则只对某本书生效时记下的书
+struct ReaderHighlightBookRef: Codable, Hashable {
+    var id: String
+    var title: String
 }
 
 // MARK: - 存储
@@ -176,8 +193,29 @@ final class ReaderHighlightStore: ObservableObject {
     }
 
     /// 阅读排版用：总开关关闭或没有启用的规则时为空
-    var activeRules: [ReaderHighlightRule] {
-        enabled ? rules.filter { $0.enabled && $0.regexError == nil } : []
+    /// 某本书的阅读排版用：只对别的书生效的规则不算（v0.67.0）
+    func activeRules(bookID: String?) -> [ReaderHighlightRule] {
+        enabled ? rules.filter { $0.enabled && $0.regexError == nil && $0.applies(to: bookID) } : []
+    }
+
+    /// 选中文字一键高亮（v0.67.0）：同一个词、同样范围的规则已经有了就更新样式，不重复添加
+    /// - Parameter keepBuiltIns: 总开关原来关着时，打开它会让内置的对话高亮一起生效；false 时把内置规则关掉
+    func addWordRule(_ rule: ReaderHighlightRule, keepBuiltIns: Bool) {
+        var value = rule
+        value.builtIn = false
+        if !enabled {
+            enabled = true
+            if !keepBuiltIns {
+                for index in rules.indices where rules[index].builtIn { rules[index].enabled = false }
+            }
+        }
+        if let index = rules.firstIndex(where: { !$0.builtIn && $0.pattern == value.pattern && Set($0.books.map(\.id)) == Set(value.books.map(\.id)) }) {
+            value.id = rules[index].id
+            rules[index] = value
+        } else {
+            rules.append(value)
+        }
+        persist()
     }
 
     var builtInRules: [ReaderHighlightRule] { rules.filter(\.builtIn) }
@@ -413,8 +451,8 @@ enum ReaderHighlighter {
         if rule.underline {
             text.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: range)
         }
-        // 背景色块（竖排时不画：色块按横排计算位置）
-        if !vertical, let background = UIColor(readerHex: dark ? rule.darkBackground : rule.lightBackground) {
+        // 背景色块（v0.67.0 起竖排也画：竖排按列计算位置）
+        if let background = UIColor(readerHex: dark ? rule.darkBackground : rule.lightBackground) {
             let box = InlineBox(color: background.withAlphaComponent(CGFloat(min(max(rule.backgroundOpacity, 0.05), 1))),
                                 radius: CGFloat(rule.backgroundRadius), paddingX: 1, paddingY: 1)
             text.addAttribute(.readerInlineBox, value: box, range: range)
@@ -427,6 +465,8 @@ enum ReaderHighlighter {
 struct ReaderHighlightSettingsPage: View {
     @ObservedObject var settings: ReaderSettings
     let systemDark: Bool
+    /// 从阅读页打开时的当前书（规则可以设成只对这本书生效）
+    var book: ReaderHighlightBookRef? = nil
     @ObservedObject private var store = ReaderHighlightStore.shared
     @State private var message: String?
     @State private var confirmReset = false
@@ -453,7 +493,7 @@ struct ReaderHighlightSettingsPage: View {
                     }
                     NavigationLink {
                         ReaderHighlightRuleEditor(rule: ReaderHighlightRule(id: "custom." + UUID().uuidString, name: "",
-                                                                             pattern: ""), isNew: true, settings: settings)
+                                                                             pattern: ""), isNew: true, settings: settings, book: book)
                     } label: {
                         Label("添加规则", systemImage: "plus")
                             .foregroundStyle(Color.accentColor)
@@ -496,7 +536,7 @@ struct ReaderHighlightSettingsPage: View {
     private func ruleRow(_ rule: ReaderHighlightRule) -> some View {
         HStack(spacing: 10) {
             NavigationLink {
-                ReaderHighlightRuleEditor(rule: rule, isNew: false, settings: settings)
+                ReaderHighlightRuleEditor(rule: rule, isNew: false, settings: settings, book: book)
             } label: {
                 HStack(spacing: 10) {
                     Circle()
@@ -589,6 +629,8 @@ private struct ReaderHighlightRuleEditor: View {
     let isNew: Bool
     /// 有它时顶部钉一块实时预览（用阅读主题和正文字体画这条规则的效果）
     var settings: ReaderSettings? = nil
+    /// 从阅读页打开时的当前书
+    var book: ReaderHighlightBookRef? = nil
     @ObservedObject private var store = ReaderHighlightStore.shared
     @Environment(\.dismiss) private var dismiss
     @State private var editingDark = false
@@ -675,7 +717,7 @@ private struct ReaderHighlightRuleEditor: View {
                     }
                 }
             }
-            MinePageSection(title: "样式", footer: "背景色块在竖排时不显示。") {
+            MinePageSection(title: "样式") {
                 if !rule.lightBackground.isEmpty || !rule.darkBackground.isEmpty {
                     ValueSlider(title: "色块浓度", value: $rule.backgroundOpacity, range: 0.05...1, step: 0.05,
                                 format: ValueSlider.percent, unit: "%", inputScale: 100)
@@ -693,6 +735,43 @@ private struct ReaderHighlightRuleEditor: View {
                 MinePageDivider()
                 ValueSlider(title: "字间距", value: $rule.letterSpacing, range: 0...8, step: 0.5,
                             format: ValueSlider.decimals(1), unit: "pt")
+            }
+            MinePageSection(title: "生效范围", footer: rule.books.isEmpty ? "对全部书生效。" : "只对列出的书生效，其它书不受影响。") {
+                if let book {
+                    Toggle("只对《\(book.title)》生效", isOn: Binding(get: { rule.books.contains { $0.id == book.id } }, set: { on in
+                        rule.books.removeAll { $0.id == book.id }
+                        if on { rule.books.append(book) }
+                    }))
+                    .frame(minHeight: 50)
+                }
+                let others = rule.books.filter { $0.id != book?.id }
+                ForEach(others, id: \.id) { other in
+                    if book != nil || other.id != others.first?.id { MinePageDivider() }
+                    HStack {
+                        Text("《\(other.title)》").lineLimit(1)
+                        Spacer(minLength: 8)
+                        Button { rule.books.removeAll { $0.id == other.id } } label: {
+                            Image(systemName: "minus.circle.fill").foregroundStyle(.red)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("移除《\(other.title)》")
+                    }
+                    .frame(minHeight: 50)
+                }
+                if !rule.books.isEmpty {
+                    MinePageDivider()
+                    Button { rule.books.removeAll() } label: {
+                        Label("改为全部书生效", systemImage: "books.vertical")
+                            .foregroundStyle(Color.accentColor)
+                            .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                } else if book == nil {
+                    HStack { Text("范围"); Spacer(); Text("全部书").foregroundStyle(.secondary) }.frame(minHeight: 50)
+                }
             }
             MinePageSection(title: "选项", footer: "引号跨段补偿：一段里引号没闭合时高亮到段尾，下一段从段首高亮到闭合引号（只对引号类规则生效）。") {
                 Toggle("不跨段匹配", isOn: $rule.noCrossParagraph).frame(minHeight: 50)
@@ -766,5 +845,200 @@ extension UIColor {
         guard resolved.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return "000000" }
         func channel(_ value: CGFloat) -> Int { Int((min(max(value, 0), 1) * 255).rounded()) }
         return String(format: "%02X%02X%02X", channel(red), channel(green), channel(blue))
+    }
+}
+
+// MARK: - 选中文字一键高亮（v0.67.0）
+
+/// 阅读页选中条「高亮」：把选中的词（人名、地名、关键词）做成一条高亮规则，不用自己写正则。
+/// 默认只对当前书生效；同一个词已经有规则时直接改它的样式，也可以在这里删掉。
+struct ReaderWordHighlightRequest: Identifiable {
+    let id = UUID()
+    let term: String
+    let book: ReaderHighlightBookRef
+}
+
+struct ReaderWordHighlightSheet: View {
+    let request: ReaderWordHighlightRequest
+    var onSaved: (String) -> Void = { _ in }
+    @ObservedObject private var store = ReaderHighlightStore.shared
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+
+    private enum Mode: Hashable { case text, background, both }
+
+    private static let colors: [(light: String, dark: String)] = [
+        ("F08A00", "FFB340"), ("1E7BEF", "64A8FF"), ("2DAF4F", "5DD47E"), ("A64FD6", "C77DEB"),
+        ("E5483D", "FF6961"), ("0FA3B1", "4DD0E1"), ("E0457B", "FF7EA8"), ("A0642B", "D6A06A"),
+    ]
+
+    /// 已有规则用的是自定义颜色（不在预设里）时，加在预设后面，保存时不会被换掉
+    @State private var extra: [(light: String, dark: String)] = []
+    @State private var term = ""
+    @State private var colorIndex = 0
+    @State private var mode = Mode.text
+    @State private var bold = false
+    @State private var thisBookOnly = true
+    @State private var keepBuiltIns = false
+    @State private var loaded = false
+    @State private var confirmDelete = false
+
+    private var cleanTerm: String {
+        String(term.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
+    }
+
+    private var pattern: String { NSRegularExpression.escapedPattern(for: cleanTerm) }
+
+    private var scope: [ReaderHighlightBookRef] { thisBookOnly ? [request.book] : [] }
+
+    /// 同一个词、同样范围的已有规则
+    private var existing: ReaderHighlightRule? {
+        guard !cleanTerm.isEmpty else { return nil }
+        return store.rules.first { !$0.builtIn && $0.pattern == pattern && Set($0.books.map(\.id)) == Set(scope.map(\.id)) }
+    }
+
+    private var rule: ReaderHighlightRule {
+        var value = ReaderHighlightRule(id: existing?.id ?? "custom." + UUID().uuidString, name: cleanTerm, pattern: pattern)
+        let pair = palette[min(max(colorIndex, 0), palette.count - 1)]
+        value.lightColor = mode == .background ? "" : pair.light
+        value.darkColor = mode == .background ? "" : pair.dark
+        value.lightBackground = mode == .text ? "" : pair.light
+        value.darkBackground = mode == .text ? "" : pair.dark
+        value.backgroundOpacity = existing?.backgroundOpacity ?? 0.22
+        value.backgroundRadius = existing?.backgroundRadius ?? 3
+        value.bold = bold
+        value.underline = existing?.underline ?? false
+        value.fontScale = existing?.fontScale ?? 1
+        value.letterSpacing = existing?.letterSpacing ?? 0
+        value.noCrossParagraph = true
+        value.quoteCompensation = false
+        value.ignoreCase = existing?.ignoreCase ?? false
+        value.books = scope
+        return value
+    }
+
+    private var palette: [(light: String, dark: String)] { Self.colors + extra }
+
+    private var preview: NSAttributedString {
+        let dark = colorScheme == .dark
+        let word = cleanTerm.isEmpty ? "示例" : cleanTerm
+        let sample = "……\(word)走了过来，大家都看向\(word)……"
+        let text = NSMutableAttributedString(string: sample, attributes: [
+            .font: UIFont.preferredFont(forTextStyle: .body),
+            .foregroundColor: UIColor.label,
+        ])
+        ReaderHighlighter.apply([rule], to: text, range: NSRange(location: 0, length: text.length), dark: dark, vertical: false)
+        text.enumerateAttribute(.readerInlineBox, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            if let box = value as? InlineBox { text.addAttribute(.backgroundColor, value: box.color, range: range) }
+        }
+        return text
+    }
+
+    var body: some View {
+        NavigationStack {
+            MinePage(title: "高亮这个词") {
+                HighlightLabel(text: preview)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 14)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                MinePageSection(title: nil, footer: existing == nil ? "书里所有出现这个词的地方都会按下面的样式显示。" : "这个词已经有高亮规则，保存会更新它的样式。") {
+                    TextField("要高亮的词", text: $term)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .frame(minHeight: 50)
+                }
+                MinePageSection(title: "颜色") {
+                    HStack(spacing: 0) {
+                        ForEach(palette.indices, id: \.self) { index in
+                            let hex = colorScheme == .dark ? palette[index].dark : palette[index].light
+                            Button { colorIndex = index } label: {
+                                Circle()
+                                    .fill(Color(uiColor: UIColor(readerHex: hex) ?? .orange))
+                                    .frame(width: 26, height: 26)
+                                    .overlay(Circle().strokeBorder(Color.primary.opacity(colorIndex == index ? 0.9 : 0), lineWidth: 2).padding(-4))
+                                    .frame(maxWidth: .infinity, minHeight: 50)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("颜色 \(index + 1)")
+                            .accessibilityAddTraits(colorIndex == index ? .isSelected : [])
+                        }
+                    }
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    GlassSegmented(options: [(value: Mode.text, title: "文字色"), (value: Mode.background, title: "背景色块"),
+                                             (value: Mode.both, title: "两者")], selection: $mode)
+                    MinePageSection(title: nil) {
+                        Toggle("加粗", isOn: $bold).frame(minHeight: 50)
+                        MinePageDivider()
+                        Toggle("只对《\(request.book.title)》生效", isOn: $thisBookOnly).frame(minHeight: 50)
+                    }
+                }
+                if !store.enabled {
+                    MinePageSection(title: nil, footer: "正则高亮现在是关着的，保存后会打开。不勾选时，内置的对话高亮保持不显示。") {
+                        Toggle("同时显示对话高亮", isOn: $keepBuiltIns).frame(minHeight: 50)
+                    }
+                }
+                if existing != nil {
+                    MinePageSection(title: nil) {
+                        Button(role: .destructive) { confirmDelete = true } label: {
+                            Label("取消这个词的高亮", systemImage: "trash").foregroundStyle(.red)
+                                .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("保存") {
+                        store.addWordRule(rule, keepBuiltIns: keepBuiltIns)
+                        onSaved("已高亮「\(cleanTerm)」")
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                    .disabled(cleanTerm.isEmpty)
+                }
+            }
+            .confirmationDialog("取消「\(cleanTerm)」的高亮？", isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("取消高亮", role: .destructive) {
+                    if let existing { store.delete(existing.id) }
+                    onSaved("已取消「\(cleanTerm)」的高亮")
+                    dismiss()
+                }
+                Button("保留", role: .cancel) {}
+            }
+        }
+        .onAppear {
+            guard !loaded else { return }
+            loaded = true
+            term = request.term
+            // 这个词已经有规则（本书或全部书）：带出它的范围和样式
+            let word = String(request.term.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
+            let escaped = NSRegularExpression.escapedPattern(for: word)
+            let found = store.rules.first { !$0.builtIn && $0.pattern == escaped && $0.books.map(\.id) == [request.book.id] }
+                ?? store.rules.first { !$0.builtIn && $0.pattern == escaped && $0.books.isEmpty }
+            if let found {
+                thisBookOnly = !found.books.isEmpty
+                bold = found.bold
+                let light = found.lightColor.isEmpty ? found.lightBackground : found.lightColor
+                let dark = found.lightColor.isEmpty ? found.darkBackground : found.darkColor
+                if let index = Self.colors.firstIndex(where: { $0.light == light && $0.dark == dark }) {
+                    colorIndex = index
+                } else if !light.isEmpty || !dark.isEmpty {
+                    extra = [(light: light.isEmpty ? dark : light, dark: dark.isEmpty ? light : dark)]
+                    colorIndex = Self.colors.count
+                }
+                mode = found.lightColor.isEmpty ? .background : (found.lightBackground.isEmpty ? .text : .both)
+            } else {
+                // 默认颜色：轮着用，避免几个人名都是同一个颜色
+                let words = store.rules.filter { !$0.builtIn && $0.quotePair == nil }.count
+                colorIndex = words % Self.colors.count
+            }
+        }
     }
 }

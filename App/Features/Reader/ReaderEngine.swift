@@ -252,6 +252,8 @@ final class CoreTextPageView: UIView {
         let below = highlights.filter { $0.drawsLine && $0.style != .strike }
         let above = highlights.filter { $0.drawsLine && $0.style == .strike }
         if vertical {
+            // 竖排也画行内色块（v0.67.0：正则高亮的背景色块、EPUB 的行内底色）
+            PageDecorationPainter.drawVerticalInlineBoxes(in: frame, bounds: bounds, context: context)
             PageDecorationPainter.drawVerticalHighlights(below, in: frame, bounds: bounds, context: context)
             CTFrameDraw(frame, context)
             // 删除线压在字上面
@@ -828,6 +830,42 @@ enum PageDecorationPainter {
             }
         }
         context.restoreGState()
+    }
+
+    /// 竖排的行内色块：同一列里同一个色块的连续几段合成一块再画（不会在中间出现圆角缝）
+    static func drawVerticalInlineBoxes(in frame: CTFrame, bounds: CGRect, context: CGContext) {
+        guard let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else { return }
+        var origins = [CGPoint](repeating: .zero, count: lines.count)
+        CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
+        let inlineKey = NSAttributedString.Key.readerInlineBox.rawValue
+        context.saveGState()
+        defer { context.restoreGState() }
+        for (index, line) in lines.enumerated() {
+            guard let runs = CTLineGetGlyphRuns(line) as? [CTRun] else { continue }
+            var pieces: [(box: InlineBox, range: NSRange)] = []
+            for run in runs {
+                let attributes = CTRunGetAttributes(run) as NSDictionary
+                guard let box = attributes[inlineKey] as? InlineBox else { continue }
+                let cf = CTRunGetStringRange(run)
+                let range = NSRange(location: cf.location, length: cf.length)
+                guard range.length > 0 else { continue }
+                if let last = pieces.last, last.box === box, NSMaxRange(last.range) == range.location {
+                    pieces[pieces.count - 1].range.length += range.length
+                } else {
+                    pieces.append((box, range))
+                }
+            }
+            for piece in pieces {
+                guard var rect = VerticalText.rect(of: piece.range, line: line, origin: origins[index]) else { continue }
+                rect = rect.insetBy(dx: 0, dy: -piece.box.paddingY)
+                // 不超出正文区
+                rect = rect.intersection(bounds)
+                guard !rect.isNull, rect.width > 0, rect.height > 0 else { continue }
+                context.setFillColor(piece.box.color.cgColor)
+                context.addPath(UIBezierPath(roundedRect: rect, cornerRadius: min(piece.box.radius, rect.width / 2)).cgPath)
+                context.fillPath()
+            }
+        }
     }
 
     /// 竖排高亮：每列里被选中的部分画一块底色，或在字的右侧画线、正中画删除线

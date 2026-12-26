@@ -65,7 +65,7 @@ struct ReaderView: View {
                 tips: settings.tipConfig)
             let style = settings.layoutStyle(systemDark: systemDark, replaceRevision: replaceRules.revision,
                                              chapterTitle: titleLibrary.effectiveStyle(bookID: vm.book.id.uuidString, format: vm.book.format),
-                                             highlightRules: highlightRules.activeRules)
+                                             highlightRules: highlightRules.activeRules(bookID: vm.book.id.uuidString))
             ZStack {
                 Color(uiColor: palette.backgroundColor).ignoresSafeArea()
                 if vm.isConfigured {
@@ -305,6 +305,7 @@ struct ReaderView: View {
         .sheet(isPresented: $vm.showSettings) {
             ReaderSettingsSheet(settings: settings, isEPUB: ["epub", "mobi"].contains(vm.book.format), systemDark: systemDark,
                                 focus: vm.settingsFocus, sampleTitle: vm.currentChapterTitle, bookID: vm.book.id.uuidString,
+                                bookTitle: vm.book.title,
                                 sampleBody: vm.currentChapterSample, bookChapters: vm.chapterTitles,
                                 chapterSource: vm.titleChapterSource)
                 .readerSettingsSheet(detent: $vm.settingsDetent)
@@ -386,7 +387,7 @@ enum ReaderPreload {
                                     tips: settings.tipConfig)
         let style = settings.layoutStyle(systemDark: systemDark, replaceRevision: ReplaceRuleStore.shared.revision,
                                          chapterTitle: ChapterTitleLibrary.shared.effectiveStyle(bookID: book.id.uuidString, format: book.format),
-                                         highlightRules: ReaderHighlightStore.shared.activeRules)
+                                         highlightRules: ReaderHighlightStore.shared.activeRules(bookID: book.id.uuidString))
         let speaking = ReadAloudController.shared.readerModel(for: book)
         let vm = speaking ?? ReaderViewModel(book: book)
         if let context = book.modelContext { vm.attach(context) }
@@ -1798,6 +1799,8 @@ struct SelectionBar: View {
     @ObservedObject var vm: ReaderViewModel
     @State private var lookup: DictionaryLookup?
     @State private var excerpt: ExcerptCardRequest?
+    /// 全书高亮这个词（v0.67.0）
+    @State private var wordRule: ReaderWordHighlightRequest?
     /// 新选区要用的笔（记住上次选的）
     @State private var pendingStyle = HighlightStyle.last
 
@@ -1880,6 +1883,14 @@ struct SelectionBar: View {
                                                      chapter: vm.chapters.indices.contains(selection.chapter) ? vm.chapters[selection.chapter].title : vm.currentChapterTitle,
                                                      note: vm.selectionAnnotation?.note ?? "", coverPath: vm.book.coverPath)
                     }
+                    // 全书高亮（v0.67.0）：这个词在书里每次出现都按规则变色（不是划线，不进笔记）
+                    barButton("全书高亮", icon: "highlighter") {
+                        let word = Annotation.clean(selection.text).trimmingCharacters(in: .whitespacesAndNewlines)
+                        let firstLine = word.components(separatedBy: .newlines).first ?? word
+                        guard !firstLine.isEmpty else { return }
+                        wordRule = ReaderWordHighlightRequest(term: String(firstLine.prefix(40)),
+                                                              book: ReaderHighlightBookRef(id: vm.book.id.uuidString, title: vm.book.title))
+                    }
                     barButton("净化", icon: "wand.and.stars") { vm.replaceSelection() }
                     // 擦除只擦线（写过的想法留着，从想法气泡里单独删）
                     if selection.annotationID != nil, lineShown {
@@ -1903,6 +1914,13 @@ struct SelectionBar: View {
             .sheet(item: $excerpt) { item in
                 ExcerptCardSheet(request: item)
             }
+            .sheet(item: $wordRule) { item in
+                ReaderWordHighlightSheet(request: item) { message in
+                    vm.selection = nil
+                    vm.showToast(message)
+                }
+                .readerHalfSheet()
+            }
         }
     }
 
@@ -1923,7 +1941,7 @@ struct SelectionBar: View {
         Button(action: action) {
             VStack(spacing: 3) {
                 Image(systemName: icon).font(.system(size: 16))
-                Text(title).font(.caption2)
+                Text(title).font(.caption2).lineLimit(1).minimumScaleFactor(0.75)
             }
             .frame(maxWidth: .infinity, minHeight: 40)
             .expandedHitArea(vertical: 2)
