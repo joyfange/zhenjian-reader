@@ -959,7 +959,8 @@ struct BookshelfView: View {
 
     private func spineView(_ entries: [ShelfEntry]) -> some View {
         let available = spineAreaWidth > 0 ? spineAreaWidth : UIScreen.main.bounds.width
-        let rows = ShelfSpineLayout.rows(entries, width: available - 32)
+        let focus = selecting ? nil : spineFocus
+        let rows = ShelfSpineLayout.rows(entries, width: available - 32, focus: focus)
         return LazyVStack(alignment: .leading, spacing: 26) {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 VStack(alignment: .leading, spacing: 0) {
@@ -973,12 +974,19 @@ struct BookshelfView: View {
                     .padding(.top, 16)
                     ShelfPlank()
                     if !selecting, let book = focusedBook(in: row) {
-                        ShelfSpineDetail(book: book, open: { open(book) }, close: {
-                            withAnimation(.spring(response: 0.34, dampingFraction: 0.85)) { spineFocus = nil }
-                        })
-                        .padding(.top, 12)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
+                        SpineCaption(book: book)
+                            .padding(.top, 8)
+                            .transition(.opacity)
                     }
+                }
+                // 点书架空白处：把转出来的书放回去
+                .background {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            guard spineFocus != nil else { return }
+                            withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) { spineFocus = nil }
+                        }
                 }
             }
         }
@@ -998,7 +1006,7 @@ struct BookshelfView: View {
     private func spineCell(_ entry: ShelfEntry) -> some View {
         Group {
             switch entry {
-            case .book(let book): BookSpineView(book: book, lifted: spineFocus == book.id && !selecting)
+            case .book(let book): SpineBookView(book: book, out: spineFocus == book.id && !selecting)
             case .series(let item): SeriesSpineView(item: item)
             }
         }
@@ -1064,7 +1072,8 @@ struct BookshelfView: View {
             guard selecting else {
                 // 书脊视图：第一次点把书抽出来（下面弹出详情卡），再点一次才开书
                 if viewMode == .spine, spineFocus != book.id {
-                    withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) { spineFocus = book.id }
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) { spineFocus = book.id }
                     return
                 }
                 open(book)
