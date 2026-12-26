@@ -362,7 +362,13 @@ enum ReaderHighlighter {
         let firstOpen = ns.range(of: open)
         let firstClose = ns.range(of: close)
         if firstClose.location != NSNotFound, firstOpen.location == NSNotFound || firstClose.location < firstOpen.location {
-            let head = NSRange(location: paragraph.location, length: firstClose.location + firstClose.length)
+            // v0.66.2：从段首缩进（全角空格、空白）之后开始，背景色块和下划线不再盖住缩进
+            var start = 0
+            while start < firstClose.location, let scalar = Unicode.Scalar(ns.character(at: start)),
+                  CharacterSet.whitespaces.contains(scalar) || scalar == "\u{3000}" {
+                start += 1
+            }
+            let head = NSRange(location: paragraph.location + start, length: firstClose.location + firstClose.length - start)
             if !result.contains(where: { NSIntersectionRange($0, head).length > 0 }) { result.append(head) }
         }
         let lastOpen = ns.range(of: open, options: .backwards)
@@ -388,13 +394,21 @@ enum ReaderHighlighter {
                 if rule.bold {
                     if let descriptor = result.fontDescriptor.withSymbolicTraits(result.fontDescriptor.symbolicTraits.union(.traitBold)) {
                         result = UIFont(descriptor: descriptor, size: result.pointSize)
+                    } else {
+                        // v0.66.2：导入的字体很多没有粗体，以前选了「加粗」没有任何效果。
+                        // 没有粗体时用描边加粗（负值 = 填充 + 描边，颜色跟文字色）
+                        text.addAttribute(.strokeWidth, value: -3.0, range: sub)
                     }
                 }
                 text.addAttribute(.font, value: result, range: sub)
             }
         }
         if rule.letterSpacing != 0 {
-            text.addAttribute(.kern, value: CGFloat(rule.letterSpacing), range: range)
+            // v0.66.2：在正文原有字间距上叠加，以前直接覆盖，正文设了字间距时高亮的字反而挤在一起
+            text.enumerateAttribute(.kern, in: range) { value, sub, _ in
+                let base = (value as? CGFloat) ?? 0
+                text.addAttribute(.kern, value: base + CGFloat(rule.letterSpacing), range: sub)
+            }
         }
         if rule.underline {
             text.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: range)
