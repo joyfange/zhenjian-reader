@@ -1090,8 +1090,8 @@ extension ThemeCustomization {
 ///
 /// 原则：一种界面效果 = 一种材质，页面卡片、弹出卡片、长按卡片、半屏弹窗、阅读页面板都是同一种材质，
 /// 浮起来的（压在正文、封面上的）只在同一种材质里加厚，保证看得清。外观主题下所有材质都带主题卡片色。
-/// · 系统：液态玻璃（iOS 26，不加 .interactive()，按下不变透明），外观主题下玻璃染主题卡片色；
-///   浮起的面板玻璃下面垫一层薄模糊 + 主题卡片色，不再是一块白。
+/// · 系统：液态玻璃（iOS 26，不加 .interactive()，按下不变透明），外观主题下玻璃淡淡染一层主题底色；
+///   浮起的面板玻璃下面只垫一层最薄的模糊（不铺实色），仍然是玻璃。
 /// · 毛玻璃：真模糊（UIVisualEffectView）+ 雾面 + 主题卡片色。「卡片色浓度」0% = 纯磨砂（白雾），
 ///   拉高时雾面同步退掉、主题色和一点强调色加深，整条滑杆的变化看得出来。
 /// · 透明：回到 v0.64.1 以前的画法——只有一层主题卡片色，没有细边、没有描边光晕；
@@ -1161,21 +1161,19 @@ struct ThemedSurfaceBackground: View {
             case .glass:
                 if appState.isBackground {
                     // 多任务截图截不到实时玻璃：后台时画接近玻璃观感的半透明底
-                    shape.fill(themed ? palette.surface.opacity(0.8)
+                    shape.fill(themed ? palette.background.opacity(0.75)
                                : (dark ? Color(white: 0.16).opacity(0.7) : Color.white.opacity(0.7)))
                 } else {
                     if floating {
-                        BlurBackdrop(style: themed
-                                     ? (dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
-                                     : (dark ? .systemMaterialDark : .systemMaterialLight))
+                        // 浮起的面板压在封面、正文上：玻璃下面垫一层最薄的模糊，让背后的字糊开，
+                        // 但不铺任何实色（v0.65.2 铺了 62% 卡片色，卡片色是白色的主题就成了一块白板）
+                        BlurBackdrop(style: dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
                             .clipShape(shape)
-                        if themed {
-                            // 弹出卡片、长按卡片、阅读面板：主题卡片色，不再是一块系统白
-                            shape.fill(palette.surface.opacity(0.62))
-                        }
                     }
+                    // 外观主题：玻璃染主题底色（页面那层颜色），而不是卡片色——卡片色常常是纯白，
+                    // 染上去就不像玻璃了。染色很淡，仍然看得出折射和背后的颜色
                     LiquidGlass(shape: shape, floating: floating,
-                                tint: themed ? palette.surface.opacity(floating ? 0.25 : 0.18) : nil)
+                                tint: themed ? palette.background.opacity(floating ? 0.35 : 0.2) : nil)
                 }
             case .frosted:
                 frosted
