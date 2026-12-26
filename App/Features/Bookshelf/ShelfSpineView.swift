@@ -25,6 +25,26 @@ enum ShelfViewMode: String, CaseIterable, Identifiable {
     }
 }
 
+/// 书脊装帧（v0.68.2）
+enum ShelfSpineStyle: String, CaseIterable, Identifiable {
+    case cloth, leather, paper
+    var id: String { rawValue }
+    static let key = "shelf.spineStyle"
+
+    var title: String {
+        switch self {
+        case .cloth: return "布面精装"
+        case .leather: return "皮面精装"
+        case .paper: return "平装"
+        }
+    }
+}
+
+/// 「…」卡片的页
+enum ShelfMorePage {
+    case main, sort, spineStyle
+}
+
 // MARK: - 「…」卡片
 
 enum ShelfMoreAction {
@@ -35,19 +55,26 @@ enum ShelfMoreAction {
 /// 「…」卡片：上面切换视图，中间一排常用操作，下面两行（排序、分组与标签）；排序是卡片里的二级页
 struct ShelfMoreCard: View {
     @Binding var viewMode: ShelfViewMode
-    @Binding var sortPage: Bool
+    @Binding var page: ShelfMorePage
     let sort: ShelfSort
     let ascending: Bool
     let privacyEnabled: Bool
     let privacyUnlocked: Bool
     let action: (ShelfMoreAction) -> Void
 
+    @AppStorage(ShelfSpineStyle.key) private var spineStyleRaw = ShelfSpineStyle.cloth.rawValue
+    @AppStorage(ShelfSpineLayout.beltKey) private var showsBelt = true
+    private var spineStyle: ShelfSpineStyle { ShelfSpineStyle(rawValue: spineStyleRaw) ?? .cloth }
+
     private let width: CGFloat = 264
 
     var body: some View {
         Group {
-            if sortPage {
+            if page == .sort {
                 sortList
+                    .transition(.asymmetric(insertion: .move(edge: .trailing), removal: .move(edge: .trailing)).combined(with: .opacity))
+            } else if page == .spineStyle {
+                styleList
                     .transition(.asymmetric(insertion: .move(edge: .trailing), removal: .move(edge: .trailing)).combined(with: .opacity))
             } else {
                 main
@@ -68,9 +95,15 @@ struct ShelfMoreCard: View {
             }
             .padding(.horizontal, 18)
             .frame(height: 50)
+            if viewMode == .spine {
+                row("书脊样式", value: spineStyle.title, chevron: true) {
+                    withAnimation(.easeInOut(duration: 0.22)) { page = .spineStyle }
+                }
+                .transition(.opacity)
+            }
             separator
             row("排序", value: sort.name, valueIcon: ascending ? "arrow.up" : "arrow.down", chevron: true) {
-                withAnimation(.easeInOut(duration: 0.22)) { sortPage = true }
+                withAnimation(.easeInOut(duration: 0.22)) { page = .sort }
             }
             row("分组与标签", icon: "folder", chevron: false) { action(.groupsAndTags) }
             separator
@@ -96,7 +129,7 @@ struct ShelfMoreCard: View {
     private var sortList: some View {
         VStack(spacing: 0) {
             Button {
-                withAnimation(.easeInOut(duration: 0.22)) { sortPage = false }
+                withAnimation(.easeInOut(duration: 0.22)) { page = .main }
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "chevron.left").font(.system(size: 14, weight: .semibold))
@@ -134,6 +167,57 @@ struct ShelfMoreCard: View {
             }
         }
         .padding(.vertical, 6)
+    }
+
+    private var styleList: some View {
+        VStack(spacing: 0) {
+            backHeader("书脊样式")
+            ForEach(ShelfSpineStyle.allCases) { style in
+                checkRow(style.title, checked: style == spineStyle) {
+                    withAnimation(.easeInOut(duration: 0.2)) { spineStyleRaw = style.rawValue }
+                }
+            }
+            separator
+            checkRow("分组腰封", checked: showsBelt) {
+                withAnimation(.easeInOut(duration: 0.2)) { showsBelt.toggle() }
+            }
+        }
+        .padding(.vertical, 6)
+    }
+
+    private func backHeader(_ title: String) -> some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.22)) { page = .main }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.left").font(.system(size: 14, weight: .semibold))
+                Text(title).font(.system(size: 16, weight: .semibold))
+                Spacer()
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 18)
+            .frame(height: 46)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func checkRow(_ title: String, checked: Bool, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            HStack(spacing: 10) {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 14, weight: .semibold))
+                    .opacity(checked ? 1 : 0)
+                    .frame(width: 16)
+                Text(title).font(.system(size: 16))
+                Spacer(minLength: 8)
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 18)
+            .frame(height: 42)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ShelfCardRowStyle())
     }
 
     private func row(_ title: String, icon: String? = nil, value: String? = nil, valueIcon: String? = nil,
@@ -213,6 +297,10 @@ enum ShelfSpineLayout {
     static let seriesWidth: CGFloat = 32
     /// 书脊排在隔板上，两头各留一点
     static let inset: CGFloat = 8
+    /// 书挡占的宽度
+    static let bookendWidth: CGFloat = 12
+    /// 分组腰封开关
+    static let beltKey = "shelf.spineBelt"
 
     /// 宽度看篇幅（v0.68.1 变薄）：没算出字数的书按文件大小估（大约 3 字节一个字），16 到 28 之间
     static func width(_ book: Book) -> CGFloat {
@@ -234,14 +322,14 @@ enum ShelfSpineLayout {
 
     static func width(_ entry: ShelfEntry, focus: UUID? = nil) -> CGFloat {
         switch entry {
-        case .book(let book): return book.id == focus ? coverWidth(book) : width(book)
+        case .book(let book): return width(book)
         case .series: return seriesWidth
         }
     }
 
     /// 按可用宽度一层层排；点中的书按封面宽度算
     static func rows(_ entries: [ShelfEntry], width available: CGFloat, focus: UUID? = nil) -> [[ShelfEntry]] {
-        let limit = max(available - inset * 2, 60)
+        let limit = max(available - inset * 2 - bookendWidth, 60)
         var rows: [[ShelfEntry]] = []
         var current: [ShelfEntry] = []
         var used: CGFloat = 0
@@ -383,7 +471,19 @@ struct SpineTitle: View {
 struct BookSpineView: View {
     let book: Book
     @ObservedObject private var colors = ShelfSpineColors.shared
+    @ObservedObject private var store = ShelfStore.shared
     @Environment(\.appTheme) private var appTheme
+    @AppStorage(ShelfSpineStyle.key) private var styleRaw = ShelfSpineStyle.cloth.rawValue
+    @AppStorage(ShelfSpineLayout.beltKey) private var showsBelt = true
+
+    private var style: ShelfSpineStyle { ShelfSpineStyle(rawValue: styleRaw) ?? .cloth }
+
+    /// 腰封上写的分组名（没分组、或关了腰封时为 nil）
+    private var beltText: String? {
+        guard showsBelt, let id = store.group(of: book.id),
+              let name = store.groups.first(where: { $0.id == id })?.name, !name.isEmpty else { return nil }
+        return String(name.prefix(2))
+    }
 
     var body: some View {
         let width = ShelfSpineLayout.width(book)
@@ -391,23 +491,32 @@ struct BookSpineView: View {
         let palette = SpinePalette(coverHex: colors.color(for: book.coverPath), title: book.title)
         let status = book.effectiveStatus
         let fontSize = min(max(width * 0.52, 9.5), 13)
-        let titleRoom = height - 40
-        let shape = RoundedRectangle(cornerRadius: 3, style: .continuous)
+        let belt = beltText
+        let titleRoom = height - 40 - (belt == nil ? 0 : 30)
+        let shape = RoundedRectangle(cornerRadius: style == .paper ? 1.5 : 3, style: .continuous)
         ZStack(alignment: .top) {
-            // 圆脊的明暗：两边暗、中间偏左一道高光
-            LinearGradient(stops: [
-                .init(color: palette.shade(-0.28), location: 0),
-                .init(color: palette.shade(0.06), location: 0.32),
-                .init(color: palette.shade(0), location: 0.6),
-                .init(color: palette.shade(-0.30), location: 1)
-            ], startPoint: .leading, endPoint: .trailing)
-            // 上下两道烫金线
-            VStack(spacing: 0) {
-                bands(palette)
-                Spacer(minLength: 0)
-                bands(palette)
+            spineFill(palette)
+            if style != .paper {
+                // 上下的烫金线（皮面是凸起的竹节）
+                VStack(spacing: 0) {
+                    bands(palette)
+                    Spacer(minLength: 0)
+                    bands(palette)
+                }
+                .padding(.vertical, 6)
             }
-            .padding(.vertical, 6)
+            if let belt {
+                // 腰封（参考 Reeden 的分类腰封）：书脊下部一圈浅色纸带，竖写分组名前两个字
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    SpineTitle(text: belt, fontSize: 8, maxLength: 20, weight: .bold)
+                        .foregroundStyle(palette.dark ? Color.black.opacity(0.75) : Color.white.opacity(0.95))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 26)
+                        .background(palette.dark ? Color(red: 0.95, green: 0.92, blue: 0.85) : Color.black.opacity(0.62))
+                        .padding(.bottom, 18)
+                }
+            }
             VStack(spacing: 6) {
                 // 状态：顶上一颗小圆点
                 Circle().fill(statusColor(status) ?? .clear).frame(width: 5, height: 5)
@@ -443,10 +552,52 @@ struct BookSpineView: View {
         return CGFloat(min(max(book.progress, 0), 1))
     }
 
+    @ViewBuilder
+    private func spineFill(_ palette: SpinePalette) -> some View {
+        switch style {
+        case .cloth:
+            // 圆脊的明暗：两边暗、中间偏左一道高光，再叠一层布纹
+            LinearGradient(stops: [
+                .init(color: palette.shade(-0.28), location: 0),
+                .init(color: palette.shade(0.06), location: 0.32),
+                .init(color: palette.shade(0), location: 0.6),
+                .init(color: palette.shade(-0.30), location: 1)
+            ], startPoint: .leading, endPoint: .trailing)
+            .overlay { SpineClothTexture(seed: BookCoverView.seed(book.title)).opacity(palette.dark ? 0.10 : 0.07) }
+        case .leather:
+            // 皮面：更深、更亮的一道高光
+            LinearGradient(stops: [
+                .init(color: palette.shade(-0.45), location: 0),
+                .init(color: palette.shade(-0.08), location: 0.25),
+                .init(color: palette.shade(0.18), location: 0.42),
+                .init(color: palette.shade(-0.12), location: 0.62),
+                .init(color: palette.shade(-0.48), location: 1)
+            ], startPoint: .leading, endPoint: .trailing)
+        case .paper:
+            // 平装：几乎是平的，只在右侧一条折痕
+            palette.shade(0)
+                .overlay(alignment: .trailing) {
+                    Rectangle().fill(Color.black.opacity(0.10)).frame(width: 1)
+                }
+        }
+    }
+
+    @ViewBuilder
     private func bands(_ palette: SpinePalette) -> some View {
-        Rectangle().frame(height: 0.8)
-        .foregroundStyle(palette.dark ? Color(red: 0.92, green: 0.80, blue: 0.52).opacity(0.55) : Color.black.opacity(0.22))
-        .padding(.horizontal, 3)
+        let gold = palette.dark ? Color(red: 0.92, green: 0.80, blue: 0.52).opacity(0.6) : Color.black.opacity(0.22)
+        if style == .leather {
+            // 竹节：一道凸起（上亮下暗）
+            VStack(spacing: 0) {
+                Rectangle().fill(Color.white.opacity(0.18)).frame(height: 1)
+                Rectangle().fill(palette.shade(-0.1)).frame(height: 2.5)
+                Rectangle().fill(Color.black.opacity(0.35)).frame(height: 1)
+            }
+            .overlay(alignment: .bottom) { Rectangle().fill(gold).frame(height: 0.6).offset(y: 3) }
+        } else {
+            Rectangle().frame(height: 0.8)
+                .foregroundStyle(gold)
+                .padding(.horizontal, 3)
+        }
     }
 
     private func statusColor(_ status: BookStatus) -> Color? {
@@ -518,48 +669,101 @@ struct ShelfPlank: View {
     }
 }
 
-/// 书脊视图里的一本书（v0.68.1，参考 ShelfReader）：平时是书脊；点中后原地转过来露出封面，
-/// 旁边的书让开，再点封面开书（封面就是开书动画的起点）
+/// 书脊视图里的一本书（v0.68.2）：点中后像从书架上勾住书顶把书往外拉——上端向外倾出、露出书顶的纸边，
+/// 整本书略微抬起；再点一次开书。不换成封面，旁边的书也不动
 struct SpineBookView: View {
     let book: Book
     let out: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// 书顶纸边露出来的高度
+    private let headDepth: CGFloat = 9
 
     var body: some View {
         let height = ShelfSpineLayout.height(book.title)
-        let spineWidth = ShelfSpineLayout.width(book)
-        let coverWidth = ShelfSpineLayout.coverWidth(book)
-        ZStack(alignment: .leading) {
+        let width = ShelfSpineLayout.width(book)
+        VStack(spacing: 0) {
+            SpineHead()
+                .frame(width: width, height: out ? headDepth : 0)
+                .opacity(out ? 1 : 0)
             BookSpineView(book: book)
-                .rotation3DEffect(.degrees(out ? -90 : 0), axis: (x: 0, y: 1, z: 0), anchor: .leading, perspective: 0.6)
-                .opacity(out ? 0 : 1)
-            if out {
-                BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
-                    .frame(width: coverWidth, height: height)
-                    .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-                    .bookTransitionSource(book.id)
-                    .shadow(color: .black.opacity(0.22), radius: 6, x: 1, y: 4)
-                    .transition(.modifier(active: SpineCoverTurn(angle: 90, opacity: 0),
-                                          identity: SpineCoverTurn(angle: 0, opacity: 1)))
-            }
         }
-        .frame(width: out ? coverWidth : spineWidth, height: height, alignment: .leading)
-        .offset(y: out ? -4 : 0)
+        .bookTransitionSource(book.id)
+        // 上端朝外（朝读者）倾：以底边为轴绕 x 轴转；再顺势向右侧靠一点点
+        .rotation3DEffect(.degrees(out && !reduceMotion ? -24 : 0), axis: (x: 1, y: 0, z: 0),
+                          anchor: .bottom, perspective: 0.55)
+        .rotationEffect(.degrees(out && !reduceMotion ? 3 : 0), anchor: .bottomTrailing)
+        .shadow(color: .black.opacity(out ? 0.30 : 0), radius: out ? 8 : 0, x: 0, y: out ? 6 : 0)
+        .offset(y: out ? -5 : 0)
+        .frame(width: width, height: height, alignment: .bottom)
+        .zIndex(out ? 1 : 0)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(book.title + "，" + book.progressLabel)
-        .accessibilityHint(out ? "轻点打开" : "轻点露出封面")
+        .accessibilityHint(out ? "轻点打开" : "轻点把书抽出来")
         .accessibilityAddTraits(.isButton)
     }
 }
 
-/// 封面从侧面转到正面
-private struct SpineCoverTurn: ViewModifier {
-    let angle: Double
-    let opacity: Double
+/// 布纹：细密的横竖线，按书名固定（每次画出来一样）
+struct SpineClothTexture: View {
+    let seed: Int
 
-    func body(content: Content) -> some View {
-        content
-            .rotation3DEffect(.degrees(angle), axis: (x: 0, y: 1, z: 0), anchor: .trailing, perspective: 0.6)
-            .opacity(opacity)
+    var body: some View {
+        Canvas { context, size in
+            var value = UInt32(truncatingIfNeeded: seed &+ 7)
+            func next() -> CGFloat {
+                value = value &* 1_664_525 &+ 1_013_904_223
+                return CGFloat(value >> 8) / CGFloat(1 << 24)
+            }
+            var y: CGFloat = 0
+            while y < size.height {
+                let rect = CGRect(x: 0, y: y, width: size.width, height: 0.5)
+                context.fill(Path(rect), with: .color(.black.opacity(0.4 + next() * 0.6)))
+                y += 1.6
+            }
+            var x: CGFloat = 0.8
+            while x < size.width {
+                let rect = CGRect(x: x, y: 0, width: 0.4, height: size.height)
+                context.fill(Path(rect), with: .color(.white.opacity(0.3 + next() * 0.5)))
+                x += 2.2
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// 每层书末尾的书挡
+struct ShelfBookend: View {
+    var body: some View {
+        UnevenRoundedRectangle(topLeadingRadius: 2, bottomLeadingRadius: 0, bottomTrailingRadius: 0,
+                               topTrailingRadius: 6, style: .continuous)
+            .fill(Color.primary.opacity(0.0001))
+            .frame(width: 8, height: 64)
+            .glassPanel(in: UnevenRoundedRectangle(topLeadingRadius: 2, bottomLeadingRadius: 0, bottomTrailingRadius: 0,
+                                                   topTrailingRadius: 6, style: .continuous))
+            .shadow(color: .black.opacity(0.10), radius: 2, x: 1, y: 1)
+            .accessibilityHidden(true)
+    }
+}
+
+/// 书顶：两边是封皮，中间是一摞纸
+private struct SpineHead: View {
+    var body: some View {
+        HStack(spacing: 0) {
+            Rectangle().fill(Color.black.opacity(0.45)).frame(width: 1.2)
+            LinearGradient(colors: [Color(red: 0.96, green: 0.94, blue: 0.88), Color(red: 0.86, green: 0.83, blue: 0.76)],
+                           startPoint: .top, endPoint: .bottom)
+                .overlay {
+                    // 纸页的细纹
+                    VStack(spacing: 1.6) {
+                        ForEach(0..<4, id: \.self) { _ in
+                            Rectangle().fill(Color.black.opacity(0.06)).frame(height: 0.5)
+                        }
+                    }
+                }
+            Rectangle().fill(Color.black.opacity(0.45)).frame(width: 1.2)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 1.5, style: .continuous))
     }
 }
 

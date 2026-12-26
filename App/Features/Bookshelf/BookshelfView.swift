@@ -121,7 +121,7 @@ struct BookshelfView: View {
     @AppStorage("shelf.viewMode") private var viewModeRaw = ""
     /// 「…」卡片（v0.68.0 改成自己排版的卡片：视图切换 + 常用操作 + 排序二级页）
     @State private var showMoreCard = false
-    @State private var moreSortPage = false
+    @State private var morePage: ShelfMorePage = .main
     /// 书脊视图：点中的那本（下面弹出详情卡）
     @State private var spineFocus: UUID?
     /// 书脊视图可用的宽度（量出来的；还没量到时用屏幕宽）
@@ -709,7 +709,7 @@ struct BookshelfView: View {
 
     private func moreMenu(glass: Bool) -> some View {
         Button {
-            moreSortPage = false
+            morePage = .main
             showMoreCard = true
         } label: {
             HeaderCircleIcon(symbol: "ellipsis", glass: glass)
@@ -717,7 +717,7 @@ struct BookshelfView: View {
         .buttonStyle(.plain)
         .anchoredCard(isPresented: $showMoreCard) {
             ShelfMoreCard(viewMode: viewModeBinding,
-                          sortPage: $moreSortPage,
+                          page: $morePage,
                           sort: sort,
                           ascending: sortAscending,
                           privacyEnabled: privacy.enabled,
@@ -959,8 +959,7 @@ struct BookshelfView: View {
 
     private func spineView(_ entries: [ShelfEntry]) -> some View {
         let available = spineAreaWidth > 0 ? spineAreaWidth : UIScreen.main.bounds.width
-        let focus = selecting ? nil : spineFocus
-        let rows = ShelfSpineLayout.rows(entries, width: available - 32, focus: focus)
+        let rows = ShelfSpineLayout.rows(entries, width: available - 32)
         return LazyVStack(alignment: .leading, spacing: 26) {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 VStack(alignment: .leading, spacing: 0) {
@@ -968,6 +967,8 @@ struct BookshelfView: View {
                         ForEach(row) { entry in
                             shelfItem(entry) { spineCell(entry) }
                         }
+                        ShelfBookend()
+                            .padding(.leading, 2)
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, ShelfSpineLayout.inset)
