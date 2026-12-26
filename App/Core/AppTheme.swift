@@ -1068,8 +1068,8 @@ enum ThemeSurfaceRole {
 extension ThemeCustomization {
     /// 透明：0% 到 100%（v0.65.1 恢复 0%：页面卡片可以完全贴合主题背景图）
     static let transparentOpacityRange: ClosedRange<Double> = 0...1
-    /// 毛玻璃：染色最多 80%——再高就只是一块实色，看不出毛玻璃了
-    static let frostedOpacityRange: ClosedRange<Double> = 0...0.8
+    /// 毛玻璃：0% 纯磨砂，100% 主题卡片色完全盖住模糊（v0.65.4 起整条滑杆连续变化）
+    static let frostedOpacityRange: ClosedRange<Double> = 0...1
     /// 浮层的最低不透明度（透明 / 毛玻璃 / 卡片背景）
     static let overlayMinimumTransparent: Double = 0.88
     static let overlayMinimumFrosted: Double = 0.25
@@ -1106,6 +1106,8 @@ struct ThemedSurfaceModifier: ViewModifier {
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var scheme
     @Environment(\.themeInReader) private var inReader
+    /// 系统设置「降低透明度」：一律画实色底，优先于外观偏好
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
         let mode = ThemeSurfaceMode.resolve(theme: theme, inReader: inReader)
@@ -1116,7 +1118,8 @@ struct ThemedSurfaceModifier: ViewModifier {
         // 浮起的面板：弹出层，或者阅读页里压在正文上的面板
         let floating = role == .overlay || inReader
         return content.background {
-            ThemedSurfaceBackground(mode: mode, floating: floating,
+            ThemedSurfaceBackground(mode: mode, floating: floating, overText: inReader,
+                                    solid: reduceTransparency,
                                     themed: ThemeSurfaceMode.themed(theme: theme, inReader: inReader),
                                     shape: surfaceShape, palette: palette, custom: theme.customization, dark: scheme == .dark)
         }
@@ -1147,7 +1150,11 @@ enum ThemeSurfaceMode {
 struct ThemedSurfaceBackground: View {
     let mode: ThemeSurfaceMode
     let floating: Bool
-    /// 外观主题：玻璃染主题卡片色
+    /// 压在正文上（阅读页）：玻璃下面垫薄模糊，背后的字糊开
+    var overText = false
+    /// 降低透明度：实色底
+    var solid = false
+    /// 外观主题：玻璃染主题底色
     let themed: Bool
     let shape: AnyShape
     let palette: ResolvedAppPalette
@@ -1157,6 +1164,17 @@ struct ThemedSurfaceBackground: View {
 
     var body: some View {
         ZStack {
+            if solid {
+                shape.fill(themed ? palette.surface : Color(uiColor: .secondarySystemBackground))
+            } else {
+                surface
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    @ViewBuilder
+    private var surface: some View {
             switch mode {
             case .glass:
                 if appState.isBackground {
@@ -1164,9 +1182,9 @@ struct ThemedSurfaceBackground: View {
                     shape.fill(themed ? palette.background.opacity(0.75)
                                : (dark ? Color(white: 0.16).opacity(0.7) : Color.white.opacity(0.7)))
                 } else {
-                    if floating {
-                        // 浮起的面板压在封面、正文上：玻璃下面垫一层最薄的模糊，让背后的字糊开，
-                        // 但不铺任何实色（v0.65.2 铺了 62% 卡片色，卡片色是白色的主题就成了一块白板）
+                    if overText {
+                        // 阅读页的面板压在正文上：玻璃下面垫一层最薄的模糊，让背后的字糊开，不铺任何实色。
+                        // 书架等页面的弹出卡片就是纯玻璃，和系统菜单一样（v0.65.2 铺了 62% 卡片色，白色卡片色的主题成了白板）
                         BlurBackdrop(style: dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
                             .clipShape(shape)
                     }
@@ -1200,28 +1218,24 @@ struct ThemedSurfaceBackground: View {
                     shape.stroke(palette.border.opacity(custom.cardBorderOpacity), lineWidth: custom.cardBorderWidth)
                 }
             }
-        }
-        .allowsHitTesting(false)
     }
 
-    /// 毛玻璃：浓度 0…80% 映射成 0…1，雾面随浓度退掉，主题色随浓度加深
+    /// 毛玻璃：真模糊 + 雾面 + 主题卡片色。浓度 0% 纯磨砂（白雾），越高雾面退掉、卡片色盖上来，100% 是卡片色实底
     @ViewBuilder
     private var frosted: some View {
-        let range = ThemeCustomization.frostedOpacityRange
-        let raw = custom.effectiveFrostedOpacity
-        let level = range.upperBound > 0 ? min(max(raw / range.upperBound, 0), 1) : 0
-        let strength = floating ? max(level, 0.35) : level
+        let level = min(max(custom.effectiveFrostedOpacity, 0), 1)
+        let strength = floating ? max(level, ThemeCustomization.overlayMinimumFrosted) : level
         BlurBackdrop(style: floating
                      ? (dark ? .systemThickMaterialDark : .systemThickMaterialLight)
-                     : (dark ? .systemThinMaterialDark : .systemThinMaterialLight))
+                     : (dark ? .systemMaterialDark : .systemMaterialLight))
             .clipShape(shape)
         // 雾面：0% 时一层乳白（深色为乳黑），浓度越高越淡
-        shape.fill((dark ? Color.black : Color.white).opacity((dark ? 0.22 : 0.4) * (1 - strength)))
-        // 主题卡片色：0% → 不加，100% → 85%；再叠一点强调色，浅色主题上也看得出颜色在变
-        shape.fill(palette.surface.opacity(0.85 * strength))
-        shape.fill(palette.accent.opacity(0.1 * strength))
-        // 亮边
-        shape.stroke(LinearGradient(colors: [Color.white.opacity(dark ? 0.25 : 0.8), Color.white.opacity(dark ? 0.05 : 0.2)],
+        shape.fill((dark ? Color.black : Color.white).opacity((dark ? 0.2 : 0.35) * (1 - strength)))
+        // 主题卡片色：随浓度从 0 到 100%
+        shape.fill(palette.surface.opacity(strength))
+        // 亮边：雾面越重越明显，卡片色盖满时淡到几乎看不见
+        shape.stroke(LinearGradient(colors: [Color.white.opacity((dark ? 0.25 : 0.8) * (1 - strength * 0.7)),
+                                             Color.white.opacity((dark ? 0.05 : 0.2) * (1 - strength * 0.7))],
                                     startPoint: .top, endPoint: .bottom), lineWidth: 0.8)
     }
 }
