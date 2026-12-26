@@ -9,14 +9,9 @@ extension View {
                                        interactive: interactive, role: role))
     }
 
-    /// 弹出面板：iOS 26 使用系统液态玻璃面板，低版本用毛玻璃
-    @ViewBuilder
+    /// 弹出面板：「系统」效果用 iOS 自己的弹窗玻璃（低版本毛玻璃）；其余界面效果画同一种材质（ThemedSheetBackground）
     func glassSheetBackground() -> some View {
-        if #available(iOS 26.0, *) {
-            self
-        } else {
-            self.presentationBackground(.ultraThinMaterial)
-        }
+        modifier(ThemedSheetBackground())
     }
 
     @ViewBuilder

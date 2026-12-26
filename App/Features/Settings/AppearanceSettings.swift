@@ -1558,7 +1558,7 @@ struct AppearanceEffectPage: View {
                     get: { model.settings.effectiveTransparentOpacity },
                     set: { value in model.custom { $0.transparentOpacity = value } }
                 ), range: ThemeCustomization.transparentOpacityRange, step: 0.01, format: ValueSlider.percent, unit: "%",
-                note: "最低 10%，卡片边界和文字始终看得清；弹出菜单最低按 45% 绘制。", inputScale: 100, defaultValue: 0.3)
+                note: "0% 时卡片完全贴合背景图；弹出菜单和阅读页面板同样是纯色，只是至少 88% 不透明，压在正文上也看得清。", inputScale: 100, defaultValue: 0.3)
             }
         case .system:
             EmptyView()
@@ -1591,9 +1591,9 @@ struct AppearanceEffectPage: View {
         case .system:
             return "系统：iOS 26 的液态玻璃，清透、边缘有折射高光，按下不会变透明；弹出菜单和阅读页面板下面垫一层模糊，正文不会透上来（更早的系统是系统模糊材质）。"
         case .frosted:
-            return "毛玻璃：真正的背景模糊——背后的字和图糊成一片柔和的颜色，再叠一层主题卡片色（卡片色浓度）。背景图再花文字也清楚，配背景图时推荐。"
+            return "毛玻璃：真正的背景模糊 + 一层乳白雾面 + 亮边和柔和投影，背景图在后面是糊的。再叠一层主题卡片色（卡片色浓度）。弹出菜单和面板也是同样的磨砂。"
         case .transparent:
-            return "透明：页面卡片不模糊，只铺一层主题卡片色，背景图看得最清楚；弹出菜单和阅读页面板会垫一层薄模糊，保证看得清。"
+            return "透明：只铺一层主题卡片色，不模糊、没有玻璃，0% 时卡片完全贴合背景图。弹出菜单和面板同样是纯色，只是更不透明，保证看得清。"
         }
     }
 }

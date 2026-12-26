@@ -646,15 +646,14 @@ struct BookshelfView: View {
         #endif
     }
 
+    /// v0.65.0：「+」「…」改用 App 自己的弹出卡片（PopoverMenu），不用 SwiftUI Menu——
+    /// iOS 26 的 Menu 按下时会把按钮拎起来变成一块系统液态玻璃，不管界面效果选的是透明还是毛玻璃都一样，
+    /// 选透明时点「…」就冒出一块玻璃。弹出卡片的底跟随界面效果，三种模式各自一致
     private func addMenu(glass: Bool) -> some View {
-        Menu {
-            Button {
-                showAddBook = true
-            } label: { Label("从本地导入", systemImage: "folder") }
-            Button {
-                showWiFiTransfer = true
-            } label: { Label("电脑传书", systemImage: "desktopcomputer") }
-        } label: {
+        PopoverMenu(items: [
+            PopoverMenuItem(title: "从本地导入", icon: "folder", afterDismiss: true) { showAddBook = true },
+            PopoverMenuItem(title: "电脑传书", icon: "desktopcomputer", afterDismiss: true) { showWiFiTransfer = true }
+        ]) {
             HeaderCircleIcon(symbol: "plus", glass: glass)
         }
         .accessibilityLabel("添加书籍")
@@ -700,54 +699,44 @@ struct BookshelfView: View {
     }
 
     private func moreMenu(glass: Bool) -> some View {
-        Menu {
-            Button {
-                withAnimation { selecting = true }
-            } label: { Label("选择", systemImage: "checkmark.circle") }
-            Button { showGroups = true } label: { Label("管理分组", systemImage: "folder") }
-            Button { showTags = true } label: { Label("管理标签", systemImage: "tag") }
-            Button { showTrash = true } label: { Label("回收站", systemImage: "trash") }
-            Button { startRandomPick() } label: { Label("随便翻一本", systemImage: "dice") }
-            if privacy.enabled {
-                Button { togglePrivateShelf() } label: {
-                    if privacy.unlocked {
-                        Label("隐藏私密书", systemImage: "lock")
-                    } else {
-                        Label("私密书架", systemImage: "lock.open")
-                    }
-                }
-            }
-            Divider()
-            Picker("布局", selection: Binding(get: { gridMode }, set: { value in
-                withAnimation(.easeInOut(duration: 0.2)) { gridMode = value }
-            })) {
-                Label("列表", systemImage: "list.bullet").tag(false)
-                Label("网格", systemImage: "square.grid.2x2").tag(true)
-            }
-            .pickerStyle(.inline)
-            .labelsHidden()
-            Section("排序（再点一次切换方向）") {
-                ForEach(ShelfSort.allCases) { item in
-                    Button {
-                        if item == sort {
-                            sortReversed.toggle()
-                        } else {
-                            sortRaw = item.rawValue
-                            sortReversed = false
-                        }
-                    } label: {
-                        if item == sort {
-                            Label(item.name, systemImage: sortAscending ? "arrow.up" : "arrow.down")
-                        } else {
-                            Text(item.name)
-                        }
-                    }
-                }
-            }
-        } label: {
+        PopoverMenu(items: moreMenuItems) {
             HeaderCircleIcon(symbol: "ellipsis", glass: glass)
         }
         .accessibilityLabel("更多")
+    }
+
+    private var moreMenuItems: [PopoverMenuItem] {
+        var items: [PopoverMenuItem] = [
+            PopoverMenuItem(title: "选择", icon: "checkmark.circle") { withAnimation { selecting = true } },
+            PopoverMenuItem(title: "管理分组", icon: "folder", afterDismiss: true) { showGroups = true },
+            PopoverMenuItem(title: "管理标签", icon: "tag", afterDismiss: true) { showTags = true },
+            PopoverMenuItem(title: "回收站", icon: "trash", afterDismiss: true) { showTrash = true },
+            PopoverMenuItem(title: "随便翻一本", icon: "dice", afterDismiss: true) { startRandomPick() }
+        ]
+        if privacy.enabled {
+            items.append(PopoverMenuItem(title: privacy.unlocked ? "隐藏私密书" : "私密书架",
+                                         icon: privacy.unlocked ? "lock" : "lock.open", afterDismiss: true) {
+                togglePrivateShelf()
+            })
+        }
+        items.append(PopoverMenuItem(title: gridMode ? "改为列表" : "改为网格",
+                                     icon: gridMode ? "list.bullet" : "square.grid.2x2") {
+            withAnimation(.easeInOut(duration: 0.2)) { gridMode.toggle() }
+        })
+        for item in ShelfSort.allCases {
+            let current = item == sort
+            items.append(PopoverMenuItem(title: item.name, subtitle: current ? "排序 · 再点一次切换方向" : nil,
+                                         icon: current ? (sortAscending ? "arrow.up" : "arrow.down") : nil,
+                                         checked: current) {
+                if item == sort {
+                    sortReversed.toggle()
+                } else {
+                    sortRaw = item.rawValue
+                    sortReversed = false
+                }
+            })
+        }
+        return items
     }
 
     /// 书架主体：标题（导航栏）→ 搜索框 → 分类页签 → 书格（v0.63.0 去掉了继续阅读卡组，最近读的书就是「最近阅读」排序的第一本）
