@@ -70,6 +70,10 @@ final class AppearanceLiveModel: ObservableObject {
     func colorTheme(_ change: (inout ThemeCustomization) -> Void) {
         edit { theme in
             change(&theme.customization)
+            // 配色被重新写入时，取色前的记录就没用了（v0.66.1）
+            if ThemeColorPreset.find(theme.customization.colorThemeID, in: theme.customization) != nil {
+                theme.customization.paletteSnapshot = nil
+            }
             ThemeColorPreset.apply(theme.customization, to: &theme)
         }
     }
@@ -1485,18 +1489,30 @@ struct AppearanceBackgroundPage: View {
                         .font(.themed(.footnote)).foregroundStyle(.secondary).padding(.horizontal, 6)
                     if let imageID = model.settings.pageBackgroundImage(dark: scheme == .dark, scope: scope),
                        let image = ThemeAssetStore.shared.image(for: imageID) {
-                        Button { applyPalette(from: image) } label: {
+                        Button { applyPalette(from: image, imageID: imageID) } label: {
                             AppearanceRowLabel(title: "从背景图取色", icon: "eyedropper")
                         }
                         .buttonStyle(.plain)
                     }
                 }
+                if model.settings.paletteSnapshot != nil {
+                    Button {
+                        model.edit { _ = $0.restorePaletteBeforePicking() }
+                        model.message = "已恢复取色前的配色"
+                    } label: {
+                        AppearanceRowLabel(title: "恢复取色前的配色", icon: "arrow.uturn.backward")
+                    }
+                    .buttonStyle(.plain)
+                    Text("配色是从背景图取的。移除或换掉这张背景图时，会自动恢复取色前的配色。")
+                        .font(.themed(.footnote)).foregroundStyle(.secondary).padding(.horizontal, 6)
+                }
                 if scope != .global, !page.isEmpty {
                     Button {
-                        model.custom { custom in
-                            var pages = custom.pageBackgrounds ?? [:]
+                        model.edit { theme in
+                            var pages = theme.customization.pageBackgrounds ?? [:]
                             pages[scope.rawValue] = nil
-                            custom.pageBackgrounds = pages.isEmpty ? nil : pages
+                            theme.customization.pageBackgrounds = pages.isEmpty ? nil : pages
+                            if theme.paletteImageRemoved { _ = theme.restorePaletteBeforePicking() }
                         }
                     } label: {
                         AppearanceRowLabel(title: "恢复为全局默认", icon: "arrow.uturn.backward")
@@ -1541,12 +1557,13 @@ struct AppearanceBackgroundPage: View {
 
     /// 从背景图取色（v0.66.0）：平均色生成亮 / 深色底色，最鲜艳的颜色作强调色，并保证和底色的对比度；
     /// 文字颜色改回自动（按新底色自动选黑 / 白），卡片色不动
-    private func applyPalette(from image: UIImage) {
+    private func applyPalette(from image: UIImage, imageID: String) {
         guard let picked = AppThemeColor.extract(from: image) else {
             model.message = "这张图取不到颜色"
             return
         }
         model.edit { theme in
+            theme.rememberPaletteBeforePicking(imageID: imageID)
             let lightBackground = AppThemeColor.mix(picked.average, "FFFFFF", fraction: 0.72)
             let lightBackgroundEnd = AppThemeColor.mix(picked.average, "FFFFFF", fraction: 0.86)
             let darkBackground = AppThemeColor.mix(picked.average, "000000", fraction: 0.82)
@@ -1578,7 +1595,7 @@ struct AppearanceBackgroundPage: View {
             }
             theme.backgroundStyle = .gradient
         }
-        model.message = "已从背景图取色，不满意可以在外观主题首页「撤销上一步」"
+        model.message = "已从背景图取色。移除这张背景图会自动恢复原来的配色"
     }
 
     private func setImage(_ id: String?, dark: Bool) {
@@ -1587,6 +1604,12 @@ struct AppearanceBackgroundPage: View {
         } else {
             editPage { if dark { $0.darkImage = id } else { $0.lightImage = id } }
         }
+        // v0.66.1：取色用的背景图移除 / 换掉后，配色自动恢复（和上面的改动算同一步撤销）
+        var restored = false
+        model.edit { theme in
+            if theme.paletteImageRemoved { restored = theme.restorePaletteBeforePicking() }
+        }
+        if restored { model.message = "取色用的背景图已移除，配色恢复为取色前" }
     }
 
     private func editPage(_ change: @escaping (inout ThemePageBackground) -> Void) {

@@ -246,6 +246,79 @@ struct ThemeColorPreset: Codable, Equatable, Identifiable {
 
 // MARK: - 外观设置
 
+/// 「从背景图取色」之前的配色（v0.66.1）：取色只改底色、强调色和文字颜色，这里记下原来的值；
+/// 取色用的那张背景图被移除或换掉时自动恢复，也可以在页面背景里手动恢复
+struct ThemePaletteSnapshot: Codable, Equatable {
+    struct Colors: Codable, Equatable {
+        var background: String
+        var backgroundEnd: String
+        var accent: String
+        var primaryText: String?
+        var secondaryText: String?
+        var tertiaryText: String?
+
+        init(_ swatches: AppThemeSwatches) {
+            background = swatches.background
+            backgroundEnd = swatches.backgroundEnd
+            accent = swatches.accent
+            primaryText = swatches.primaryText
+            secondaryText = swatches.secondaryText
+            tertiaryText = swatches.tertiaryText
+        }
+
+        func restore(into swatches: inout AppThemeSwatches) {
+            swatches.background = background
+            swatches.backgroundEnd = backgroundEnd
+            swatches.accent = accent
+            swatches.primaryText = primaryText
+            swatches.secondaryText = secondaryText
+            swatches.tertiaryText = tertiaryText
+        }
+
+        var isValid: Bool {
+            [background, backgroundEnd, accent].allSatisfy(AppThemeColor.isValid)
+                && [primaryText, secondaryText, tertiaryText].compactMap { $0 }.allSatisfy(AppThemeColor.isValid)
+        }
+    }
+
+    /// 取色用的背景图
+    var imageID: String
+    var backgroundStyle: AppThemeBackgroundStyle
+    var light: Colors
+    var dark: Colors
+}
+
+extension AppTheme {
+    /// 「从背景图取色」前先记下原配色；已经记过（连续取色）就保留最早的那一份，只更新图片
+    mutating func rememberPaletteBeforePicking(imageID: String) {
+        if customization.paletteSnapshot == nil {
+            customization.paletteSnapshot = ThemePaletteSnapshot(imageID: imageID, backgroundStyle: backgroundStyle,
+                                                                 light: .init(light), dark: .init(dark))
+        } else {
+            customization.paletteSnapshot?.imageID = imageID
+        }
+    }
+
+    /// 恢复取色前的配色；没有记录时什么都不做，返回 false
+    @discardableResult
+    mutating func restorePaletteBeforePicking() -> Bool {
+        guard let snapshot = customization.paletteSnapshot else { return false }
+        backgroundStyle = snapshot.backgroundStyle
+        snapshot.light.restore(into: &light)
+        snapshot.dark.restore(into: &dark)
+        customization.paletteSnapshot = nil
+        return true
+    }
+
+    /// 取色用的背景图已经不在任何页面上用了
+    var paletteImageRemoved: Bool {
+        guard let id = customization.paletteSnapshot?.imageID else { return false }
+        let custom = customization
+        if custom.pageBackgroundImage == id || custom.darkPageBackgroundImage == id { return false }
+        return !(custom.pageBackgrounds ?? [:]).values.contains { $0.images.contains(id) }
+    }
+}
+
 enum ThemeInterfaceEffect: String, Codable {
     /// 系统：本 App 原来的液态玻璃 / 毛玻璃
     case system, transparent, frosted
@@ -447,6 +520,8 @@ struct ThemeCustomization: Codable, Equatable {
     var cardImage: String? = nil
     var darkCardImage: String? = nil
     var cardImageMode: ThemeCardImageMode = .fill
+    // 从背景图取色前的配色（v0.66.1）
+    var paletteSnapshot: ThemePaletteSnapshot? = nil
 
     static let shelfColumnsRange = 2...6
     static let backgroundDimRange: ClosedRange<Double> = 0...0.8
@@ -471,6 +546,7 @@ struct ThemeCustomization: Codable, Equatable {
         case pageBackgroundImage, darkPageBackgroundImage, backgroundImageOpacity, backgroundImageBlur, backgroundImageDim, pageBackgrounds
         case effect, transparentOpacity, frostedOpacity, glowIntensity, glowColor, readerPanelFollowsTheme, progressBarFollowsTheme
         case customCard, cardOpacity, cardBorderOpacity, cardBorderWidth, cardImage, darkCardImage, cardImageMode
+        case paletteSnapshot
     }
 
     /// 缺少的字段用默认值，取值超出范围时收回到范围内（导入别人的主题不会出错）
@@ -548,6 +624,8 @@ struct ThemeCustomization: Codable, Equatable {
         cardImage = o(.cardImage)
         darkCardImage = o(.darkCardImage)
         cardImageMode = v(.cardImageMode, .fill)
+        let snapshot: ThemePaletteSnapshot? = o(.paletteSnapshot)
+        paletteSnapshot = snapshot.flatMap { $0.light.isValid && $0.dark.isValid ? $0 : nil }
     }
 
     func pageBackground(_ scope: ThemePageScope) -> ThemePageBackground? {
