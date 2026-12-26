@@ -102,11 +102,8 @@ struct NotesView: View {
         NavigationStack { ThemePageContainer(scope: .notes) {
             Group {
                 if annotations.isEmpty {
-                    ContentUnavailableView {
-                        Label("还没有笔记", systemImage: "highlighter")
-                    } description: {
-                        Text("阅读时长按文字，选一支笔（荧光笔、直线、波浪线、删除线）和颜色就能划线，点「想法」写批注；下拉页面可以加书签。都会汇总在这里。")
-                    }
+                    // v0.68.0：空页面换成插画（三张笔记卡片），去掉大段说明文字
+                    NotesEmptyState()
                 } else {
                     list
                 }
@@ -532,4 +529,113 @@ struct NotesView: View {
 struct SharedNotesText: Identifiable {
     let id = UUID()
     let text: String
+}
+
+
+// MARK: - 空页面（v0.68.0）
+
+/// 还没有笔记时：三张错开的笔记卡片（划线 / 想法 / 书签）+ 一行标题，不放说明文字
+private struct NotesEmptyState: View {
+    @State private var appeared = false
+
+    var body: some View {
+        VStack(spacing: 26) {
+            ZStack {
+                // 背后一圈柔光
+                Circle()
+                    .fill(.tint)
+                    .opacity(0.10)
+                    .frame(width: 230, height: 230)
+                    .blur(radius: 30)
+                NotesEmptyCard(kind: .bookmark)
+                    .rotationEffect(.degrees(appeared ? 9 : 0))
+                    .offset(x: appeared ? 54 : 0, y: appeared ? -18 : 0)
+                NotesEmptyCard(kind: .thought)
+                    .rotationEffect(.degrees(appeared ? -10 : 0))
+                    .offset(x: appeared ? -54 : 0, y: appeared ? -6 : 0)
+                NotesEmptyCard(kind: .highlight)
+                    .offset(y: appeared ? 22 : 0)
+            }
+            .frame(height: 230)
+            Text("还没有笔记")
+                .font(.themed(.title3).weight(.semibold))
+                .foregroundStyle(.primary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.bottom, 60)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("还没有笔记")
+        .onAppear {
+            withAnimation(.spring(response: 0.6, dampingFraction: 0.72).delay(0.05)) { appeared = true }
+        }
+    }
+}
+
+private struct NotesEmptyCard: View {
+    enum Kind { case highlight, thought, bookmark }
+    let kind: Kind
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        VStack(alignment: .leading, spacing: 9) {
+            switch kind {
+            case .highlight:
+                line(0.9)
+                // 荧光笔划过的一行
+                Capsule().fill(.tint).opacity(0.38).frame(height: 9)
+                line(0.75)
+                line(0.55)
+            case .thought:
+                Image(systemName: "text.bubble.fill")
+                    .font(.system(size: 15))
+                    .foregroundStyle(.tint)
+                line(0.85)
+                // 波浪线
+                NotesEmptyWave().stroke(.tint, style: StrokeStyle(lineWidth: 2, lineCap: .round)).frame(height: 6)
+                line(0.6)
+            case .bookmark:
+                line(0.8)
+                line(0.95)
+                line(0.5)
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(16)
+        .frame(width: 128, height: 150, alignment: .topLeading)
+        .overlay(alignment: .topTrailing) {
+            if kind == .bookmark {
+                Image(systemName: "bookmark.fill")
+                    .font(.system(size: 22))
+                    .foregroundStyle(.tint)
+                    .offset(x: -14, y: -3)
+            }
+        }
+        .glassPanel(in: shape)
+        .shadow(color: .black.opacity(0.08), radius: 14, y: 6)
+    }
+
+    private func line(_ fraction: CGFloat) -> some View {
+        GeometryReader { proxy in
+            Capsule().fill(Color.primary.opacity(0.12)).frame(width: proxy.size.width * fraction, height: 6)
+        }
+        .frame(height: 6)
+    }
+}
+
+private struct NotesEmptyWave: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let step: CGFloat = 8
+        var x = rect.minX
+        path.move(to: CGPoint(x: x, y: rect.midY))
+        var up = true
+        while x < rect.maxX * 0.8 {
+            let next = min(x + step, rect.maxX)
+            path.addQuadCurve(to: CGPoint(x: next, y: rect.midY),
+                              control: CGPoint(x: (x + next) / 2, y: up ? rect.minY - 2 : rect.maxY + 2))
+            up.toggle()
+            x = next
+        }
+        return path
+    }
 }

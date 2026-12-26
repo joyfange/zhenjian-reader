@@ -117,6 +117,15 @@ struct BookshelfView: View {
     private var settings: ReaderSettings { .shared }
     @Query private var books: [Book]
     @AppStorage("shelf.gridMode") private var gridMode = false
+    /// 列表 / 网格 / 书脊（v0.68.0）。空：沿用旧的 gridMode（升级后保持原来的样子）
+    @AppStorage("shelf.viewMode") private var viewModeRaw = ""
+    /// 「…」卡片（v0.68.0 改成自己排版的卡片：视图切换 + 常用操作 + 排序二级页）
+    @State private var showMoreCard = false
+    @State private var moreSortPage = false
+    /// 书脊视图：点中的那本（下面弹出详情卡）
+    @State private var spineFocus: UUID?
+    /// 书脊视图可用的宽度（量出来的；还没量到时用屏幕宽）
+    @State private var spineAreaWidth: CGFloat = 0
     @AppStorage("shelf.filter") private var filterRaw = ShelfFilter.all.rawValue
     /// 筛选面板：分组（单选，空 = 全部分组）与标签（多选，逗号分隔的 id，同时满足）
     @AppStorage("shelf.filterGroup") private var groupRaw = ""
@@ -699,44 +708,67 @@ struct BookshelfView: View {
     }
 
     private func moreMenu(glass: Bool) -> some View {
-        PopoverMenu(items: moreMenuItems) {
+        Button {
+            moreSortPage = false
+            showMoreCard = true
+        } label: {
             HeaderCircleIcon(symbol: "ellipsis", glass: glass)
+        }
+        .buttonStyle(.plain)
+        .anchoredCard(isPresented: $showMoreCard) {
+            ShelfMoreCard(viewMode: viewModeBinding,
+                          sortPage: $moreSortPage,
+                          sort: sort,
+                          ascending: sortAscending,
+                          privacyEnabled: privacy.enabled,
+                          privacyUnlocked: privacy.unlocked,
+                          action: moreAction)
         }
         .accessibilityLabel("更多")
     }
 
-    private var moreMenuItems: [PopoverMenuItem] {
-        var items: [PopoverMenuItem] = [
-            PopoverMenuItem(title: "选择", icon: "checkmark.circle") { withAnimation { selecting = true } },
-            PopoverMenuItem(title: "管理分组", icon: "folder", afterDismiss: true) { showGroups = true },
-            PopoverMenuItem(title: "管理标签", icon: "tag", afterDismiss: true) { showTags = true },
-            PopoverMenuItem(title: "回收站", icon: "trash", afterDismiss: true) { showTrash = true },
-            PopoverMenuItem(title: "随便翻一本", icon: "dice", afterDismiss: true) { startRandomPick() }
-        ]
-        if privacy.enabled {
-            items.append(PopoverMenuItem(title: privacy.unlocked ? "隐藏私密书" : "私密书架",
-                                         icon: privacy.unlocked ? "lock" : "lock.open", afterDismiss: true) {
-                togglePrivateShelf()
-            })
-        }
-        items.append(PopoverMenuItem(title: gridMode ? "改为列表" : "改为网格",
-                                     icon: gridMode ? "list.bullet" : "square.grid.2x2") {
-            withAnimation(.easeInOut(duration: 0.2)) { gridMode.toggle() }
+    private var viewMode: ShelfViewMode {
+        ShelfViewMode(rawValue: viewModeRaw) ?? (gridMode ? .grid : .list)
+    }
+
+    private var viewModeBinding: Binding<ShelfViewMode> {
+        Binding(get: { viewMode }, set: { mode in
+            withAnimation(.easeInOut(duration: 0.22)) {
+                viewModeRaw = mode.rawValue
+                // 旧键一起写：降级回旧版本时网格 / 列表照旧
+                gridMode = mode == .grid
+            }
         })
-        for item in ShelfSort.allCases {
-            let current = item == sort
-            items.append(PopoverMenuItem(title: item.name, subtitle: current ? "排序 · 再点一次切换方向" : nil,
-                                         icon: current ? (sortAscending ? "arrow.up" : "arrow.down") : nil,
-                                         checked: current) {
-                if item == sort {
-                    sortReversed.toggle()
-                } else {
-                    sortRaw = item.rawValue
-                    sortReversed = false
-                }
-            })
+    }
+
+    /// 「…」卡片里的操作：会弹出新页面的，先收起卡片再弹（系统不让同时弹两个）
+    private func moreAction(_ action: ShelfMoreAction) {
+        let later: (@escaping () -> Void) -> Void = { work in
+            showMoreCard = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { work() }
         }
-        return items
+        switch action {
+        case .select:
+            showMoreCard = false
+            spineFocus = nil
+            withAnimation { selecting = true }
+        case .random:
+            later { startRandomPick() }
+        case .privateShelf:
+            later { togglePrivateShelf() }
+        case .trash:
+            later { showTrash = true }
+        case .groupsAndTags:
+            later { showFilterPanel = true }
+        case .sort(let item):
+            if item == sort {
+                sortReversed.toggle()
+            } else {
+                sortRaw = item.rawValue
+                sortReversed = false
+            }
+            showMoreCard = false
+        }
     }
 
     /// 书架主体：标题（导航栏）→ 搜索框 → 分类页签 → 书格（v0.63.0 去掉了继续阅读卡组，最近读的书就是「最近阅读」排序的第一本）
@@ -753,7 +785,9 @@ struct BookshelfView: View {
                 if entries.isEmpty {
                     // 提示在下面的 overlay 里居中显示
                     EmptyView()
-                } else if gridMode {
+                } else if viewMode == .spine {
+                    spineView(entries)
+                } else if viewMode == .grid {
                     gridView(entries)
                         .padding(.horizontal, 16)
                 } else {
@@ -921,6 +955,65 @@ struct BookshelfView: View {
         }
     }
 
+    // MARK: 书脊（v0.68.0）
+
+    private func spineView(_ entries: [ShelfEntry]) -> some View {
+        let available = spineAreaWidth > 0 ? spineAreaWidth : UIScreen.main.bounds.width
+        let rows = ShelfSpineLayout.rows(entries, width: available - 32)
+        return LazyVStack(alignment: .leading, spacing: 26) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .bottom, spacing: ShelfSpineLayout.gap) {
+                        ForEach(row) { entry in
+                            shelfItem(entry) { spineCell(entry) }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, ShelfSpineLayout.inset)
+                    .padding(.top, 16)
+                    ShelfPlank()
+                    if !selecting, let book = focusedBook(in: row) {
+                        ShelfSpineDetail(book: book, open: { open(book) }, close: {
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.85)) { spineFocus = nil }
+                        })
+                        .padding(.top, 12)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { spineAreaWidth = proxy.size.width }
+                    .onChange(of: proxy.size.width) { _, width in spineAreaWidth = width }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func spineCell(_ entry: ShelfEntry) -> some View {
+        Group {
+            switch entry {
+            case .book(let book): BookSpineView(book: book, lifted: spineFocus == book.id && !selecting)
+            case .series(let item): SeriesSpineView(item: item)
+            }
+        }
+        .overlay(alignment: .bottom) { selectionMark(entry).scaleEffect(0.8).padding(.bottom, 4) }
+        .overlay(alignment: .top) { pinMark(entry).scaleEffect(0.85).offset(y: -10) }
+    }
+
+    private func focusedBook(in row: [ShelfEntry]) -> Book? {
+        guard let focus = spineFocus else { return nil }
+        for entry in row {
+            if case .book(let book) = entry, book.id == focus { return book }
+        }
+        return nil
+    }
+
     // MARK: 轻点、长按
 
     /// 一格：轻点打开（批量管理时轻点选中）；长按在下方弹出菜单（不放大、不遮住封面）。
@@ -969,6 +1062,11 @@ struct BookshelfView: View {
         switch entry {
         case .book(let book):
             guard selecting else {
+                // 书脊视图：第一次点把书抽出来（下面弹出详情卡），再点一次才开书
+                if viewMode == .spine, spineFocus != book.id {
+                    withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) { spineFocus = book.id }
+                    return
+                }
                 open(book)
                 return
             }

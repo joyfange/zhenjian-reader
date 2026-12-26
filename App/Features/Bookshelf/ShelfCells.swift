@@ -62,7 +62,8 @@ struct BookGridCell: View {
     let book: Book
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        // v0.68.0：书名、作者、进度在封面下居中
+        VStack(alignment: .center, spacing: 2) {
             BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
                 .aspectRatio(0.72, contentMode: .fit)
                 .bookTransitionSource(book.id)
@@ -71,21 +72,22 @@ struct BookGridCell: View {
             Text(book.title)
                 .font(.themed(.subheadline))
                 .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
             Text(book.author.isEmpty ? BookFormatName.short(book.format) : book.author)
                 .font(.themed(.caption2))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .center)
             HStack(spacing: 4) {
                 Text(book.progressLabel)
                     .font(.themed(.caption2))
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
-                Spacer(minLength: 0)
                 StarRow(rating: book.stars, size: 7)
             }
+            .frame(maxWidth: .infinity, alignment: .center)
         }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .top)
     }
 }
 
@@ -94,7 +96,7 @@ struct SeriesGridCell: View {
     let item: ShelfSeriesItem
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .center, spacing: 2) {
             StackedCover(book: item.coverBook, count: item.volumes.count)
                 .aspectRatio(0.72, contentMode: .fit)
                 .frame(maxWidth: .infinity)
@@ -102,14 +104,15 @@ struct SeriesGridCell: View {
             Text(item.series.name)
                 .font(.themed(.subheadline))
                 .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
             Text("系列 · \(item.volumes.count) 本 · " + SeriesProgressLabel.text(item))
                 .font(.themed(.caption2))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
+                .frame(maxWidth: .infinity, alignment: .center)
         }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .top)
     }
 }
 
