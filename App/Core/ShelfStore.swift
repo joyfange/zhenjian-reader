@@ -1,5 +1,29 @@
 import Foundation
 
+/// 书脊视图里一本书的摆法（v0.68.5）
+enum SpinePose: String, CaseIterable, Identifiable {
+    case upright, leanLeft, leanRight, flat
+    var id: String { rawValue }
+
+    var name: String {
+        switch self {
+        case .upright: return "竖立"
+        case .leanLeft: return "向左斜靠"
+        case .leanRight: return "向右斜靠"
+        case .flat: return "平躺"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .upright: return "book.closed"
+        case .leanLeft: return "arrow.up.left"
+        case .leanRight: return "arrow.up.right"
+        case .flat: return "arrow.right"
+        }
+    }
+}
+
 /// 书架排序方式
 enum ShelfSort: String, CaseIterable, Identifiable {
     case recent, added, title, progress, wordCount, author, fileSize, rating, manual
@@ -93,12 +117,14 @@ final class ShelfStore: ObservableObject {
         var privateCheck: String? = nil
         /// 自定义排序（v0.68.4）：书和系列的 id，从前到后
         var manualOrder: [String] = []
+        /// 书脊视图里每本书的摆法（v0.68.5）：书 id → SpinePose 原始值；没写的是「跟随书架」
+        var poses: [String: String] = [:]
 
         init() {}
 
         private enum CodingKeys: String, CodingKey {
             case groups, membership, pinned, tags, tagMembership, series, seriesMembership, seriesOrder, privateIDs, privateCheck
-            case manualOrder
+            case manualOrder, poses
         }
 
         /// 每一项单独解码、坏一项不影响其他项（以前任何一项读不出来整个文件就读不出来）
@@ -115,6 +141,7 @@ final class ShelfStore: ObservableObject {
             privateIDs = (try? c.decodeIfPresent([String].self, forKey: .privateIDs)) ?? []
             privateCheck = (try? c.decodeIfPresent(String.self, forKey: .privateCheck)) ?? nil
             manualOrder = (try? c.decodeIfPresent([String].self, forKey: .manualOrder)) ?? []
+            poses = (try? c.decodeIfPresent([String: String].self, forKey: .poses)) ?? [:]
         }
 
         func encode(to encoder: Encoder) throws {
@@ -130,6 +157,7 @@ final class ShelfStore: ObservableObject {
             try c.encode(privateIDs, forKey: .privateIDs)
             try c.encodeIfPresent(privateCheck, forKey: .privateCheck)
             try c.encode(manualOrder, forKey: .manualOrder)
+            try c.encode(poses, forKey: .poses)
         }
     }
 
@@ -146,6 +174,8 @@ final class ShelfStore: ObservableObject {
     @Published private(set) var privateIDs: Set<UUID> = []
     /// 自定义排序（v0.68.4）：书和系列的 id，从前到后；不在里面的（新导入的）排在最前
     @Published private(set) var manualOrder: [UUID] = []
+    /// 书脊视图里单独设过摆法的书（v0.68.5）
+    @Published private(set) var poses: [UUID: SpinePose] = [:]
     /// 最近一次读 shelf.json 时私密名单的校验没通过（旧版本文件、别的设备的备份、被改过）。恢复备份后用来提示一句
     private(set) var privateCheckFailed = false
 
@@ -176,6 +206,7 @@ final class ShelfStore: ObservableObject {
         groups = snapshot.groups
         var seenOrder = Set<UUID>()
         manualOrder = snapshot.manualOrder.compactMap(UUID.init(uuidString:)).filter { seenOrder.insert($0).inserted }
+        poses = keyed(snapshot.poses).compactMapValues { SpinePose(rawValue: $0) }
         membership = keyed(snapshot.membership)
         pinned = Set(snapshot.pinned.compactMap(UUID.init(uuidString:)))
         // 标签重名的（手改文件、两份数据合并）合成一个
@@ -224,6 +255,7 @@ final class ShelfStore: ObservableObject {
         snapshot.seriesOrder = Dictionary(seriesOrder.map { ($0.key.uuidString, $0.value) }, uniquingKeysWith: { first, _ in first })
         snapshot.privateIDs = privateIDs.map(\.uuidString).sorted()
         snapshot.manualOrder = manualOrder.map(\.uuidString)
+        snapshot.poses = Dictionary(poses.map { ($0.key.uuidString, $0.value.rawValue) }, uniquingKeysWith: { first, _ in first })
         snapshot.privateCheck = PrivateListGuard.check(snapshot.privateIDs)
         PrivateListGuard.store(privateIDs)
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
@@ -241,6 +273,13 @@ final class ShelfStore: ObservableObject {
         let clean = ids.filter { seen.insert($0).inserted }
         guard clean != manualOrder else { return }
         manualOrder = clean
+        persist()
+    }
+
+    /// 设一本书的摆法；nil = 跟随书架（错落摆放开着时按书名自动摆，关着时竖立）
+    func setPose(_ pose: SpinePose?, for book: UUID) {
+        guard poses[book] != pose else { return }
+        poses[book] = pose
         persist()
     }
 

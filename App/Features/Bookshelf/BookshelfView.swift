@@ -132,6 +132,7 @@ struct BookshelfView: View {
     @State private var spineDragLocation: CGPoint?
     /// 每一格书脊在书架坐标里的位置（拖动时找落点）
     @State private var spineFrames: [UUID: CGRect] = [:]
+    @AppStorage(ShelfSpineLayout.scatterKey) private var spineScatter = false
     @AppStorage("shelf.filter") private var filterRaw = ShelfFilter.all.rawValue
     /// 筛选面板：分组（单选，空 = 全部分组）与标签（多选，逗号分隔的 id，同时满足）
     @AppStorage("shelf.filterGroup") private var groupRaw = ""
@@ -981,40 +982,34 @@ struct BookshelfView: View {
 
     private func spineView(_ entries: [ShelfEntry]) -> some View {
         let available = spineAreaWidth > 0 ? spineAreaWidth : UIScreen.main.bounds.width
-        let rows = ShelfSpineLayout.rows(entries, width: available - 32)
+        let scatter = spineScatter
+        let poses = shelfStore.poses
+        let rows = ShelfSpineLayout.rows(entries, width: available - 32) { entry in
+            guard case .book(let book) = entry else { return .upright }
+            return poses[book.id] ?? (scatter ? ShelfSpineLayout.autoPose(book) : .upright)
+        }
         let focus = selecting ? nil : spineFocus
-        let covered = ShelfSpineLayout.covered(rows: rows, focus: focus)
-        press.spineFocusBook = covered.book
-        press.spineCovered = covered.ids
         let visibleIDs = entries.map(\.id)
-        let slot = dropSlot
         return LazyVStack(alignment: .leading, spacing: 26) {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(alignment: .bottom, spacing: ShelfSpineLayout.gap) {
-                        ForEach(row) { entry in
+                        ForEach(row) { slot in
                             Group {
-                                if sort == .manual && !selecting {
-                                    spineDragItem(entry, visible: visibleIDs) { spineCell(entry) }
-                                } else {
-                                    shelfItem(entry) { spineCell(entry) }
+                                switch slot {
+                                case .single(let entry, let pose):
+                                    spineEntry(entry, pose: pose, visible: visibleIDs)
+                                case .pile(let books):
+                                    // 一摞平躺的书：第一本在最下面
+                                    VStack(alignment: .leading, spacing: ShelfSpineLayout.gap) {
+                                        ForEach(Array(books.reversed())) { book in
+                                            spineEntry(.book(book), pose: .flat, visible: visibleIDs)
+                                        }
+                                    }
                                 }
                             }
-                            .background {
-                                GeometryReader { proxy in
-                                    Color.clear.preference(key: SpineFramesKey.self,
-                                                           value: [entry.id: proxy.frame(in: .named(Self.spineSpace))])
-                                }
-                            }
-                            .overlay(alignment: slot?.id == entry.id && slot?.before == true ? .leading : .trailing) {
-                                if let slot, slot.id == entry.id {
-                                    Capsule().fill(Color.accentColor).frame(width: 3)
-                                        .padding(.vertical, 6)
-                                        .offset(x: slot.before ? -3 : 3)
-                                        .transition(.opacity)
-                                }
-                            }
-                            .zIndex(entry.id == spineDragID ? 2 : (entry.id == focus ? 1 : 0))
+                            .zIndex(slot.entries.contains { $0.id == spineDragID } ? 2
+                                    : (slot.entries.contains { $0.id == focus } ? 1 : 0))
                         }
                         Spacer(minLength: 0)
                     }
@@ -1056,11 +1051,29 @@ struct BookshelfView: View {
         }
     }
 
+    /// 书脊视图里的一本书 / 一个系列：轻点、长按（自定义排序下还能拖），并登记位置
     @ViewBuilder
-    private func spineCell(_ entry: ShelfEntry) -> some View {
+    private func spineEntry(_ entry: ShelfEntry, pose: SpinePose, visible: [UUID]) -> some View {
+        Group {
+            if sort == .manual && !selecting {
+                spineDragItem(entry, visible: visible) { spineCell(entry, pose: pose) }
+            } else {
+                shelfItem(entry) { spineCell(entry, pose: pose) }
+            }
+        }
+        .background {
+            GeometryReader { proxy in
+                Color.clear.preference(key: SpineFramesKey.self,
+                                       value: [entry.id: proxy.frame(in: .named(Self.spineSpace))])
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func spineCell(_ entry: ShelfEntry, pose: SpinePose) -> some View {
         Group {
             switch entry {
-            case .book(let book): SpineBookView(book: book, out: spineFocus == book.id && !selecting)
+            case .book(let book): SpineBookView(book: book, out: spineFocus == book.id && !selecting, pose: pose)
             case .series(let item): SeriesSpineView(item: item)
             }
         }
@@ -1077,7 +1090,12 @@ struct BookshelfView: View {
 
     /// 拖动时的落点：手指下（或离手指最近）的那一格，落在它左半边插到它前面，右半边插到它后面
     private var dropSlot: (id: UUID, before: Bool)? {
-        guard let dragging = spineDragID, let location = spineDragLocation else { return nil }
+        guard let location = spineDragLocation else { return nil }
+        return dropSlot(at: location)
+    }
+
+    private func dropSlot(at location: CGPoint) -> (id: UUID, before: Bool)? {
+        guard let dragging = spineDragID else { return nil }
         var best: (id: UUID, frame: CGRect, distance: CGFloat)?
         for (id, frame) in spineFrames where id != dragging {
             let band = frame.insetBy(dx: -ShelfSpineLayout.gap, dy: -24)
@@ -1114,10 +1132,17 @@ struct BookshelfView: View {
                             }
                             spineDragTranslation = .zero
                             spineDragLocation = nil
+                            press.lastDropKey = nil
                         }
                         if let drag {
                             spineDragTranslation = drag.translation
                             spineDragLocation = drag.location
+                            // 落点换了轻震一下（v0.68.5 去掉了拖动时的绿色竖线）
+                            let key = dropSlot(at: drag.location).map { $0.id.uuidString + ($0.before ? "<" : ">") }
+                            if key != press.lastDropKey {
+                                if key != nil { UISelectionFeedbackGenerator().selectionChanged() }
+                                press.lastDropKey = key
+                            }
                         }
                     }
                     .onEnded { value in
@@ -1178,9 +1203,9 @@ struct BookshelfView: View {
         UISelectionFeedbackGenerator().selectionChanged()
     }
 
-    private func focusedBook(in row: [ShelfEntry]) -> Book? {
+    private func focusedBook(in row: [ShelfSpineSlot]) -> Book? {
         guard let focus = spineFocus else { return nil }
-        for entry in row {
+        for entry in row.flatMap(\.entries) {
             if case .book(let book) = entry, book.id == focus { return book }
         }
         return nil
@@ -1231,12 +1256,6 @@ struct BookshelfView: View {
             let end = press.ended >= press.began ? press.ended : CACurrentMediaTime()
             if end - press.began > 0.35 { return }
         }
-        // 书脊视图：点在转出来的书露出的封面上（盖住了旁边几本书）= 开这本书
-        if viewMode == .spine, !selecting, let focused = press.spineFocusBook, focused.id == spineFocus,
-           press.spineCovered.contains(entry.id) {
-            open(focused)
-            return
-        }
         switch entry {
         case .book(let book):
             guard selecting else {
@@ -1274,6 +1293,8 @@ struct BookshelfView: View {
                 popoverSubpage("分组") { groupRows(book.id) }
             case .series?:
                 popoverSubpage(shelfStore.seriesID(of: book.id) == nil ? "加入系列" : "系列") { seriesRows(book) }
+            case .pose?:
+                popoverSubpage("摆放") { poseRows(book) }
             case nil:
                 bookPopoverMain(book)
             }
@@ -1300,6 +1321,11 @@ struct BookshelfView: View {
             Divider()
             popoverRow("标签", icon: "tag", subtitle: tagSummary(book.id)) { tagTargets = ShelfTagTargets(ids: [book.id]) }
             Divider()
+            if viewMode == .spine {
+                // 书脊视图里：竖立 / 斜靠 / 平躺（v0.68.5）
+                popoverPageRow("摆放", icon: "books.vertical", value: shelfStore.poses[book.id]?.name ?? "跟随书架", page: .pose)
+                Divider()
+            }
             if privacy.enabled {
                 let isPrivate = shelfStore.isPrivate(book.id)
                 popoverRow(isPrivate ? "取消私密" : "设为私密", icon: isPrivate ? "lock.open" : "lock") {
@@ -1345,6 +1371,24 @@ struct BookshelfView: View {
             .accessibilityLabel("返回，\(title)")
             Divider()
             rows()
+        }
+    }
+
+    /// 二级页「摆放」：跟随书架（错落摆放开着时自动摆）或指定一种
+    @ViewBuilder
+    private func poseRows(_ book: Book) -> some View {
+        let current = shelfStore.poses[book.id]
+        popoverRow(spineScatter ? "跟随书架（错落摆放）" : "跟随书架（竖立）", icon: current == nil ? "checkmark" : "books.vertical") {
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) { shelfStore.setPose(nil, for: book.id) }
+        }
+        ForEach(SpinePose.allCases) { pose in
+            Divider()
+            popoverRow(pose.name, icon: current == pose ? "checkmark" : pose.icon) {
+                withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
+                    spineFocus = nil
+                    shelfStore.setPose(pose, for: book.id)
+                }
+            }
         }
     }
 
@@ -1992,7 +2036,7 @@ private struct ShelfEmptyState: View {
 
 /// 长按菜单的二级页（v0.63.1）
 enum ShelfPopoverPage {
-    case status, group, series
+    case status, group, series, pose
 }
 
 /// 书架上一次按压的时间（轻点和长按区分用）
@@ -2000,9 +2044,8 @@ final class ShelfPressTracker {
     var began: CFTimeInterval = 0
     var ended: CFTimeInterval = 0
     var longPressFired: UUID?
-    /// 书脊视图：转出来的那本书，和被它露出的封面盖住的几本（点这几本等于点那本书的封面）
-    var spineFocusBook: Book?
-    var spineCovered: Set<UUID> = []
+    /// 书脊拖动时上一次的落点（落点变了轻震一下）
+    var lastDropKey: String?
 }
 
 
