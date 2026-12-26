@@ -1086,10 +1086,20 @@ extension ThemeCustomization {
     }
 }
 
-/// 所有玻璃卡片（glassPanel）的底：经典主题与「系统」效果是原来的液态玻璃；
-/// 毛玻璃 = 磨砂模糊材质 + 主题卡片色 + 颗粒与亮边（v0.64.3，不再叠液态玻璃）；透明 = 主题卡片色按不透明度；卡片背景 = 自定义颜色、边框、图片。
-/// v0.64.2：弹出菜单、长按卡片也走这里（role = .overlay），界面效果对卡片和浮层一起生效；
-/// 透明模式的光晕只画在卡片底的边缘，不再连卡片上的文字一起加光晕（原来 .shadow 加在整张卡片上，字会发虚）
+/// 所有玻璃卡片（glassPanel）的底（v0.65.0 重新设计）。
+///
+/// 参照系统控制中心、Apple 图书、微信读书的做法，按「卡片压在什么上面」分两类：
+/// · 页面卡片（role = .card，书架、设置、我的里的卡片）：背后只是主题底色 / 背景图，可以清透。
+/// · 浮起的面板（role = .overlay 弹出菜单、长按卡片；以及阅读页里的所有面板）：背后是正文、封面这种
+///   有字有图的内容，一律先垫一层真正的模糊，背后的字永远糊成一片，不会和面板上的字叠在一起。
+///
+/// 三种界面效果：
+/// · 系统：iOS 26 液态玻璃（不再用 .interactive()，按下时不会变透明）；浮起的面板在玻璃下面垫系统模糊材质。
+///   更早的系统用系统模糊材质。
+/// · 毛玻璃：UIKit 的 UIVisualEffectView 真模糊（任何宿主里都能正确取到背后的画面）+ 主题卡片色（卡片色浓度）
+///   + 一圈细边。去掉了 v0.64.3 的颗粒和顶部渐变（列表里一行行叠出条纹）。
+/// · 透明：不模糊，只铺主题卡片色；浮起的面板垫一层薄模糊并保证最低不透明度，正文不会透上来。
+/// · 卡片背景：自定义颜色、边框、图片；浮起的面板同样垫模糊。
 struct ThemedSurfaceModifier: ViewModifier {
     let shape: AnyShape
     let isRoundedRect: Bool
@@ -1120,100 +1130,110 @@ struct ThemedSurfaceModifier: ViewModifier {
         let surfaceShape: AnyShape = (mode == .card && isRoundedRect && palette.cardRadius != nil)
             ? AnyShape(RoundedRectangle(cornerRadius: palette.cardRadius ?? 14, style: .continuous))
             : shape
-        let overlay = role == .overlay
-        // 毛玻璃不再叠液态玻璃（v0.64.3）：它自己画磨砂材质，和「系统」的液态玻璃一眼能分开
-        let useGlass = mode == .glass || (overlay && (mode == .transparent || mode == .card))
-        return content
-            .background {
-                fill(mode: mode, palette: palette, custom: custom, shape: surfaceShape)
-            }
-            .modifier(GlassLayer(enabled: useGlass, interactive: interactive, shape: surfaceShape, thick: overlay))
-    }
-
-    @ViewBuilder
-    private func fill(mode: Mode, palette: ResolvedAppPalette, custom: ThemeCustomization, shape: AnyShape) -> some View {
-        let overlay = role == .overlay
-        switch mode {
-        case .glass:
-            Color.clear
-        case .frosted:
-            let opacity = custom.effectiveFrostedOpacity
-            FrostedFill(shape: shape, tint: palette.surface,
-                        tintOpacity: overlay ? max(opacity, Self.minimum(.frosted)) : opacity, thick: overlay)
-        case .transparent:
-            let opacity = custom.effectiveTransparentOpacity
-            ZStack {
-                if !overlay, custom.glowIntensity > 0 {
-                    // 光晕：只在卡片底的边缘晕开一圈，不影响卡片上的文字和图标
-                    shape.stroke(palette.accent.opacity(0.22 * custom.glowIntensity), lineWidth: 6)
-                        .blur(radius: 7)
-                }
-                shape.fill(palette.surface.opacity(overlay ? max(opacity, Self.minimum(.transparent)) : opacity))
-                // 细边：不透明度很低时也看得出卡片的边界
-                shape.stroke(Color.primary.opacity(scheme == .dark ? 0.16 : 0.1), lineWidth: 0.5)
-            }
-            .allowsHitTesting(false)
-        case .card:
-            let opacity = overlay ? max(custom.cardOpacity, Self.minimum(.card)) : custom.cardOpacity
-            ZStack {
-                shape.fill(palette.surface.opacity(opacity))
-                if let image = ThemeAssetStore.shared.image(for: custom.cardImage(dark: scheme == .dark)) {
-                    ThemeCardImageFill(image: image, mode: custom.cardImageMode)
-                        .opacity(max(custom.cardOpacity, 0.15))
-                        .clipShape(shape)
-                }
-                if custom.cardBorderWidth > 0, custom.cardBorderOpacity > 0 {
-                    shape.stroke(palette.border.opacity(custom.cardBorderOpacity), lineWidth: custom.cardBorderWidth)
-                }
-            }
+        // 浮起的面板：弹出层，或者阅读页里压在正文上的面板
+        let floating = role == .overlay || inReader
+        return content.background {
+            SurfaceBackground(mode: mode, floating: floating, shape: surfaceShape,
+                              palette: palette, custom: custom, dark: scheme == .dark)
         }
     }
 
-    private static func minimum(_ mode: Mode) -> Double {
-        switch mode {
-        case .frosted: return ThemeCustomization.overlayMinimumFrosted
-        case .transparent: return ThemeCustomization.overlayMinimumTransparent
-        case .card: return ThemeCustomization.overlayMinimumCard
-        case .glass: return 0
+    private struct SurfaceBackground: View {
+        let mode: Mode
+        let floating: Bool
+        let shape: AnyShape
+        let palette: ResolvedAppPalette
+        let custom: ThemeCustomization
+        let dark: Bool
+        @ObservedObject private var appState = AppBackgroundState.shared
+
+        var body: some View {
+            ZStack {
+                switch mode {
+                case .glass:
+                    if appState.isBackground {
+                        // 多任务截图截不到实时玻璃：后台时画接近玻璃观感的半透明底
+                        shape.fill(dark ? Color(white: 0.16).opacity(0.7) : Color.white.opacity(0.7))
+                    } else {
+                        if floating {
+                            BlurBackdrop(style: dark ? .systemMaterialDark : .systemMaterialLight)
+                                .clipShape(shape)
+                        }
+                        LiquidGlass(shape: shape, floating: floating)
+                    }
+                case .frosted:
+                    let base = custom.effectiveFrostedOpacity
+                    let tint = floating ? max(base, ThemeCustomization.overlayMinimumFrosted) : base
+                    BlurBackdrop(style: floating
+                                 ? (dark ? .systemThickMaterialDark : .systemThickMaterialLight)
+                                 : (dark ? .systemMaterialDark : .systemMaterialLight))
+                        .clipShape(shape)
+                    shape.fill(palette.surface.opacity(tint))
+                    hairline
+                case .transparent:
+                    let base = custom.effectiveTransparentOpacity
+                    if floating {
+                        BlurBackdrop(style: dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
+                            .clipShape(shape)
+                    } else if custom.glowIntensity > 0 {
+                        // 光晕：只在卡片底的边缘晕开一圈，不影响卡片上的文字和图标
+                        shape.stroke(palette.accent.opacity(0.22 * custom.glowIntensity), lineWidth: 6)
+                            .blur(radius: 7)
+                    }
+                    shape.fill(palette.surface.opacity(floating ? max(base, ThemeCustomization.overlayMinimumTransparent) : base))
+                    hairline
+                case .card:
+                    let opacity = floating ? max(custom.cardOpacity, ThemeCustomization.overlayMinimumCard) : custom.cardOpacity
+                    if floating {
+                        BlurBackdrop(style: dark ? .systemMaterialDark : .systemMaterialLight)
+                            .clipShape(shape)
+                    }
+                    shape.fill(palette.surface.opacity(opacity))
+                    if let image = ThemeAssetStore.shared.image(for: custom.cardImage(dark: dark)) {
+                        ThemeCardImageFill(image: image, mode: custom.cardImageMode)
+                            .opacity(max(custom.cardOpacity, 0.15))
+                            .clipShape(shape)
+                    }
+                    if custom.cardBorderWidth > 0, custom.cardBorderOpacity > 0 {
+                        shape.stroke(palette.border.opacity(custom.cardBorderOpacity), lineWidth: custom.cardBorderWidth)
+                    }
+                }
+            }
+            .allowsHitTesting(false)
+        }
+
+        /// 细边：不透明度很低时也看得出卡片的边界
+        private var hairline: some View {
+            shape.stroke(Color.primary.opacity(dark ? 0.16 : 0.1), lineWidth: 0.5)
         }
     }
 }
 
-/// 液态玻璃层（iOS 26）或毛玻璃（更早系统）；关闭时不画。
-/// 卡片（非交互）的玻璃画在内容后面的独立图层里，并按形状裁掉外圈阴影：内容不进玻璃层，
-/// 滚动和弹出菜单时不会出现文字、按钮错位跳动或叠在别的卡片上（参照 主流阅读软件 的 ThemeSystemGlassFill）。
-/// 只有可点的圆形 / 胶囊按钮（interactive）才把玻璃直接加在内容上，保留按下时的玻璃反馈。
-private struct GlassLayer: ViewModifier {
-    let enabled: Bool
-    let interactive: Bool
+/// 液态玻璃（iOS 26）；更早的系统用系统模糊材质。
+/// 不加 .interactive()：交互玻璃按下时会变得更清透、背后的字整片透上来（用户反馈「点击还会出现透明效果」）。
+/// 玻璃只画在内容后面的独立图层里，并按形状裁掉，内容不进玻璃层，滚动、弹出时不会错位。
+private struct LiquidGlass: View {
     let shape: AnyShape
-    /// 浮层：iOS 26 以前用厚一点的毛玻璃（和原来的弹出菜单一样），压在封面上也看得清
-    var thick = false
+    let floating: Bool
 
-    func body(content: Content) -> some View {
-        if interactive {
-            #if compiler(>=6.2)
-            if #available(iOS 26.0, *) {
-                content.glassEffect(enabled ? Glass.regular.interactive() : Glass.identity, in: shape)
-            } else {
-                content.background(enabled ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color.clear), in: shape)
-            }
-            #else
-            content.background(enabled ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color.clear), in: shape)
-            #endif
+    var body: some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            Color.clear
+                .glassEffect(.regular, in: shape)
+                .clipShape(shape)
         } else {
-            content.background {
-                if enabled { GlassBackdrop(shape: shape, thick: thick) }
-            }
+            shape.fill(floating ? Material.regularMaterial : Material.thinMaterial)
         }
+        #else
+        shape.fill(floating ? Material.regularMaterial : Material.thinMaterial)
+        #endif
     }
 }
 
 /// App 是否在后台（v0.64.3）：玻璃底在后台时换成半透明底用。
-/// 以前读 @Environment(\.scenePhase)：弹出菜单、长按卡片放在自己建的 UIHostingController 里（全屏透明层），
-/// 那里没有 SwiftUI 场景，scenePhase 一直是默认值 .background——v0.64.2 把弹出卡片改走 glassPanel 以后，
-/// 所有弹出卡片（繁简转换、字体、语音、书架「…」、长按卡片等）在「系统」效果下都画成了一块白色半透明底，不是玻璃。
-/// 现在按 UIKit 的前后台通知判断，任何宿主里都对
+/// 弹出菜单、长按卡片放在自己建的 UIHostingController 里，那里没有 SwiftUI 场景，scenePhase 不可靠，
+/// 所以按 UIKit 的前后台通知判断，任何宿主里都对
 @MainActor
 final class AppBackgroundState: ObservableObject {
     static let shared = AppBackgroundState()
@@ -1232,93 +1252,20 @@ final class AppBackgroundState: ObservableObject {
     }
 }
 
-/// 卡片后面的一层玻璃
-private struct GlassBackdrop: View {
-    let shape: AnyShape
-    var thick = false
-    @ObservedObject private var appState = AppBackgroundState.shared
-    @Environment(\.colorScheme) private var scheme
+/// 真正的背景模糊：UIVisualEffectView。SwiftUI 的 Material 放在自建的全屏透明 UIHostingController
+/// （弹出菜单、长按卡片）里有时取不到背后的画面，只剩一块灰；UIKit 的模糊在任何宿主里都可靠。
+struct BlurBackdrop: UIViewRepresentable {
+    let style: UIBlurEffect.Style
 
-    var body: some View {
-        // 切到后台时系统拍多任务截图，截不到实时玻璃（会变成一块实色）。
-        // 后台时改画接近玻璃观感的半透明底（参照 主流阅读软件），截图里也能透出页面背景。
-        if appState.isBackground {
-            shape.fill(scheme == .dark ? Color(white: 0.16).opacity(0.55) : Color.white.opacity(0.55))
-                .allowsHitTesting(false)
-        } else {
-            liveGlass
-        }
+    func makeUIView(context: Context) -> UIVisualEffectView {
+        let view = UIVisualEffectView(effect: UIBlurEffect(style: style))
+        view.isUserInteractionEnabled = false
+        return view
     }
 
-    @ViewBuilder
-    private var liveGlass: some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            Color.clear
-                .glassEffect(.regular, in: shape)
-                .clipShape(shape)
-                .allowsHitTesting(false)
-        } else {
-            shape.fill(thick ? Material.regularMaterial : Material.ultraThinMaterial).allowsHitTesting(false)
-        }
-        #else
-        shape.fill(thick ? Material.regularMaterial : Material.ultraThinMaterial).allowsHitTesting(false)
-        #endif
+    func updateUIView(_ uiView: UIVisualEffectView, context: Context) {
+        uiView.effect = UIBlurEffect(style: style)
     }
-}
-
-/// 毛玻璃（v0.64.3 重画）。以前 = 液态玻璃 + 一层 10% 的主题卡片色，和「系统」几乎一模一样（用户：毛玻璃和系统的玻璃一样）。
-/// 现在是真正的磨砂：系统模糊材质（背景糊成一片柔和的颜色，看不清背后的字和图）+ 主题卡片色（卡片色浓度）
-/// + 细微的磨砂颗粒 + 顶部柔光 + 一圈亮细边。「系统」仍是 iOS 26 的液态玻璃：清透、边缘折射，背后的内容看得清。
-/// 浮层（thick）用更厚的材质
-private struct FrostedFill: View {
-    let shape: AnyShape
-    let tint: Color
-    let tintOpacity: Double
-    var thick = false
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        let dark = scheme == .dark
-        ZStack {
-            shape.fill(thick ? Material.regularMaterial : Material.thinMaterial)
-            shape.fill(tint.opacity(tintOpacity))
-            if let grain = FrostGrain.image {
-                Image(uiImage: grain)
-                    .resizable(resizingMode: .tile)
-                    .opacity(dark ? 0.05 : 0.06)
-                    .clipShape(shape)
-            }
-            shape.fill(LinearGradient(colors: [Color.white.opacity(dark ? 0.07 : 0.2), Color.white.opacity(0)],
-                                      startPoint: .top, endPoint: .center))
-            shape.stroke(LinearGradient(colors: [Color.white.opacity(dark ? 0.2 : 0.55), Color.white.opacity(dark ? 0.05 : 0.12)],
-                                        startPoint: .top, endPoint: .bottom), lineWidth: 0.75)
-        }
-        .allowsHitTesting(false)
-    }
-}
-
-/// 毛玻璃的磨砂颗粒：一小块随机灰度噪点，平铺、很淡（固定种子，每次启动一样；只生成一次）
-private enum FrostGrain {
-    static let image: UIImage? = {
-        let side = 96
-        var bytes = [UInt8](repeating: 255, count: side * side * 4)
-        var seed: UInt32 = 0x9E37_79B9
-        for index in 0..<(side * side) {
-            seed = seed &* 1_664_525 &+ 1_013_904_223
-            let value = UInt8(truncatingIfNeeded: seed >> 24)
-            bytes[index * 4] = value
-            bytes[index * 4 + 1] = value
-            bytes[index * 4 + 2] = value
-        }
-        guard let provider = CGDataProvider(data: Data(bytes) as CFData),
-              let cgImage = CGImage(width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4,
-                                    space: CGColorSpaceCreateDeviceRGB(),
-                                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
-                                    provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
-        else { return nil }
-        return UIImage(cgImage: cgImage, scale: 3, orientation: .up)
-    }()
 }
 
 /// 卡片背景图：填充 / 适应 / 拉伸 / 平铺

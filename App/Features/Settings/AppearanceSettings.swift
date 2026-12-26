@@ -1589,11 +1589,11 @@ struct AppearanceEffectPage: View {
     private static func description(_ effect: ThemeInterfaceEffect) -> String {
         switch effect {
         case .system:
-            return "系统：iOS 26 的液态玻璃，清透、边缘有折射高光，背后的字和图基本看得清，不染色（更早的系统是轻薄的模糊）。"
+            return "系统：iOS 26 的液态玻璃，清透、边缘有折射高光，按下不会变透明；弹出菜单和阅读页面板下面垫一层模糊，正文不会透上来（更早的系统是系统模糊材质）。"
         case .frosted:
-            return "毛玻璃：磨砂玻璃的质感——背景糊成一片柔和的颜色，叠一层主题卡片色，带细微颗粒和亮边。背景图再花文字也清楚，配背景图时推荐。"
+            return "毛玻璃：真正的背景模糊——背后的字和图糊成一片柔和的颜色，再叠一层主题卡片色（卡片色浓度）。背景图再花文字也清楚，配背景图时推荐。"
         case .transparent:
-            return "透明：不模糊背景，只铺一层主题卡片色，背景图看得最清楚。文字压在图上看不清时调高不透明度。"
+            return "透明：页面卡片不模糊，只铺一层主题卡片色，背景图看得最清楚；弹出菜单和阅读页面板会垫一层薄模糊，保证看得清。"
         }
     }
 }
