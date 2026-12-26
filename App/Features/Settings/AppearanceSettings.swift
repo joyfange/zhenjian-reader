@@ -24,10 +24,29 @@ final class AppearanceLiveModel: ObservableObject {
         draft = AppThemeStore.shared.theme
     }
 
+    /// 撤销（v0.66.0）：每一段连续修改（停手 0.3 秒内算同一段，拖滑杆算一步）记一个旧版本，最多 30 步
+    @Published private(set) var undoStack: [AppTheme] = []
+    private static let undoLimit = 30
+
+    private func rememberForUndo() {
+        undoStack.append(draft)
+        if undoStack.count > Self.undoLimit { undoStack.removeFirst(undoStack.count - Self.undoLimit) }
+    }
+
+    func undo() {
+        guard let previous = undoStack.popLast() else { return }
+        pendingCommit?.cancel()
+        pendingCommit = nil
+        draft = previous
+        commit()
+        message = "已撤销上一步"
+    }
+
     func edit(_ change: (inout AppTheme) -> Void) {
         var value = draft
         change(&value)
         guard value != draft else { return }
+        if pendingCommit == nil { rememberForUndo() }
         draft = value
         scheduleCommit()
     }
@@ -63,6 +82,7 @@ final class AppearanceLiveModel: ObservableObject {
     }
 
     func resetToDefault() {
+        if draft != .standard { rememberForUndo() }
         draft = .standard
         commit()
         UserDefaults.standard.set(0, forKey: AppAppearance.key)
@@ -114,6 +134,7 @@ final class AppearanceLiveModel: ObservableObject {
     func confirmImport() {
         guard let theme = pendingImport else { return }
         pendingImport = nil
+        rememberForUndo()
         draft = theme
         commit()
         message = "已导入并使用「\(theme.displayName)」"
@@ -172,6 +193,10 @@ struct AppearanceSettingsView: View {
                         model.importShareCode(UIPasteboard.general.string)
                     }
                 ]) { AppearanceRowLabel(title: "导入主题", icon: "square.and.arrow.down") }
+                Button { model.undo() } label: { AppearanceRowLabel(title: "撤销上一步", icon: "arrow.uturn.backward") }
+                    .buttonStyle(.plain)
+                    .disabled(model.undoStack.isEmpty)
+                    .opacity(model.undoStack.isEmpty ? 0.4 : 1)
                 Button { confirmReset = true } label: { AppearanceRowLabel(title: "重置为默认", icon: "arrow.counterclockwise") }
                     .buttonStyle(.plain)
             }
@@ -1359,6 +1384,8 @@ struct AppearanceColorsPage: View {
                 AppearanceColorRow(title: "深色弱文字", hex: theme.dark.resolvedTertiary(style: theme.backgroundStyle)) { hex in
                     model.edit { $0.dark.tertiaryText = hex }
                 }
+                contrastWarning(dark: false)
+                contrastWarning(dark: true)
             }
             AppearanceGroup {
                 AppearancePickerRow(title: "字体",
@@ -1372,6 +1399,35 @@ struct AppearanceColorsPage: View {
             }
         }
         .onAppear { fonts = FontStore.list() }
+    }
+
+    /// 对比度提醒（v0.66.0）：主文字和底色 / 卡片色太接近（对比度低于 3:1）时提示，一键改回自动文字颜色
+    @ViewBuilder
+    private func contrastWarning(dark: Bool) -> some View {
+        let swatch = theme.swatches(dark: dark)
+        let primary = swatch.resolvedPrimary(style: theme.backgroundStyle)
+        let lowest = swatch.readableBackgrounds(style: theme.backgroundStyle).map { AppThemeColor.contrast(primary, $0) }.min() ?? 21
+        if lowest < 3 {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("\(dark ? "深色" : "亮色")模式的主文字和底色太接近（对比度 \(String(format: "%.1f", lowest)):1），可能看不清",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.themed(.footnote))
+                    .foregroundStyle(.orange)
+                Button {
+                    model.edit { theme in
+                        if dark {
+                            theme.dark.primaryText = nil; theme.dark.secondaryText = nil; theme.dark.tertiaryText = nil
+                        } else {
+                            theme.light.primaryText = nil; theme.light.secondaryText = nil; theme.light.tertiaryText = nil
+                        }
+                    }
+                } label: {
+                    AppearanceRowLabel(title: "文字颜色改回自动", icon: "wand.and.stars")
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 6)
+        }
     }
 }
 
@@ -1416,6 +1472,24 @@ struct AppearanceBackgroundPage: View {
                         get: { model.settings.backgroundImageOpacity },
                         set: { value in model.custom { $0.backgroundImageOpacity = value } }
                     ), range: 0...1, format: AppearanceSliderRow.percent)
+                    // v0.66.0：背景图太花时，模糊或淡化比调高卡片不透明度更有效，透明 0% 也看得清
+                    AppearanceSliderRow(title: "模糊", value: Binding(
+                        get: { model.settings.backgroundImageBlur },
+                        set: { value in model.custom { $0.backgroundImageBlur = value } }
+                    ), range: 0...1, format: AppearanceSliderRow.percent)
+                    AppearanceSliderRow(title: "淡化", value: Binding(
+                        get: { model.settings.backgroundImageDim },
+                        set: { value in model.custom { $0.backgroundImageDim = value } }
+                    ), range: ThemeCustomization.backgroundDimRange, format: AppearanceSliderRow.percent)
+                    Text("背景图太花、文字看不清时，调高模糊或淡化（淡化是在图上盖一层主题底色）。所有页面共用这三项。")
+                        .font(.themed(.footnote)).foregroundStyle(.secondary).padding(.horizontal, 6)
+                    if let imageID = model.settings.pageBackgroundImage(dark: scheme == .dark, scope: scope),
+                       let image = ThemeAssetStore.shared.image(for: imageID) {
+                        Button { applyPalette(from: image) } label: {
+                            AppearanceRowLabel(title: "从背景图取色", icon: "eyedropper")
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
                 if scope != .global, !page.isEmpty {
                     Button {
@@ -1463,6 +1537,48 @@ struct AppearanceBackgroundPage: View {
         } else {
             editPage(change)
         }
+    }
+
+    /// 从背景图取色（v0.66.0）：平均色生成亮 / 深色底色，最鲜艳的颜色作强调色，并保证和底色的对比度；
+    /// 文字颜色改回自动（按新底色自动选黑 / 白），卡片色不动
+    private func applyPalette(from image: UIImage) {
+        guard let picked = AppThemeColor.extract(from: image) else {
+            model.message = "这张图取不到颜色"
+            return
+        }
+        model.edit { theme in
+            let lightBackground = AppThemeColor.mix(picked.average, "FFFFFF", fraction: 0.72)
+            let lightBackgroundEnd = AppThemeColor.mix(picked.average, "FFFFFF", fraction: 0.86)
+            let darkBackground = AppThemeColor.mix(picked.average, "000000", fraction: 0.82)
+            let darkBackgroundEnd = AppThemeColor.mix(picked.average, "000000", fraction: 0.9)
+            var lightAccent = picked.accent
+            var steps = 0
+            while AppThemeColor.contrast(lightAccent, lightBackground) < 3, steps < 8 {
+                lightAccent = AppThemeColor.mix(lightAccent, "000000", fraction: 0.15)
+                steps += 1
+            }
+            var darkAccent = picked.accent
+            steps = 0
+            while AppThemeColor.contrast(darkAccent, darkBackground) < 3, steps < 8 {
+                darkAccent = AppThemeColor.mix(darkAccent, "FFFFFF", fraction: 0.15)
+                steps += 1
+            }
+            theme.light.background = lightBackground
+            theme.light.backgroundEnd = lightBackgroundEnd
+            theme.light.accent = lightAccent
+            theme.dark.background = darkBackground
+            theme.dark.backgroundEnd = darkBackgroundEnd
+            theme.dark.accent = darkAccent
+            for dark in [false, true] {
+                if dark {
+                    theme.dark.primaryText = nil; theme.dark.secondaryText = nil; theme.dark.tertiaryText = nil
+                } else {
+                    theme.light.primaryText = nil; theme.light.secondaryText = nil; theme.light.tertiaryText = nil
+                }
+            }
+            theme.backgroundStyle = .gradient
+        }
+        model.message = "已从背景图取色，不满意可以在外观主题首页「撤销上一步」"
     }
 
     private func setImage(_ id: String?, dark: Bool) {
@@ -1571,6 +1687,16 @@ struct AppearanceEffectPage: View {
                 get: { model.settings.glowIntensity },
                 set: { value in model.custom { $0.glowIntensity = value } }
             ), range: 0...1, format: AppearanceSliderRow.percent)
+            // v0.66.0：光晕颜色可选，默认跟随强调色
+            AppearanceColorRow(title: "光晕颜色", hex: model.settings.glowColor ?? model.draft.light.accent) { hex in
+                model.custom { $0.glowColor = hex }
+            }
+            if model.settings.glowColor != nil {
+                Button { model.custom { $0.glowColor = nil } } label: {
+                    AppearanceRowLabel(title: "光晕跟随强调色", icon: "arrow.uturn.backward")
+                }
+                .buttonStyle(.plain)
+            }
             Text("透明模式下，卡片边缘和背景图后面的柔光（只在卡片底下，不会让文字发虚）。")
                 .font(.themed(.footnote)).foregroundStyle(.secondary).padding(.horizontal, 6)
         }

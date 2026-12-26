@@ -48,6 +48,63 @@ enum AppThemeColor {
         return (max(x, y) + 0.05) / (min(x, y) + 0.05)
     }
 
+    /// 从图片取色（v0.66.0）：缩成 32×32 读像素，平均色作底色，饱和度最高的一簇作强调色。取不到时返回 nil
+    static func extract(from image: UIImage) -> (average: String, accent: String)? {
+        guard let cgImage = image.cgImage else { return nil }
+        let side = 32
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        let drawn: Bool = pixels.withUnsafeMutableBytes { buffer in
+            guard let context = CGContext(data: buffer.baseAddress, width: side, height: side, bitsPerComponent: 8,
+                                          bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.interpolationQuality = .medium
+            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        guard drawn else { return nil }
+        var sum = (0.0, 0.0, 0.0)
+        var count = 0.0
+        // 强调色：按色相分 12 格，累计「饱和度 × 亮度」，取权重最大的一格的平均色
+        var buckets = [(r: Double, g: Double, b: Double, weight: Double)](repeating: (0, 0, 0, 0), count: 12)
+        for index in 0..<(side * side) {
+            let alpha = Double(pixels[index * 4 + 3]) / 255
+            guard alpha > 0.5 else { continue }
+            let r = Double(pixels[index * 4]) / 255 / alpha
+            let g = Double(pixels[index * 4 + 1]) / 255 / alpha
+            let b = Double(pixels[index * 4 + 2]) / 255 / alpha
+            sum.0 += r; sum.1 += g; sum.2 += b; count += 1
+            let maxC = max(r, g, b), minC = min(r, g, b)
+            let saturation = maxC > 0 ? (maxC - minC) / maxC : 0
+            guard saturation > 0.2, maxC > 0.2 else { continue }
+            var hue: Double
+            let delta = maxC - minC
+            if maxC == r { hue = (g - b) / delta } else if maxC == g { hue = 2 + (b - r) / delta } else { hue = 4 + (r - g) / delta }
+            hue = (hue / 6).truncatingRemainder(dividingBy: 1)
+            if hue < 0 { hue += 1 }
+            let slot = min(Int(hue * 12), 11)
+            let weight = saturation * maxC
+            buckets[slot].r += r * weight
+            buckets[slot].g += g * weight
+            buckets[slot].b += b * weight
+            buckets[slot].weight += weight
+        }
+        guard count > 0 else { return nil }
+        func hexOf(_ r: Double, _ g: Double, _ b: Double) -> String {
+            func c(_ v: Double) -> Int { Int((min(max(v, 0), 1) * 255).rounded()) }
+            return String(format: "%02X%02X%02X", c(r), c(g), c(b))
+        }
+        let average = hexOf(sum.0 / count, sum.1 / count, sum.2 / count)
+        let best = buckets.max { $0.weight < $1.weight }
+        let accent: String
+        if let best, best.weight > 0.5 {
+            accent = hexOf(best.r / best.weight, best.g / best.weight, best.b / best.weight)
+        } else {
+            // 几乎没有颜色的图（黑白、灰）：强调色用加深的平均色
+            accent = mix(average, "000000", fraction: 0.55)
+        }
+        return (average, accent)
+    }
+
     static func foreground(over backgrounds: [String]) -> String {
         let black = backgrounds.map { contrast("101010", $0) }.min() ?? 21
         let white = backgrounds.map { contrast("F5F5F5", $0) }.min() ?? 21
@@ -368,12 +425,18 @@ struct ThemeCustomization: Codable, Equatable {
     var pageBackgroundImage: String? = nil
     var darkPageBackgroundImage: String? = nil
     var backgroundImageOpacity: Double = 1
+    /// 背景图模糊（0…1，对应 0…30 pt，v0.66.0）
+    var backgroundImageBlur: Double = 0
+    /// 背景图淡化：在图上盖一层主题底色（0…0.8，v0.66.0），花的背景图上文字也看得清
+    var backgroundImageDim: Double = 0
     var pageBackgrounds: [String: ThemePageBackground]? = nil
     // 界面效果
     var effect: ThemeInterfaceEffect = .system
     var transparentOpacity: Double = 0
     var frostedOpacity: Double = 0.1
     var glowIntensity: Double = 0.6
+    /// 光晕颜色（十六进制，v0.66.0）；nil = 跟随强调色
+    var glowColor: String? = nil
     var readerPanelFollowsTheme = false
     var progressBarFollowsTheme = false
     // 卡片背景
@@ -386,6 +449,14 @@ struct ThemeCustomization: Codable, Equatable {
     var cardImageMode: ThemeCardImageMode = .fill
 
     static let shelfColumnsRange = 2...6
+    static let backgroundDimRange: ClosedRange<Double> = 0...0.8
+    /// 背景图模糊的最大半径
+    static let backgroundBlurMaxRadius: CGFloat = 30
+
+    /// 光晕实际用的颜色：选了光晕颜色就用它，否则跟随强调色
+    func glowTint(accent: Color) -> Color {
+        glowColor.map { AppThemeColor.color($0) } ?? accent
+    }
     static let coverWidthRange: ClosedRange<Double> = 60...180
 
     init() {}
@@ -397,8 +468,8 @@ struct ThemeCustomization: Codable, Equatable {
         case shelfColumns, coverWidth, shelfTopStyle, shelfShowTags, shelfTagColor, shelfTagCustomColor
         case defaultCoverImage, darkDefaultCoverImage, forceDefaultCover, coverCornerRadius
         case launchEnabled, launchImage, darkLaunchImage, fontPostScriptName
-        case pageBackgroundImage, darkPageBackgroundImage, backgroundImageOpacity, pageBackgrounds
-        case effect, transparentOpacity, frostedOpacity, glowIntensity, readerPanelFollowsTheme, progressBarFollowsTheme
+        case pageBackgroundImage, darkPageBackgroundImage, backgroundImageOpacity, backgroundImageBlur, backgroundImageDim, pageBackgrounds
+        case effect, transparentOpacity, frostedOpacity, glowIntensity, glowColor, readerPanelFollowsTheme, progressBarFollowsTheme
         case customCard, cardOpacity, cardBorderOpacity, cardBorderWidth, cardImage, darkCardImage, cardImageMode
     }
 
@@ -455,6 +526,8 @@ struct ThemeCustomization: Codable, Equatable {
         pageBackgroundImage = o(.pageBackgroundImage)
         darkPageBackgroundImage = o(.darkPageBackgroundImage)
         backgroundImageOpacity = unit(v(.backgroundImageOpacity, 1.0))
+        backgroundImageBlur = unit(v(.backgroundImageBlur, 0.0))
+        backgroundImageDim = min(unit(v(.backgroundImageDim, 0.0)), Self.backgroundDimRange.upperBound)
         let pages: [String: ThemePageBackground]? = o(.pageBackgrounds)
         pageBackgrounds = pages?.filter { ThemePageScope(rawValue: $0.key) != nil && !$0.value.isEmpty
             && $0.value.colors.allSatisfy(AppThemeColor.isValid) }
@@ -463,6 +536,8 @@ struct ThemeCustomization: Codable, Equatable {
         transparentOpacity = unit(v(.transparentOpacity, 0.0))
         frostedOpacity = unit(v(.frostedOpacity, 0.1))
         glowIntensity = unit(v(.glowIntensity, 0.6))
+        let glow: String? = o(.glowColor)
+        glowColor = glow.flatMap { AppThemeColor.isValid($0) ? $0 : nil }
         readerPanelFollowsTheme = v(.readerPanelFollowsTheme, false)
         progressBarFollowsTheme = v(.progressBarFollowsTheme, false)
         customCard = v(.customCard, false)
@@ -966,6 +1041,8 @@ struct AppThemeCanvas: View {
                             Image(uiImage: image).resizable().scaledToFill()
                                 .frame(width: geometry.size.width, height: geometry.size.height)
                                 .clipped()
+                                .blur(radius: custom.backgroundImageBlur * ThemeCustomization.backgroundBlurMaxRadius, opaque: true)
+                                .overlay { palette.background.opacity(custom.backgroundImageDim) }
                                 .opacity(custom.backgroundImageOpacity)
                         }
                     }
@@ -973,7 +1050,8 @@ struct AppThemeCanvas: View {
                 .overlay {
                     if custom.effect == .transparent, custom.glowIntensity > 0 {
                         GeometryReader { geometry in
-                            RadialGradient(colors: [palette.accent.opacity(0.18 * custom.glowIntensity), palette.accent.opacity(0)],
+                            RadialGradient(colors: [custom.glowTint(accent: palette.accent).opacity(0.18 * custom.glowIntensity),
+                                                    custom.glowTint(accent: palette.accent).opacity(0)],
                                            center: .center, startRadius: 0,
                                            endRadius: max(geometry.size.width, geometry.size.height) * 0.6)
                         }
@@ -1201,7 +1279,7 @@ struct ThemedSurfaceBackground: View {
                 if opacity > 0 {
                     if !floating, custom.glowIntensity > 0 {
                         // 光晕：卡片底的主题色柔光，随不透明度一起淡出，0% 时没有（不会剩一圈白影）
-                        shape.fill(palette.accent.opacity(0.16 * custom.glowIntensity * min(1, opacity / 0.4)))
+                        shape.fill(custom.glowTint(accent: palette.accent).opacity(0.16 * custom.glowIntensity * min(1, opacity / 0.4)))
                             .blur(radius: 9)
                     }
                     shape.fill(palette.surface.opacity(opacity))
