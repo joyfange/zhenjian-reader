@@ -326,7 +326,7 @@ enum ShelfSpineLayout {
         }
     }
 
-    /// 转出来的书露出的封面盖住了右边哪几本（按 SpineBookView 的 34° 估算可见宽度）
+    /// 抽出来的书露出的封面盖住了右边哪几本
     static func covered(rows: [[ShelfEntry]], focus: UUID?) -> (book: Book?, ids: Set<UUID>) {
         guard let focus else { return (nil, []) }
         for row in rows {
@@ -340,7 +340,8 @@ enum ShelfSpineLayout {
                     if x < limit - 3 { ids.insert(entry.id) }
                 } else if case .book(let book) = entry, book.id == focus {
                     focusBook = book
-                    limit = x + w + coverWidth(book) * CGFloat(sin(34 * Double.pi / 180))
+                    // 抽出来后封面在原来的右边线外多露出半个深度
+                    limit = x + w + SpinePullGeometry.depth(height: height(book.title)).width * 0.5
                 }
                 x += w + gap
             }
@@ -720,71 +721,130 @@ struct ShelfPlank: View {
     }
 }
 
-/// 书脊视图里的一本书（v0.68.3，参考用户给的录屏）：点中后整本书绕竖轴转过来一点——书脊变窄、
-/// 右边露出一部分封面，书微微抬起压在旁边的书上；再点一次开书。书脊占的位置不变，旁边的书不动
+/// 书脊视图里的一本书（v0.68.4，照用户给的参考录屏）：点中后书被从书架上往外抽出一截——
+/// 书脊整面不变、往左下挪一点（离读者更近），上面露出书顶的纸页，右边露出靠书脊那一截封面（斜着，压在右边的书上）；
+/// 再点一次开书。书占的位置不变，旁边的书不动
 struct SpineBookView: View {
     let book: Book
     let out: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// 转出来的角度（度）
-    private var turn: Double { out ? (reduceMotion ? 18 : 34) : 0 }
+    var body: some View {
+        let height = ShelfSpineLayout.height(book.title)
+        let width = ShelfSpineLayout.width(book)
+        SpinePulledBook(book: book, progress: out ? 1 : 0)
+            .frame(width: width, height: height, alignment: .topLeading)
+            .bookTransitionSource(book.id)
+            .zIndex(out ? 1 : 0)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(book.title + "，" + book.progressLabel)
+            .accessibilityHint(out ? "轻点打开" : "轻点把书抽出来")
+            .accessibilityAddTraits(.isButton)
+            .transaction { transaction in
+                if reduceMotion { transaction.animation = .easeOut(duration: 0.15) }
+            }
+    }
+}
+
+/// 抽出的几何（斜二测）：抽出深度在屏幕上是往右上的一段 (depthX, -depthY)；
+/// 书的正面（书脊）往左下挪，书顶、封面这两个面从正面的上边、右边往右上延伸
+enum SpinePullGeometry {
+    /// 抽出来时深度在屏幕上的横、竖分量（按书高算）
+    static func depth(height: CGFloat) -> CGSize {
+        CGSize(width: (height * 0.075).rounded(), height: (height * 0.15).rounded())
+    }
+
+    /// 书脊正面相对原位置的位移
+    static func shift(height: CGFloat, progress: CGFloat) -> CGSize {
+        let depth = depth(height: height)
+        return CGSize(width: -depth.width * 0.5 * progress, height: depth.height * 0.35 * progress)
+    }
+}
+
+private struct SpinePulledBook: View, Animatable {
+    let book: Book
+    var progress: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
 
     var body: some View {
         let height = ShelfSpineLayout.height(book.title)
         let width = ShelfSpineLayout.width(book)
+        let full = SpinePullGeometry.depth(height: height)
+        let dx = full.width * progress
+        let dy = full.height * progress
+        let shift = SpinePullGeometry.shift(height: height, progress: progress)
+        // 露出来的那一截封面在封面图上的宽度（封面按书高 0.7 的比例画，取靠书脊的 45%）
         let coverWidth = ShelfSpineLayout.coverWidth(book)
+        let strip = max((coverWidth * 0.45).rounded(), 1)
         ZStack(alignment: .topLeading) {
-            if out {
-                // 封面：绕它和书脊相接的那条边转，从侧面（90°）转到 90°-turn
+            if progress > 0.02 {
+                // 地上的影子
+                Ellipse()
+                    .fill(Color.black.opacity(0.22 * progress))
+                    .frame(width: width + dx * 2, height: 8)
+                    .blur(radius: 4)
+                    .offset(x: shift.width - 2, y: height + shift.height - 5)
+                // 右边：靠书脊的一截封面，斜成平行四边形
                 BookCoverView(title: book.title, author: book.author, coverPath: book.coverPath)
                     .frame(width: coverWidth, height: height)
-                    .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
-                    .overlay(LinearGradient(colors: [Color.black.opacity(0.28), Color.black.opacity(0.05)],
-                                            startPoint: .leading, endPoint: .trailing))
-                    .modifier(BookFaceTurn(degrees: 90 - turn, pivotX: 0, height: height))
-                    .offset(x: width)
-                    .transition(.modifier(active: BookFaceTurn(degrees: 90, pivotX: 0, height: height),
-                                          identity: BookFaceTurn(degrees: 90 - turn, pivotX: 0, height: height))
-                        .combined(with: .opacity))
+                    .frame(width: strip, height: height, alignment: .leading)
+                    .clipped()
+                    .overlay(Color.black.opacity(0.22))
+                    .projectionEffect(ProjectionTransform(
+                        CGAffineTransform(a: dx / strip, b: -dy / strip, c: 0, d: 1, tx: 0, ty: 0)))
+                    .offset(x: width + shift.width, y: shift.height)
+                // 上面：书顶（两边是封皮，中间是纸页）
+                SpineTopFace(depthX: dx, depthY: dy)
+                    .frame(width: width + dx, height: dy)
+                    .offset(x: shift.width, y: shift.height - dy)
             }
-            // 书脊：绕右边（和封面相接处）转，转出来时变窄、稍暗
             BookSpineView(book: book)
-                .brightness(out ? -0.06 : 0)
-                .modifier(BookFaceTurn(degrees: -turn, pivotX: width, height: height))
+                .offset(shift)
         }
         .frame(width: width, height: height, alignment: .topLeading)
-        .bookTransitionSource(book.id)
-        .shadow(color: .black.opacity(out ? 0.28 : 0), radius: out ? 7 : 0, x: 3, y: out ? 5 : 0)
-        .offset(y: out ? -6 : 0)
-        .zIndex(out ? 1 : 0)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(book.title + "，" + book.progressLabel)
-        .accessibilityHint(out ? "轻点打开" : "轻点把书抽出来")
-        .accessibilityAddTraits(.isButton)
     }
 }
 
-/// 绕一条竖线（视图里 x = pivotX 处）转 degrees 度，带透视；正角度是右侧往里转
-struct BookFaceTurn: GeometryEffect {
-    var degrees: Double
-    var pivotX: CGFloat
-    var height: CGFloat
+/// 书顶：平行四边形，前边是书脊的上边，往右上延伸到 (depthX, -depthY)
+private struct SpineTopFace: View {
+    let depthX: CGFloat
+    let depthY: CGFloat
 
-    var animatableData: Double {
-        get { degrees }
-        set { degrees = newValue }
-    }
-
-    func effectValue(size: CGSize) -> ProjectionTransform {
-        let radians = CGFloat(degrees * .pi / 180)
-        var perspective = CATransform3DIdentity
-        perspective.m34 = -1 / 420
-        var transform = CATransform3DMakeTranslation(-pivotX, -height / 2, 0)
-        transform = CATransform3DConcat(transform, CATransform3DMakeRotation(radians, 0, 1, 0))
-        transform = CATransform3DConcat(transform, perspective)
-        transform = CATransform3DConcat(transform, CATransform3DMakeTranslation(pivotX, height / 2, 0))
-        return ProjectionTransform(transform)
+    var body: some View {
+        Canvas { context, size in
+            let w = size.width - depthX
+            let h = size.height
+            var face = Path()
+            face.move(to: CGPoint(x: 0, y: h))
+            face.addLine(to: CGPoint(x: w, y: h))
+            face.addLine(to: CGPoint(x: w + depthX, y: 0))
+            face.addLine(to: CGPoint(x: depthX, y: 0))
+            face.closeSubpath()
+            context.fill(face, with: .linearGradient(
+                Gradient(colors: [Color(red: 0.97, green: 0.95, blue: 0.89), Color(red: 0.84, green: 0.81, blue: 0.74)]),
+                startPoint: CGPoint(x: 0, y: h), endPoint: CGPoint(x: depthX, y: 0)))
+            // 纸页的细线：和深度方向平行
+            let pages = max(Int(w / 1.6), 2)
+            for index in 1..<pages {
+                let x = w * CGFloat(index) / CGFloat(pages)
+                var line = Path()
+                line.move(to: CGPoint(x: x, y: h))
+                line.addLine(to: CGPoint(x: x + depthX, y: 0))
+                context.stroke(line, with: .color(.black.opacity(0.08)), lineWidth: 0.4)
+            }
+            // 两边的封皮
+            for x in [CGFloat(0.6), w - 0.6] {
+                var edge = Path()
+                edge.move(to: CGPoint(x: x, y: h))
+                edge.addLine(to: CGPoint(x: x + depthX, y: 0))
+                context.stroke(edge, with: .color(.black.opacity(0.55)), lineWidth: 1.2)
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 

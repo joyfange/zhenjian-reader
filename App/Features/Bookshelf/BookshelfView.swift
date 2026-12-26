@@ -126,6 +126,12 @@ struct BookshelfView: View {
     @State private var spineFocus: UUID?
     /// 书脊视图可用的宽度（量出来的；还没量到时用屏幕宽）
     @State private var spineAreaWidth: CGFloat = 0
+    /// 书脊拖动排序（v0.68.4，自定义排序下长按拖）：正在拖的那一格、手指位移、手指位置（书架坐标）
+    @State private var spineDragID: UUID?
+    @State private var spineDragTranslation: CGSize = .zero
+    @State private var spineDragLocation: CGPoint?
+    /// 每一格书脊在书架坐标里的位置（拖动时找落点）
+    @State private var spineFrames: [UUID: CGRect] = [:]
     @AppStorage("shelf.filter") private var filterRaw = ShelfFilter.all.rawValue
     /// 筛选面板：分组（单选，空 = 全部分组）与标签（多选，逗号分隔的 id，同时满足）
     @AppStorage("shelf.filterGroup") private var groupRaw = ""
@@ -292,10 +298,11 @@ struct BookshelfView: View {
         entries.append(contentsOf: singles.map { ShelfEntry.book($0) })
         let pinned = shelfStore.pinned
         let ascending = sortAscending
+        let manual = sort == .manual ? manualIndex : [:]
         return entries.sorted { a, b in
             let pa = pinned.contains(a.id), pb = pinned.contains(b.id)
             if pa != pb { return pa }
-            let result = compare(a, b)
+            let result = compare(a, b, manual: manual)
             if result == .orderedSame {
                 return title(of: a).localizedStandardCompare(title(of: b)) == .orderedAscending
             }
@@ -317,7 +324,12 @@ struct BookshelfView: View {
         }
     }
 
-    private func compare(_ a: ShelfEntry, _ b: ShelfEntry) -> ComparisonResult {
+    /// 自定义排序的位置（排序时每次比较都要用，算一次）
+    private var manualIndex: [UUID: Int] {
+        Dictionary(shelfStore.manualOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private func compare(_ a: ShelfEntry, _ b: ShelfEntry, manual index: [UUID: Int]) -> ComparisonResult {
         func order<T: Comparable>(_ x: T, _ y: T) -> ComparisonResult {
             x < y ? .orderedAscending : (x > y ? .orderedDescending : .orderedSame)
         }
@@ -341,6 +353,16 @@ struct BookshelfView: View {
             return order(ma.reduce(0) { $0 + max($1.wordCount, 0) }, mb.reduce(0) { $0 + max($1.wordCount, 0) })
         case .fileSize:
             return order(ma.reduce(0) { $0 + max($1.fileSize, 0) }, mb.reduce(0) { $0 + max($1.fileSize, 0) })
+        case .manual:
+            // 自定义：按拖出来的顺序；不在顺序里的（新导入的）排在最前，之间按导入时间从新到旧
+            let x = index[a.id], y = index[b.id]
+            switch (x, y) {
+            case let (x?, y?): return order(x, y)
+            case (nil, _?): return .orderedAscending
+            case (_?, nil): return .orderedDescending
+            case (nil, nil):
+                return order(mb.map(\.addedAt).max() ?? .distantPast, ma.map(\.addedAt).max() ?? .distantPast)
+            }
         case .rating:
             let x = Self.rating(of: ma), y = Self.rating(of: mb)
             // 没评分的排在最后（不管升降）
@@ -964,13 +986,35 @@ struct BookshelfView: View {
         let covered = ShelfSpineLayout.covered(rows: rows, focus: focus)
         press.spineFocusBook = covered.book
         press.spineCovered = covered.ids
+        let visibleIDs = entries.map(\.id)
+        let slot = dropSlot
         return LazyVStack(alignment: .leading, spacing: 26) {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(alignment: .bottom, spacing: ShelfSpineLayout.gap) {
                         ForEach(row) { entry in
-                            shelfItem(entry) { spineCell(entry) }
-                                .zIndex(entry.id == focus ? 1 : 0)
+                            Group {
+                                if sort == .manual && !selecting {
+                                    spineDragItem(entry, visible: visibleIDs) { spineCell(entry) }
+                                } else {
+                                    shelfItem(entry) { spineCell(entry) }
+                                }
+                            }
+                            .background {
+                                GeometryReader { proxy in
+                                    Color.clear.preference(key: SpineFramesKey.self,
+                                                           value: [entry.id: proxy.frame(in: .named(Self.spineSpace))])
+                                }
+                            }
+                            .overlay(alignment: slot?.id == entry.id && slot?.before == true ? .leading : .trailing) {
+                                if let slot, slot.id == entry.id {
+                                    Capsule().fill(Color.accentColor).frame(width: 3)
+                                        .padding(.vertical, 6)
+                                        .offset(x: slot.before ? -3 : 3)
+                                        .transition(.opacity)
+                                }
+                            }
+                            .zIndex(entry.id == spineDragID ? 2 : (entry.id == focus ? 1 : 0))
                         }
                         Spacer(minLength: 0)
                     }
@@ -983,15 +1027,21 @@ struct BookshelfView: View {
                             .transition(.opacity)
                     }
                 }
-                // 点书架空白处：把转出来的书放回去
-                .background {
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            guard spineFocus != nil else { return }
-                            withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) { spineFocus = nil }
-                        }
-                }
+                // 点这一层的空白处（书之间、隔板、书名那行）：把抽出来的书放回去。
+                // 手势挂在整层上，书自己的轻点优先；v0.68.3 挂在背景上，被隔板挡住了点不到
+                .contentShape(Rectangle())
+                .onTapGesture { putBackSpine() }
+            }
+            // 书架下面的空白也能点
+            Color.clear
+                .frame(height: 220)
+                .contentShape(Rectangle())
+                .onTapGesture { putBackSpine() }
+        }
+        .coordinateSpace(name: Self.spineSpace)
+        .onPreferenceChange(SpineFramesKey.self) { frames in
+            MainActor.assumeIsolated {
+                if spineFrames != frames { spineFrames = frames }
             }
         }
         .padding(.horizontal, 16)
@@ -1016,6 +1066,116 @@ struct BookshelfView: View {
         }
         .overlay(alignment: .bottom) { selectionMark(entry).scaleEffect(0.8).padding(.bottom, 4) }
         .overlay(alignment: .top) { pinMark(entry).scaleEffect(0.85).offset(y: -10) }
+    }
+
+    private static let spineSpace = "spineShelf"
+
+    private func putBackSpine() {
+        guard spineFocus != nil else { return }
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) { spineFocus = nil }
+    }
+
+    /// 拖动时的落点：手指下（或离手指最近）的那一格，落在它左半边插到它前面，右半边插到它后面
+    private var dropSlot: (id: UUID, before: Bool)? {
+        guard let dragging = spineDragID, let location = spineDragLocation else { return nil }
+        var best: (id: UUID, frame: CGRect, distance: CGFloat)?
+        for (id, frame) in spineFrames where id != dragging {
+            let band = frame.insetBy(dx: -ShelfSpineLayout.gap, dy: -24)
+            let dx = location.x < band.minX ? band.minX - location.x : (location.x > band.maxX ? location.x - band.maxX : 0)
+            let dy = location.y < band.minY ? band.minY - location.y : (location.y > band.maxY ? location.y - band.maxY : 0)
+            let distance = dx + dy * 3
+            if best == nil || distance < best!.distance { best = (id, frame, distance) }
+        }
+        guard let best, best.distance < 80 else { return nil }
+        return (best.id, location.x < best.frame.midX)
+    }
+
+    /// 自定义排序下的一格：轻点同 shelfItem；长按不动松手弹菜单；长按后拖动换位置
+    private func spineDragItem<Label: View>(_ entry: ShelfEntry, visible: [UUID], @ViewBuilder label: () -> Label) -> some View {
+        let id = entry.id
+        let dragging = spineDragID == id
+        return label()
+            .scaleEffect(dragging ? 1.06 : 1, anchor: .bottom)
+            .shadow(color: .black.opacity(dragging ? 0.25 : 0), radius: dragging ? 8 : 0, y: dragging ? 6 : 0)
+            .offset(dragging ? spineDragTranslation : .zero)
+            .contentShape(Rectangle())
+            .onTapGesture { tap(entry) }
+            .gesture(
+                LongPressGesture(minimumDuration: 0.4)
+                    .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.spineSpace)))
+                    .onChanged { value in
+                        guard case .second(true, let drag) = value else { return }
+                        if spineDragID != id {
+                            press.longPressFired = id
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                                spineFocus = nil
+                                spineDragID = id
+                            }
+                            spineDragTranslation = .zero
+                            spineDragLocation = nil
+                        }
+                        if let drag {
+                            spineDragTranslation = drag.translation
+                            spineDragLocation = drag.location
+                        }
+                    }
+                    .onEnded { value in
+                        let slot = dropSlot
+                        var moved: CGFloat = 0
+                        if case .second(true, let drag) = value, let drag {
+                            moved = hypot(drag.translation.width, drag.translation.height)
+                        }
+                        let wasDragging = spineDragID == id
+                        withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
+                            if wasDragging, moved >= 8, let slot {
+                                moveSpine(id, to: slot.id, before: slot.before, visible: visible)
+                            }
+                            spineDragID = nil
+                            spineDragTranslation = .zero
+                            spineDragLocation = nil
+                        }
+                        if wasDragging, moved < 8 {
+                            // 长按没动：和别的视图一样弹出菜单
+                            popoverPage = nil
+                            menuEntryID = id
+                        }
+                        // 松手时可能还会触发一次轻点，挡一下再放开
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            if press.longPressFired == id { press.longPressFired = nil }
+                        }
+                    }
+            )
+            .anchoredCard(isPresented: Binding(get: { menuEntryID == id },
+                                               set: { if !$0, menuEntryID == id { menuEntryID = nil } })) {
+                switch entry {
+                case .book(let book): bookPopover(book)
+                case .series(let item): seriesPopover(item)
+                }
+            }
+    }
+
+    /// 把 moving 挪到 target 前 / 后，写回自定义顺序。只重排这一页看得见的几格，别的页签里的书位置不动
+    private func moveSpine(_ moving: UUID, to target: UUID, before: Bool, visible: [UUID]) {
+        guard moving != target, visible.contains(moving) else { return }
+        var moved = visible.filter { $0 != moving }
+        guard let index = moved.firstIndex(of: target) else { return }
+        moved.insert(moving, at: before ? index : index + 1)
+        // 反向排序时屏幕上的顺序是倒过来的
+        var shown = visible
+        if !sortAscending {
+            shown.reverse()
+            moved.reverse()
+        }
+        let known = Set(shelfStore.manualOrder)
+        // 还没进顺序的（新书）原来排在最前
+        var global = shown.filter { !known.contains($0) } + shelfStore.manualOrder
+        let shownSet = Set(shown)
+        let slots = global.indices.filter { shownSet.contains(global[$0]) }
+        guard slots.count == moved.count else { return }
+        for (offset, slot) in slots.enumerated() { global[slot] = moved[offset] }
+        shelfStore.setManualOrder(global)
+        UISelectionFeedbackGenerator().selectionChanged()
     }
 
     private func focusedBook(in row: [ShelfEntry]) -> Book? {
@@ -1512,6 +1672,10 @@ struct BookshelfView: View {
 
     private func open(_ book: Book, slot: String = "cell") {
         router.open(book, paperColor: settings.paperColor(for: colorScheme), slot: slot)
+        // 书脊视图：开书后把抽出来的书放回原位（等翻开动画取完位置再放，合上时落回书架上的原位）
+        if spineFocus != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { spineFocus = nil }
+        }
     }
 
     // MARK: 私密书架、随便翻一本（v0.63.0）
@@ -1839,4 +2003,13 @@ final class ShelfPressTracker {
     /// 书脊视图：转出来的那本书，和被它露出的封面盖住的几本（点这几本等于点那本书的封面）
     var spineFocusBook: Book?
     var spineCovered: Set<UUID> = []
+}
+
+
+/// 书脊视图里每一格的位置（拖动排序找落点用）
+private struct SpineFramesKey: PreferenceKey {
+    static let defaultValue: [UUID: CGRect] = [:]
+    static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
 }

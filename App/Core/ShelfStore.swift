@@ -2,7 +2,7 @@ import Foundation
 
 /// 书架排序方式
 enum ShelfSort: String, CaseIterable, Identifiable {
-    case recent, added, title, progress, wordCount, author, fileSize, rating
+    case recent, added, title, progress, wordCount, author, fileSize, rating, manual
     var id: String { rawValue }
     var name: String {
         switch self {
@@ -14,6 +14,7 @@ enum ShelfSort: String, CaseIterable, Identifiable {
         case .author: return "作者"
         case .fileSize: return "文件大小"
         case .rating: return "评分"
+        case .manual: return "自定义"
         }
     }
 
@@ -27,12 +28,13 @@ enum ShelfSort: String, CaseIterable, Identifiable {
         case .author: return "person"
         case .fileSize: return "doc"
         case .rating: return "star"
+        case .manual: return "hand.draw"
         }
     }
 
     /// 默认方向（v0.62.0 写死）：书名、作者从 A 到 Z（升序）；其余从大到小、从新到旧（降序）。
     /// 再点一次同一项切换成相反方向
-    var defaultAscending: Bool { self == .title || self == .author }
+    var defaultAscending: Bool { self == .title || self == .author || self == .manual }
 }
 
 /// 书架分组、标签、系列与置顶（存 Documents/shelf.json，不改书籍数据库）。
@@ -89,11 +91,14 @@ final class ShelfStore: ObservableObject {
         var privateIDs: [String] = []
         /// 私密名单的校验码（v0.63.1，HMAC-SHA256，密钥在钥匙串里）。旧文件没有，读出来是 nil
         var privateCheck: String? = nil
+        /// 自定义排序（v0.68.4）：书和系列的 id，从前到后
+        var manualOrder: [String] = []
 
         init() {}
 
         private enum CodingKeys: String, CodingKey {
             case groups, membership, pinned, tags, tagMembership, series, seriesMembership, seriesOrder, privateIDs, privateCheck
+            case manualOrder
         }
 
         /// 每一项单独解码、坏一项不影响其他项（以前任何一项读不出来整个文件就读不出来）
@@ -109,6 +114,7 @@ final class ShelfStore: ObservableObject {
             seriesOrder = (try? c.decodeIfPresent([String: Int].self, forKey: .seriesOrder)) ?? [:]
             privateIDs = (try? c.decodeIfPresent([String].self, forKey: .privateIDs)) ?? []
             privateCheck = (try? c.decodeIfPresent(String.self, forKey: .privateCheck)) ?? nil
+            manualOrder = (try? c.decodeIfPresent([String].self, forKey: .manualOrder)) ?? []
         }
 
         func encode(to encoder: Encoder) throws {
@@ -123,6 +129,7 @@ final class ShelfStore: ObservableObject {
             try c.encode(seriesOrder, forKey: .seriesOrder)
             try c.encode(privateIDs, forKey: .privateIDs)
             try c.encodeIfPresent(privateCheck, forKey: .privateCheck)
+            try c.encode(manualOrder, forKey: .manualOrder)
         }
     }
 
@@ -137,6 +144,8 @@ final class ShelfStore: ObservableObject {
     @Published private(set) var seriesOrder: [UUID: Int] = [:]
     /// 私密书的 id（v0.63.0，见 PrivateShelf）。书进回收站时保留，彻底删除时去掉
     @Published private(set) var privateIDs: Set<UUID> = []
+    /// 自定义排序（v0.68.4）：书和系列的 id，从前到后；不在里面的（新导入的）排在最前
+    @Published private(set) var manualOrder: [UUID] = []
     /// 最近一次读 shelf.json 时私密名单的校验没通过（旧版本文件、别的设备的备份、被改过）。恢复备份后用来提示一句
     private(set) var privateCheckFailed = false
 
@@ -165,6 +174,8 @@ final class ShelfStore: ObservableObject {
                        uniquingKeysWith: { first, _ in first })
         }
         groups = snapshot.groups
+        var seenOrder = Set<UUID>()
+        manualOrder = snapshot.manualOrder.compactMap(UUID.init(uuidString:)).filter { seenOrder.insert($0).inserted }
         membership = keyed(snapshot.membership)
         pinned = Set(snapshot.pinned.compactMap(UUID.init(uuidString:)))
         // 标签重名的（手改文件、两份数据合并）合成一个
@@ -212,6 +223,7 @@ final class ShelfStore: ObservableObject {
         snapshot.seriesMembership = Dictionary(seriesMembership.map { ($0.key.uuidString, $0.value) }, uniquingKeysWith: { first, _ in first })
         snapshot.seriesOrder = Dictionary(seriesOrder.map { ($0.key.uuidString, $0.value) }, uniquingKeysWith: { first, _ in first })
         snapshot.privateIDs = privateIDs.map(\.uuidString).sorted()
+        snapshot.manualOrder = manualOrder.map(\.uuidString)
         snapshot.privateCheck = PrivateListGuard.check(snapshot.privateIDs)
         PrivateListGuard.store(privateIDs)
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
@@ -220,6 +232,16 @@ final class ShelfStore: ObservableObject {
 
     private static func clean(_ name: String) -> String {
         name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    // MARK: 自定义排序（v0.68.4）
+
+    func setManualOrder(_ ids: [UUID]) {
+        var seen = Set<UUID>()
+        let clean = ids.filter { seen.insert($0).inserted }
+        guard clean != manualOrder else { return }
+        manualOrder = clean
+        persist()
     }
 
     // MARK: 分组
