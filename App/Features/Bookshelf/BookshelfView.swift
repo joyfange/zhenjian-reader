@@ -960,15 +960,18 @@ struct BookshelfView: View {
     private func spineView(_ entries: [ShelfEntry]) -> some View {
         let available = spineAreaWidth > 0 ? spineAreaWidth : UIScreen.main.bounds.width
         let rows = ShelfSpineLayout.rows(entries, width: available - 32)
+        let focus = selecting ? nil : spineFocus
+        let covered = ShelfSpineLayout.covered(rows: rows, focus: focus)
+        press.spineFocusBook = covered.book
+        press.spineCovered = covered.ids
         return LazyVStack(alignment: .leading, spacing: 26) {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(alignment: .bottom, spacing: ShelfSpineLayout.gap) {
                         ForEach(row) { entry in
                             shelfItem(entry) { spineCell(entry) }
+                                .zIndex(entry.id == focus ? 1 : 0)
                         }
-                        ShelfBookend()
-                            .padding(.leading, 2)
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, ShelfSpineLayout.inset)
@@ -1068,10 +1071,16 @@ struct BookshelfView: View {
             let end = press.ended >= press.began ? press.ended : CACurrentMediaTime()
             if end - press.began > 0.35 { return }
         }
+        // 书脊视图：点在转出来的书露出的封面上（盖住了旁边几本书）= 开这本书
+        if viewMode == .spine, !selecting, let focused = press.spineFocusBook, focused.id == spineFocus,
+           press.spineCovered.contains(entry.id) {
+            open(focused)
+            return
+        }
         switch entry {
         case .book(let book):
             guard selecting else {
-                // 书脊视图：第一次点把书抽出来（下面弹出详情卡），再点一次才开书
+                // 书脊视图：第一次点把书转出来（露出部分封面），再点一次才开书
                 if viewMode == .spine, spineFocus != book.id {
                     UISelectionFeedbackGenerator().selectionChanged()
                     withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) { spineFocus = book.id }
@@ -1827,4 +1836,7 @@ final class ShelfPressTracker {
     var began: CFTimeInterval = 0
     var ended: CFTimeInterval = 0
     var longPressFired: UUID?
+    /// 书脊视图：转出来的那本书，和被它露出的封面盖住的几本（点这几本等于点那本书的封面）
+    var spineFocusBook: Book?
+    var spineCovered: Set<UUID> = []
 }
